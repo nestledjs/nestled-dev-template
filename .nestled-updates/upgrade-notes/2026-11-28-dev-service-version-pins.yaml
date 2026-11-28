@@ -71,5 +71,10 @@ agentHints:
     Postgres image refuses to start on a data folder another major wrote. Say in your report that
     existing checkouts need this, and do not touch anyone's local data.
   - >-
+    The local Redis keeps only throwaway cache data in its data folder. A checkout that ran the
+    floating `redis:alpine` tag may have a snapshot written by a newer Redis than the new pin, which
+    the pinned image can refuse to load (the container keeps restarting). Then tell the developer to
+    clear that Redis data folder; do not delete it yourself.
+  - >-
     If doctor reports a dev port not on 127.0.0.1, bind it to 127.0.0.1 as
     2026-11-28-dev-services-bind-loopback describes; do not record an exception.
