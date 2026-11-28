@@ -628,9 +628,12 @@ private-network URL, `DIRECT_URL` stays unset, and `PGBOUNCER_ENABLED` is unset 
 local and CI Postgres pins follow production: `.dev/docker-compose.yml` (both `postgres` and
 `postgres-test`) and the Postgres images in `.github/workflows/ci.yml` are `postgres:18`. Change them together, and only when production
 changes. An app whose production database runs another major pins that major instead: read it
-from production with `SHOW server_version`, never infer it. Redis is not pinned to a major
-(`redis:alpine` locally, `redis:7-alpine` in CI); pin it to production's if a difference ever
-matters. Moving the local Postgres to another major needs a dump and restore, or a fresh data
+from production with `SHOW server_version`, never infer it. Redis is pinned the same way, to
+production's major.minor: `redis:8.2-alpine` in `.dev/docker-compose.yml`, the CI services and the
+CI pre-pull. An app whose production Redis runs another version pins that one (read it from
+production with `INFO server`). `nestled-doctor` fails an unpinned image or a local/CI mismatch,
+and, once `production` is recorded in `.nestled-updates/doctor.config.json`, a pin that differs
+from it. Moving the local Postgres to another major needs a dump and restore, or a fresh data
 folder: the 18 image refuses to start on a data folder another major wrote.
 
 Schema changes are migrations, not pushes: edit the schema, run `pnpm prisma:migrate` against
