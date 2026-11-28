@@ -41,7 +41,6 @@ affectedPaths:
 
 packageReleases:
   - name: '@nestledjs/doctor'
-    sourcePath: doctor
 
 skipIf:
   - >-
