@@ -41,6 +41,8 @@ affectedPaths:
 
 packageReleases:
   - name: '@nestledjs/doctor'
+    targetVersion: 0.8.0
+    versionRange: ^0.8.0
 
 skipIf:
   - >-
