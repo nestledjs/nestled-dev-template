@@ -428,8 +428,8 @@ importers:
         specifier: ^11.2.8
         version: 11.2.8(@nestjs/common@11.2.8(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@11.2.8)(@nestjs/platform-express@11.2.8)
       '@nestledjs/doctor':
-        specifier: 0.7.0
-        version: 0.7.0(@prisma/internals@7.10.1(magicast@0.5.4)(typescript@6.0.3))
+        specifier: 0.8.0
+        version: 0.8.0(@prisma/internals@7.10.1(magicast@0.5.4)(typescript@6.0.3))
       '@nx/eslint':
         specifier: 24.0.5
         version: 24.0.5(@babel/traverse@7.29.8)(@nx/jest@24.0.5(6effe257a6ed87689757c3032a90f912))(@swc-node/register@1.11.1(@swc/core@1.15.8(@swc/helpers@0.5.18))(@swc/types@0.1.28)(typescript@6.0.3))(@swc/cli@0.8.1(@swc/core@1.15.8(@swc/helpers@0.5.18)))(@swc/core@1.15.8(@swc/helpers@0.5.18))(@zkochan/js-yaml@0.0.7)(eslint@10.14.0(jiti@2.4.2))(nx@24.0.5(@swc-node/register@1.11.1(@swc/core@1.15.8(@swc/helpers@0.5.18))(@swc/types@0.1.28)(typescript@6.0.3))(@swc/core@1.15.8(@swc/helpers@0.5.18)))(verdaccio@6.5.2(encoding@0.1.13)(typanion@3.14.0))
@@ -3560,8 +3560,8 @@ packages:
       '@nestjs/core': ^7.0.0 || ^8.0.0 || ^9.0.0 || ^10.0.0 || ^11.0.0
       reflect-metadata: ^0.1.13 || ^0.2.0
 
-  '@nestledjs/doctor@0.7.0':
-    resolution: {integrity: sha512-/t3RTvcVugOPVvngcLqP2N94bQCU/xIq3HSBKsbLM2jr8qOj0zSTjBj3lBdWc83IU5yyTSTAJmblwA4va/B14g==}
+  '@nestledjs/doctor@0.8.0':
+    resolution: {integrity: sha512-q2qiKCcjuEpwPXsx0UR3BVAZRE0xsA0wPAFdoeE3EQ6TGC5w7JqD1WTWQ1TmU6Pr5YPuGlsOVitqZ6Z2BQzDDA==}
     hasBin: true
     peerDependencies:
       '@prisma/internals': '>=6'
@@ -18450,12 +18450,13 @@ snapshots:
       '@nestjs/core': 11.2.8(@nestjs/common@11.2.8(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/platform-express@11.2.8)(reflect-metadata@0.2.2)(rxjs@7.8.2)
       reflect-metadata: 0.2.2
 
-  '@nestledjs/doctor@0.7.0(@prisma/internals@7.10.1(magicast@0.5.4)(typescript@6.0.3))':
+  '@nestledjs/doctor@0.8.0(@prisma/internals@7.10.1(magicast@0.5.4)(typescript@6.0.3))':
     dependencies:
       graphql: 16.14.2
       tslib: 2.8.1
       tsx: 4.23.12
       typescript: 6.0.3
+      yaml: 2.9.0
     optionalDependencies:
       '@prisma/internals': 7.10.1(magicast@0.5.4)(typescript@6.0.3)
 
