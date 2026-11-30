@@ -70,6 +70,13 @@ describe('TemplateMcpHost', () => {
       expect(() => host.verifySessionToken('bad')).toThrow('invalid token')
     })
 
+    it('refuses a verified token that is not a session (2FA hand-off, other audience)', () => {
+      jwtService.verify.mockReturnValueOnce({ userId: 'user-1', temp2FA: true })
+      expect(() => host.verifySessionToken('temp')).toThrow('Not a session token')
+      jwtService.verify.mockReturnValueOnce({ userId: 'user-1', sessionId: 's', aud: 'x' })
+      expect(() => host.verifySessionToken('other')).toThrow('Not a session token')
+    })
+
     it('treats a session as current only for an active user at the same generation', async () => {
       data.user.findUnique.mockResolvedValueOnce({
         id: 'user-1',

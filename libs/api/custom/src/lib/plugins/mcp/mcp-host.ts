@@ -18,7 +18,7 @@ import type { ApiCoreDataAccessService } from '@nestled-template/api/core/data-a
 import { sessionCookieName } from '@nestled-template/api/config'
 import { orderSessionTokensNewestFirst, requestCookieValues } from '@nestled-template/api/utils'
 import type { ApiTokensService } from '../api-tokens/api-tokens.service'
-import { AuthTokenClaims, isAuthTokenCurrent } from '../auth/auth-token-claims'
+import { AuthTokenClaims, isAuthTokenCurrent, isSessionCredential } from '../auth/auth-token-claims'
 
 const CLIENT_SELECT = { id: true, clientName: true, redirectUris: true } as const
 
@@ -215,7 +215,10 @@ export class TemplateMcpHost implements McpOAuthHost<AuthTokenClaims> {
 
   /** Throws when the token does not verify, which the package treats as "not this one". */
   verifySessionToken(token: string): AuthTokenClaims {
-    return this.jwtService.verify<AuthTokenClaims>(token)
+    const claims = this.jwtService.verify<AuthTokenClaims>(token)
+    // The 2FA hand-off token, or one signed for another purpose, is not a session.
+    if (!isSessionCredential(claims)) throw new Error('Not a session token')
+    return claims
   }
 
   /**
