@@ -26,10 +26,10 @@ guards and throttle, and the `Public()` marker. Update it on purpose whenever a 
 
 ## Configuration and storage
 
-| Setting                     | Default  | Effect                                                                                    |
-| --------------------------- | -------- | ----------------------------------------------------------------------------------------- |
-| `MCP_TOKEN_TTL_DAYS`        | 90       | Days a token issued to an OAuth client lives (`expires_in`). Existing tokens keep theirs. |
-| `MCP_RATE_LIMIT_PER_MINUTE` | no limit | Requests per user per minute, counted by each API instance; over it, `429`.               |
+| Setting                     | Default               | Effect                                                                                    |
+| --------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
+| `MCP_TOKEN_TTL_DAYS`        | 90                    | Days a token issued to an OAuth client lives (`expires_in`). Existing tokens keep theirs. |
+| `MCP_RATE_LIMIT_PER_MINUTE` | no limit (unset or 0) | Requests per user per minute, counted by each API instance; over it, `429`.               |
 
 Authorization codes and consent requests are rows of `McpOAuthCode` and
 `McpOAuthPendingAuthorization` (keyed by the SHA-256 of the secret, swept when expired), so every
