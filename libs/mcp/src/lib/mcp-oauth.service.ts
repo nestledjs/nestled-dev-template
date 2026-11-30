@@ -13,29 +13,25 @@ import {
   MCP_MODULE_OPTIONS,
   type McpConsentOrganization,
   type McpModuleOptions,
+  type McpOAuthCodeStore,
   type McpOAuthHost,
+  type McpOAuthPendingStore,
   type McpSessionClaims,
+  type McpStoredAuthCode,
+  type McpStoredPendingAuthorization,
 } from './mcp-options'
+import {
+  InMemoryMcpOAuthRecordStore,
+  mcpOAuthKey,
+  type McpOAuthRecordStore,
+} from './mcp-oauth-store'
 
 /** The generation a token was issued under. Missing or malformed reads as 0. */
 export function claimedAuthGeneration(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) ? value : 0
 }
 
-export interface StoredAuthCode {
-  userId: string
-  /** The user's auth generation from the session that authorized the code. */
-  authGeneration: number
-  organizationId: string | null
-  clientId: string
-  redirectUri: string
-  codeChallenge: string
-  codeChallengeMethod: string
-  scope: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
-  resource: string
-  expiresAt: Date
-}
+export type StoredAuthCode = McpStoredAuthCode
 
 export interface OAuthClient {
   clientId: string
@@ -74,32 +70,15 @@ const DCR_CLIENT_ID_PATTERN = /^[a-f0-9]{32}$/
  * An /authorize request waiting for the signed-in user to approve or deny it on the consent page.
  * Bound to the session that made the request; single use; short-lived.
  */
-export interface PendingAuthorization {
-  /** Opaque, unguessable id carried in the consent page URL. */
+export interface PendingAuthorization extends McpStoredPendingAuthorization {
+  /** Opaque, unguessable id carried in the consent page URL. Stored only as its hash. */
   id: string
-  /** Second secret, only handed to the session the record is bound to, and required to decide. */
-  csrfToken: string
-  userId: string
-  /** The session that made the request, when the session token names one. */
-  sessionId: string | null
-  authGeneration: number
-  clientId: string
-  clientName: string
-  redirectUri: string
-  state: string | null
-  codeChallenge: string
-  scope: string
-  /** An organization the client asked for with `org=`, already checked for membership. */
-  requestedOrganizationId: string | null
-  /**
-   * The issuer the client saw when it started (RFC 9207 `iss`). Recorded here because the decision
-   * arrives from the web app's server, possibly through another host name.
-   */
-  issuer: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
-  resource: string
-  expiresAt: Date
 }
+
+/** Authorization codes held at once; past it, the oldest are dropped. */
+export const MAX_PENDING_AUTH_CODES = 10_000
+/** Consent requests held at once; past it, the oldest are dropped. */
+export const MAX_PENDING_AUTHORIZATIONS = 10_000
 
 export type ConsentOrganization = McpConsentOrganization
 
@@ -113,8 +92,6 @@ const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
 @Injectable()
 export class McpOAuthService {
   private readonly logger = new Logger(McpOAuthService.name)
-  private readonly authCodes = new Map<string, StoredAuthCode>()
-  private readonly pendingAuthorizations = new Map<string, PendingAuthorization>()
   private readonly CODE_TTL_MS = 5 * 60 * 1000 // 5 minutes
   private readonly clientMetadata = new ClientMetadataResolver()
   private lastClientPruneAt = 0
@@ -122,9 +99,19 @@ export class McpOAuthService {
   readonly PENDING_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
   private readonly host: McpOAuthHost
+  private readonly codes: McpOAuthCodeStore
+  private readonly pending: McpOAuthPendingStore
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
     this.host = options.oauth
+    this.codes = this.host.codes ?? new InMemoryMcpOAuthRecordStore()
+    this.pending = this.host.pending ?? new InMemoryMcpOAuthRecordStore()
+    if (!this.host.codes || !this.host.pending) {
+      this.logger.warn(
+        'MCP OAuth codes and consent requests are held in memory: correct for one API instance ' +
+          'only. Give the OAuth host `codes` and `pending` stores to run more than one.',
+      )
+    }
   }
 
   /**
@@ -349,24 +336,27 @@ export class McpOAuthService {
     return redirectUris as string[]
   }
 
-  createAuthCode(params: Omit<StoredAuthCode, 'expiresAt'>): string {
+  /**
+   * Issue a single-use authorization code. Only its hash is stored, with everything /token needs,
+   * so any API instance can redeem it.
+   */
+  async createAuthCode(params: Omit<StoredAuthCode, 'expiresAt'>): Promise<string> {
     const code = randomBytes(32).toString('hex')
-    this.authCodes.set(code, {
+    await this.codes.create(mcpOAuthKey(code), {
       ...params,
       expiresAt: new Date(Date.now() + this.CODE_TTL_MS),
     })
+    await this.pruneStore(this.codes, MAX_PENDING_AUTH_CODES, 'authorization codes')
     return code
   }
 
-  consumeAuthCode(code: string): StoredAuthCode | null {
-    const authCode = this.authCodes.get(code)
-    if (!authCode) return null
-    this.authCodes.delete(code)
-    if (authCode.expiresAt < new Date()) {
-      this.logger.warn('Auth code expired')
-      return null
-    }
-    return authCode
+  /**
+   * Use up the code and return what it was issued for, or null when it is unknown, expired or
+   * already used. Of concurrent redemptions of one code, on any instance, at most one succeeds.
+   */
+  async consumeAuthCode(code: string): Promise<StoredAuthCode | null> {
+    if (typeof code !== 'string' || code.length === 0) return null
+    return this.codes.take(mcpOAuthKey(code), new Date(Date.now()))
   }
 
   /** Whether `method` and `challenge` are an acceptable PKCE request: S256 only. */
@@ -386,41 +376,37 @@ export class McpOAuthService {
 
   /**
    * Store a request for the consent page. Nothing is issued until the bound session approves it
-   * through {@link takePendingAuthorization}.
+   * through {@link takePendingAuthorization}. Only the id's hash is stored.
    */
-  createPendingAuthorization(
+  async createPendingAuthorization(
     params: Omit<PendingAuthorization, 'id' | 'csrfToken' | 'expiresAt'>,
-  ): PendingAuthorization {
-    this.sweepExpiredPendingAuthorizations()
-    const pending: PendingAuthorization = {
+  ): Promise<PendingAuthorization> {
+    const id = randomBytes(32).toString('base64url')
+    const record: McpStoredPendingAuthorization = {
       ...params,
-      id: randomBytes(32).toString('base64url'),
       csrfToken: randomBytes(32).toString('base64url'),
       expiresAt: new Date(Date.now() + this.PENDING_TTL_MS),
     }
-    this.pendingAuthorizations.set(pending.id, pending)
-    return pending
+    await this.pending.create(mcpOAuthKey(id), record)
+    await this.pruneStore(this.pending, MAX_PENDING_AUTHORIZATIONS, 'consent requests')
+    return { ...record, id }
   }
 
   /** The pending request, without using it up, or null when it is unknown or expired. */
-  getPendingAuthorization(id: string): PendingAuthorization | null {
-    const pending = this.pendingAuthorizations.get(id)
-    if (!pending) return null
-    if (pending.expiresAt.getTime() <= Date.now()) {
-      this.pendingAuthorizations.delete(id)
-      return null
-    }
-    return pending
+  async getPendingAuthorization(id: string): Promise<PendingAuthorization | null> {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const record = await this.pending.find(mcpOAuthKey(id), new Date(Date.now()))
+    return record ? { ...record, id } : null
   }
 
   /**
    * Remove and return the pending request. Every decision attempt uses the record up, whether or
-   * not it then succeeds, so a record can be decided at most once.
+   * not it then succeeds, so a record can be decided at most once, even across API instances.
    */
-  takePendingAuthorization(id: string): PendingAuthorization | null {
-    const pending = this.getPendingAuthorization(id)
-    if (pending) this.pendingAuthorizations.delete(id)
-    return pending
+  async takePendingAuthorization(id: string): Promise<PendingAuthorization | null> {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const record = await this.pending.take(mcpOAuthKey(id), new Date(Date.now()))
+    return record ? { ...record, id } : null
   }
 
   /** Whether the verified session `claims` are the session the pending request is bound to. */
@@ -440,10 +426,20 @@ export class McpOAuthService {
     return expected.length === actual.length && timingSafeEqual(expected, actual)
   }
 
-  private sweepExpiredPendingAuthorizations(): void {
-    const now = Date.now()
-    for (const [id, pending] of this.pendingAuthorizations) {
-      if (pending.expiresAt.getTime() <= now) this.pendingAuthorizations.delete(id)
+  /**
+   * Sweep expired records, and the oldest past `keepNewest`, after each write: there is no
+   * scheduler, and every abandoned authorization would otherwise leave a row behind. A failed
+   * sweep is logged, never failing the request that triggered it.
+   */
+  private async pruneStore<T extends { expiresAt: Date }>(
+    store: McpOAuthRecordStore<T>,
+    keepNewest: number,
+    what: string,
+  ): Promise<void> {
+    try {
+      await store.prune({ expiredBefore: new Date(Date.now()), keepNewest })
+    } catch (err) {
+      this.logger.error(`Pruning MCP OAuth ${what} failed`, err)
     }
   }
 

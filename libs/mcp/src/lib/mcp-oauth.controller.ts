@@ -202,7 +202,7 @@ export class McpOAuthController {
       return res.status(400).json(clientErrorBody(err))
     }
 
-    const pending = this.oauth.createPendingAuthorization({
+    const pending = await this.oauth.createPendingAuthorization({
       userId,
       sessionId: session.sessionId ?? null,
       authGeneration: claimedAuthGeneration(session.authGeneration),
@@ -311,7 +311,7 @@ export class McpOAuthController {
       return res.status(403).json(EMULATION_REFUSED)
     }
 
-    const pending = requestId ? this.oauth.getPendingAuthorization(requestId) : null
+    const pending = requestId ? await this.oauth.getPendingAuthorization(requestId) : null
     if (!pending) {
       return res.status(404).json(EXPIRED_REQUEST)
     }
@@ -360,7 +360,7 @@ export class McpOAuthController {
     res.setHeader('Cache-Control', 'no-store')
 
     const requestId = typeof body['request'] === 'string' ? body['request'] : ''
-    const pending = requestId ? this.oauth.takePendingAuthorization(requestId) : null
+    const pending = requestId ? await this.oauth.takePendingAuthorization(requestId) : null
     if (!pending) {
       return res.status(400).json(EXPIRED_REQUEST)
     }
@@ -414,7 +414,7 @@ export class McpOAuthController {
       organizationId = chosen
     }
 
-    const code = this.oauth.createAuthCode({
+    const code = await this.oauth.createAuthCode({
       userId: pending.userId,
       authGeneration: pending.authGeneration,
       organizationId,
@@ -450,7 +450,7 @@ export class McpOAuthController {
         .json({ error: 'invalid_request', error_description: 'Missing required parameters' })
     }
 
-    const authCode = this.oauth.consumeAuthCode(code)
+    const authCode = await this.oauth.consumeAuthCode(code)
     if (!authCode) {
       return res.status(400).json({
         error: 'invalid_grant',

@@ -149,12 +149,31 @@ receives it.
 | `validateOrgMembership(userId, organizationId)`                           | An `org=` parameter on `/authorize`.                                                                               |
 | `createAccessToken({ userId, organizationId, authGeneration, resource })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint).                                  |
 | `clients`                                                                 | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`. |
+| `codes?`                                                                  | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).      |
+| `pending?`                                                                | `McpOAuthPendingStore`: `/authorize` requests waiting for consent. Default in memory (one instance only).          |
 | `apiUrl()`                                                                | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                 |
 | `siteUrl()`                                                               | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                          |
 
 `McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. An emulation
-session never authorizes a client. Authorization codes and pending consent requests are held in
-memory for minutes; registrations go to `clients`, which must be shared by every instance.
+session never authorizes a client. Registrations go to `clients`, which must be shared by every instance.
+
+### Code and consent stores
+
+`codes` and `pending` are `McpOAuthRecordStore<T>`s: `create(key, record)`, `find(key, now)`,
+`take(key, now)` and `prune({ expiredBefore, keepNewest })`. The consent page, the decision and
+the token exchange can each reach a different API instance, so an app that runs more than one
+backs both with a table (nestled-template's adapter uses `McpOAuthCode` and
+`McpOAuthPendingAuthorization`). Left out, each instance keeps its own in memory
+(`InMemoryMcpOAuthRecordStore`, also exported for tests) and logs a warning at startup.
+
+- `key` is the SHA-256 (hex) of the code or request id (`mcpOAuthKey`). The secret itself is never
+  handed to the store.
+- `take` must be atomic: of concurrent takes of one key, on any instance, at most one gets the
+  record (a `DELETE ... RETURNING` does this). An expired record is removed and not returned.
+- After every write the package calls `prune` with the current time and a cap
+  (`MAX_PENDING_AUTH_CODES`, `MAX_PENDING_AUTHORIZATIONS`: 10,000 each), so expired rows are swept
+  and a flood of abandoned authorizations cannot grow the table without bound. A failed prune is
+  logged and does not fail the request.
 
 ## Exports
 

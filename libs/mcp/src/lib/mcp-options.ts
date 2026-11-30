@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/server'
 import type { FactoryProvider, ModuleMetadata } from '@nestjs/common'
 import type { Request } from 'express'
 import type { McpAuthContext } from './mcp-auth'
+import type { McpOAuthRecordStore } from './mcp-oauth-store'
 
 /** Injection token for the resolved {@link McpModuleOptions}. */
 export const MCP_MODULE_OPTIONS = Symbol('MCP_MODULE_OPTIONS')
@@ -61,6 +62,57 @@ export interface McpOAuthClientStore {
   prune(criteria: { neverUsedCreatedBefore: Date; lastUsedBefore: Date }): Promise<number>
 }
 
+/** An authorization code waiting to be exchanged at /token, as its store keeps it. */
+export interface McpStoredAuthCode {
+  userId: string
+  /** The user's auth generation from the session that authorized the code. */
+  authGeneration: number
+  organizationId: string | null
+  clientId: string
+  redirectUri: string
+  codeChallenge: string
+  codeChallengeMethod: string
+  scope: string
+  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  resource: string
+  expiresAt: Date
+}
+
+/**
+ * An /authorize request waiting for the signed-in user to decide on the consent page, as its store
+ * keeps it. The request id names the record (hashed, as its key) and is not stored.
+ */
+export interface McpStoredPendingAuthorization {
+  /** Second secret, only handed to the session the record is bound to, and required to decide. */
+  csrfToken: string
+  userId: string
+  /** The session that made the request. */
+  sessionId: string | null
+  authGeneration: number
+  clientId: string
+  clientName: string
+  redirectUri: string
+  state: string | null
+  codeChallenge: string
+  scope: string
+  /** An organization the client asked for with `org=`, already checked for membership. */
+  requestedOrganizationId: string | null
+  /**
+   * The issuer the client saw when it started (RFC 9207 `iss`). Recorded here because the decision
+   * arrives from the web app's server, possibly through another host name.
+   */
+  issuer: string
+  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  resource: string
+  expiresAt: Date
+}
+
+/** Where authorization codes are kept between the consent decision and /token. */
+export type McpOAuthCodeStore = McpOAuthRecordStore<McpStoredAuthCode>
+
+/** Where /authorize requests are kept until the consent page decides them. */
+export type McpOAuthPendingStore = McpOAuthRecordStore<McpStoredPendingAuthorization>
+
 /** An organization a user can grant a client access to, as the consent page lists it. */
 export interface McpConsentOrganization {
   id: string
@@ -102,6 +154,17 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   }): Promise<string>
   /** Where Dynamic Client Registrations are stored. */
   clients: McpOAuthClientStore
+  /**
+   * Where authorization codes are kept until /token redeems them. Must be shared by every API
+   * instance: the consent decision and the token exchange can reach different ones. Default: a
+   * process-local {@link InMemoryMcpOAuthRecordStore}, correct for a single instance only.
+   */
+  codes?: McpOAuthCodeStore
+  /**
+   * Where /authorize requests are kept until the consent page decides them. Shared like
+   * {@link codes}, with the same in-memory default.
+   */
+  pending?: McpOAuthPendingStore
   /**
    * The API origin, without a path or trailing `/api` (default `http://localhost:3000`). Used for
    * the MCP base URL only when no request is at hand.

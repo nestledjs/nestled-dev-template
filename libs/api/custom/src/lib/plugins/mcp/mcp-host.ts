@@ -5,7 +5,12 @@ import type {
   McpConsentOrganization,
   McpOAuthClientRecord,
   McpOAuthClientStore,
+  McpOAuthCodeStore,
   McpOAuthHost,
+  McpOAuthPendingStore,
+  McpOAuthRecordStore,
+  McpStoredAuthCode,
+  McpStoredPendingAuthorization,
 } from '@nestledjs/mcp'
 import type { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
 import { sessionCookieName } from '@nestled-template/api/config'
@@ -44,6 +49,133 @@ class PrismaMcpOAuthClientStore implements McpOAuthClientStore {
   }
 }
 
+const CODE_SELECT = {
+  expiresAt: true,
+  userId: true,
+  authGeneration: true,
+  organizationId: true,
+  clientId: true,
+  redirectUri: true,
+  codeChallenge: true,
+  codeChallengeMethod: true,
+  scope: true,
+  resource: true,
+} as const
+
+const PENDING_SELECT = {
+  expiresAt: true,
+  csrfToken: true,
+  userId: true,
+  sessionId: true,
+  authGeneration: true,
+  clientId: true,
+  clientName: true,
+  redirectUri: true,
+  state: true,
+  codeChallenge: true,
+  scope: true,
+  requestedOrganizationId: true,
+  issuer: true,
+  resource: true,
+} as const
+
+/** The queries a record store makes, each against one table keyed by a hashed secret. */
+interface RecordTable<T> {
+  create(key: string, record: T): Promise<unknown>
+  findUnique(key: string): Promise<T | null>
+  /** Deletes the row and returns it; Prisma's `P2025` when there is none. */
+  delete(key: string): Promise<T>
+  deleteExpired(before: Date): Promise<{ count: number }>
+  /** The keys of the rows past the newest `skip`. */
+  keysAfterNewest(skip: number): Promise<string[]>
+  deleteKeys(keys: string[]): Promise<{ count: number }>
+}
+
+/** Prisma's "record to delete does not exist". */
+function isRecordNotFound(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'P2025'
+}
+
+/**
+ * Short-lived, single-use OAuth records in a table keyed by the hash of their secret: codes in
+ * McpOAuthCode, consent requests in McpOAuthPendingAuthorization. Shared by every API instance.
+ */
+class PrismaMcpOAuthRecordStore<T extends { expiresAt: Date }> implements McpOAuthRecordStore<T> {
+  constructor(private readonly table: RecordTable<T>) {}
+
+  async create(key: string, record: T): Promise<void> {
+    await this.table.create(key, record)
+  }
+
+  async find(key: string, now: Date): Promise<T | null> {
+    const row = await this.table.findUnique(key)
+    return row && row.expiresAt.getTime() > now.getTime() ? row : null
+  }
+
+  /**
+   * One `DELETE ... RETURNING`: of concurrent takes of one key, on any instance, only one deletes
+   * the row and gets it back; the others find nothing to delete.
+   */
+  async take(key: string, now: Date): Promise<T | null> {
+    let row: T
+    try {
+      row = await this.table.delete(key)
+    } catch (err) {
+      if (isRecordNotFound(err)) return null
+      throw err
+    }
+    return row.expiresAt.getTime() > now.getTime() ? row : null
+  }
+
+  async prune(criteria: { expiredBefore: Date; keepNewest: number }): Promise<number> {
+    const expired = await this.table.deleteExpired(criteria.expiredBefore)
+    const overflow = await this.table.keysAfterNewest(criteria.keepNewest)
+    if (overflow.length === 0) return expired.count
+    const capped = await this.table.deleteKeys(overflow)
+    return expired.count + capped.count
+  }
+}
+
+/** McpOAuthCode rows: authorization codes, keyed by `codeHash`. */
+function codeTable(data: ApiCoreDataAccessService): RecordTable<McpStoredAuthCode> {
+  const table = data.mcpOAuthCode
+  return {
+    create: (codeHash, record) => table.create({ data: { ...record, codeHash } }),
+    findUnique: codeHash => table.findUnique({ where: { codeHash }, select: CODE_SELECT }),
+    delete: codeHash => table.delete({ where: { codeHash }, select: CODE_SELECT }),
+    deleteExpired: before => table.deleteMany({ where: { expiresAt: { lte: before } } }),
+    keysAfterNewest: async skip =>
+      (
+        await table.findMany({
+          orderBy: [{ createdAt: 'desc' }, { codeHash: 'desc' }],
+          skip,
+          select: { codeHash: true },
+        })
+      ).map(row => row.codeHash),
+    deleteKeys: keys => table.deleteMany({ where: { codeHash: { in: keys } } }),
+  }
+}
+
+/** McpOAuthPendingAuthorization rows: consent requests, keyed by `idHash`. */
+function pendingTable(data: ApiCoreDataAccessService): RecordTable<McpStoredPendingAuthorization> {
+  const table = data.mcpOAuthPendingAuthorization
+  return {
+    create: (idHash, record) => table.create({ data: { ...record, idHash } }),
+    findUnique: idHash => table.findUnique({ where: { idHash }, select: PENDING_SELECT }),
+    delete: idHash => table.delete({ where: { idHash }, select: PENDING_SELECT }),
+    deleteExpired: before => table.deleteMany({ where: { expiresAt: { lte: before } } }),
+    keysAfterNewest: async skip =>
+      (
+        await table.findMany({
+          orderBy: [{ createdAt: 'desc' }, { idHash: 'desc' }],
+          skip,
+          select: { idHash: true },
+        })
+      ).map(row => row.idHash),
+    deleteKeys: keys => table.deleteMany({ where: { idHash: { in: keys } } }),
+  }
+}
+
 /**
  * libs/mcp/src/testing/prisma-shaped-host.ts (nestled-dev-template only) mirrors this class for the
  * package's specs: change it in the same commit as this one.
@@ -54,6 +186,8 @@ class PrismaMcpOAuthClientStore implements McpOAuthClientStore {
  */
 export class TemplateMcpHost implements McpOAuthHost<AuthTokenClaims> {
   readonly clients: McpOAuthClientStore
+  readonly codes: McpOAuthCodeStore
+  readonly pending: McpOAuthPendingStore
 
   constructor(
     private readonly data: ApiCoreDataAccessService,
@@ -62,6 +196,8 @@ export class TemplateMcpHost implements McpOAuthHost<AuthTokenClaims> {
     private readonly config: Pick<ConfigService, 'get'>,
   ) {
     this.clients = new PrismaMcpOAuthClientStore(data)
+    this.codes = new PrismaMcpOAuthRecordStore(codeTable(data))
+    this.pending = new PrismaMcpOAuthRecordStore(pendingTable(data))
   }
 
   /** Every session cookie on the request, newest first by unverified `iat`. */
