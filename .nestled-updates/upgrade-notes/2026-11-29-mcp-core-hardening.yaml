@@ -39,6 +39,14 @@ intent: >
   `server.registerTool(name, config, handler)`, so an argument a tool does not declare is refused
   by name rather than silently dropped. Do the same for the project's own tools.
 
+
+  4. Request limits. The endpoint refuses a body over 1 MB with 413 (the API's JSON body parser,
+  at Express's 100 kB default, still stops larger ones first) and, when `MCP_RATE_LIMIT_PER_MINUTE`
+  is set, answers a user over that many requests a minute with 429 and `Retry-After`. mcp.module.ts
+  passes `rateLimitPerMinute: config.get<number>('mcp.rateLimitPerMinute')`; libs/api/config adds
+  `mcp.rateLimitPerMinute` (unset or 0 means no limit) and a validation rule (whole number, at least
+  1); .env.example documents it. The count is per API instance.
+
 why: >
   An API that runs more than one instance could not complete an MCP OAuth authorization reliably,
   and a single instance accumulated every abandoned code and consent request until it restarted.

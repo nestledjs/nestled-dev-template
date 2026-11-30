@@ -185,4 +185,14 @@ describe('configuration() MCP', () => {
     process.env['MCP_TOKEN_TTL_DAYS'] = '30'
     expect(configuration().mcp.tokenTtlDays).toBe(30)
   })
+
+  it('limits MCP requests per minute only when MCP_RATE_LIMIT_PER_MINUTE is set', async () => {
+    const { configuration } = await import('./configuration')
+    delete process.env['MCP_RATE_LIMIT_PER_MINUTE']
+    expect(configuration().mcp.rateLimitPerMinute).toBeUndefined()
+    process.env['MCP_RATE_LIMIT_PER_MINUTE'] = '0'
+    expect(configuration().mcp.rateLimitPerMinute).toBeUndefined()
+    process.env['MCP_RATE_LIMIT_PER_MINUTE'] = '120'
+    expect(configuration().mcp.rateLimitPerMinute).toBe(120)
+  })
 })

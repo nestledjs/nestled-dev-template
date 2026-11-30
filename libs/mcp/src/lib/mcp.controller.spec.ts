@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { McpController } from './mcp.controller'
+import { DEFAULT_MCP_MAX_BODY_BYTES, McpController } from './mcp.controller'
+import { McpRateLimiter } from './mcp-rate-limit'
 import {
   JsonRequestTransport,
   MCP_RESPONSE_TIMEOUT_MS,
@@ -354,6 +355,110 @@ describe('McpController', () => {
         message: 'Invalid JSON-RPC request body',
       })
       expect(create).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('request size and rate', () => {
+    const caller = { user: { id: 'user-123' }, apiTokenOrganizationId: 'org-123' }
+    const tools = (n = 1) =>
+      Array.from({ length: n }, (_, i) => ({
+        jsonrpc: '2.0',
+        id: i + 1,
+        method: 'tools/list',
+      }))
+
+    function controllerWith(overrides: Record<string, unknown>) {
+      const options = createSpecOptions({ data }, { tools: specTools(data), ...overrides })
+      const created = new McpController(new McpServerFactory(options), options)
+      controllers.push(created)
+      return created
+    }
+    const controllers: McpController[] = []
+    afterEach(async () => {
+      await Promise.all(controllers.splice(0).map(created => created.onModuleDestroy()))
+    })
+
+    it('refuses a body over 1 MB by default with 413, by its declared length', async () => {
+      expect(DEFAULT_MCP_MAX_BODY_BYTES).toBe(1024 * 1024)
+      const { res, captured } = createResponse()
+
+      await controller.handle(
+        createRequest({
+          ...caller,
+          headers: { 'content-length': String(DEFAULT_MCP_MAX_BODY_BYTES + 1) },
+          body: tools()[0],
+        }),
+        res,
+      )
+
+      expect(captured.status).toBe(413)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Payload Too Large',
+        message: `The request body is over ${DEFAULT_MCP_MAX_BODY_BYTES} bytes`,
+      })
+    })
+
+    it('measures a body sent without a length, and takes maxBodyBytes', async () => {
+      const small = controllerWith({ maxBodyBytes: 200 })
+      const big = createResponse()
+      await small.handle(createRequest({ ...caller, body: tools(5) }), big.res)
+      expect(big.captured.status).toBe(413)
+
+      const fits = createResponse()
+      await small.handle(createRequest({ ...caller, body: tools(1) }), fits.res)
+      expect(fits.captured.status).toBe(200)
+    })
+
+    it('does not limit the request rate unless rateLimitPerMinute is set', async () => {
+      for (let i = 0; i < 30; i++) {
+        const { res, captured } = createResponse()
+        await controller.handle(createRequest({ ...caller, body: tools()[0] }), res)
+        expect(captured.status).toBe(200)
+      }
+    })
+
+    it('answers a caller over rateLimitPerMinute with 429 and Retry-After, per user', async () => {
+      const limited = controllerWith({ rateLimitPerMinute: 2 })
+      const send = async (user: string) => {
+        const { res, captured } = createResponse()
+        await limited.handle(createRequest({ user: { id: user }, body: tools()[0] }), res)
+        return captured
+      }
+
+      expect((await send('user-1')).status).toBe(200)
+      expect((await send('user-1')).status).toBe(200)
+      const refused = await send('user-1')
+      expect(refused.status).toBe(429)
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0)
+      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(60)
+      expect(JSON.parse(refused.body)).toEqual({
+        error: 'Too Many Requests',
+        message: 'Over 2 MCP requests a minute',
+      })
+      expect((await send('user-2')).status).toBe(200)
+    })
+  })
+
+  describe('McpRateLimiter', () => {
+    it('opens a new window a minute after the last one started', () => {
+      let now = 0
+      const limiter = new McpRateLimiter(1, () => now)
+      expect(limiter.take('a')).toBe(0)
+      now = 15_000
+      expect(limiter.take('a')).toBe(45)
+      now = 60_000
+      expect(limiter.take('a')).toBe(0)
+    })
+
+    it('keeps at most 10,000 callers, forgetting the oldest windows first', () => {
+      let now = 0
+      const limiter = new McpRateLimiter(1, () => now)
+      for (let i = 0; i < 10_001; i++) limiter.take(`user-${i}`)
+      expect(limiter.size).toBe(10_000)
+      expect(limiter.take('user-0')).toBe(0)
+      now = 60_000
+      limiter.take('user-new')
+      expect(limiter.size).toBeLessThanOrEqual(10_000)
     })
   })
 

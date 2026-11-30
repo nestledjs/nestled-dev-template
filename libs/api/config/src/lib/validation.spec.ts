@@ -67,6 +67,15 @@ describe('validationSchema', () => {
     })
   })
 
+  describe('MCP_RATE_LIMIT_PER_MINUTE', () => {
+    it('is optional, and a whole number of at least 1 when set', () => {
+      const validate = (MCP_RATE_LIMIT_PER_MINUTE: string) =>
+        validationSchema.validate({ MCP_RATE_LIMIT_PER_MINUTE }, { allowUnknown: true })
+      expect(validate('120').error).toBeUndefined()
+      for (const bad of ['0', '-5', '2.5', 'lots']) expect(validate(bad).error).toBeDefined()
+    })
+  })
+
   describe('defaults', () => {
     it('never renders a :undefined port', () => {
       // Regression: WEB_URL interpolated process.env['WEB_PORT'] directly and could not

@@ -18,10 +18,29 @@ import {
   toWebRequest,
 } from './mcp-transport'
 import { requestOrigin } from './mcp-resource'
+import { McpRateLimiter } from './mcp-rate-limit'
 import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
 
 /** The `realm` of the `401` challenge when the options name none. */
 export const DEFAULT_MCP_REALM = 'MCP'
+
+/** The largest request body served when the options name no `maxBodyBytes`: 1 MB. */
+export const DEFAULT_MCP_MAX_BODY_BYTES = 1024 * 1024
+
+/**
+ * The request body's size in bytes: its declared Content-Length, or, for a body sent without one
+ * (chunked), the size of the parsed body serialised again.
+ */
+function requestBodyBytes(req: Request): number {
+  const declared = Number(req.headers?.['content-length'])
+  if (Number.isFinite(declared) && declared >= 0) return declared
+  return req.body === undefined ? 0 : Buffer.byteLength(JSON.stringify(req.body) ?? '', 'utf8')
+}
+
+/** A positive whole number from the options, or undefined for unset or unusable. */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
 
 /** Key under `AuthInfo.extra` that carries the caller into the per-request server factory. */
 const MCP_AUTH_EXTRA_KEY = 'nestledMcpAuth'
@@ -52,11 +71,16 @@ function bearerToken(req: Request): string {
 export class McpController implements OnModuleDestroy {
   private readonly logger = new Logger(McpController.name)
   private readonly modernHandler: McpHttpHandler
+  private readonly maxBodyBytes: number
+  private readonly rateLimiter: McpRateLimiter | null
 
   constructor(
     private readonly factory: McpServerFactory,
     @Inject(MCP_MODULE_OPTIONS) private readonly options: McpModuleOptions,
   ) {
+    this.maxBodyBytes = positiveInteger(options.maxBodyBytes) ?? DEFAULT_MCP_MAX_BODY_BYTES
+    const perMinute = positiveInteger(options.rateLimitPerMinute)
+    this.rateLimiter = perMinute ? new McpRateLimiter(perMinute) : null
     this.modernHandler = createMcpHandler((ctx: McpRequestContext) => this.buildModernServer(ctx), {
       legacy: 'reject',
       responseMode: 'json',
@@ -117,6 +141,26 @@ export class McpController implements OnModuleDestroy {
         .json({
           error: 'Unauthorized',
           message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
+        })
+      return
+    }
+
+    if (requestBodyBytes(req) > this.maxBodyBytes) {
+      res.status(413).json({
+        error: 'Payload Too Large',
+        message: `The request body is over ${this.maxBodyBytes} bytes`,
+      })
+      return
+    }
+
+    const retryAfter = this.rateLimiter?.take(auth.userId) ?? 0
+    if (retryAfter > 0) {
+      res
+        .status(429)
+        .header('Retry-After', String(retryAfter))
+        .json({
+          error: 'Too Many Requests',
+          message: `Over ${this.options.rateLimitPerMinute} MCP requests a minute`,
         })
       return
     }
