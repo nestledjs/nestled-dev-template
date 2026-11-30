@@ -78,7 +78,10 @@ Then, in the app:
   endpoint reads the caller from `req.user` (`{ id, isSuperAdmin? }`) and the token's organization
   from `req.apiTokenOrganizationId`; with no `req.user` it answers `401` with a
   `WWW-Authenticate` challenge naming the protected-resource metadata. Pass `resolveCaller` to read
-  the caller some other way.
+  the caller some other way. When the token is valid but its owner may not use MCP (no tools, no
+  plan, a role without access), have `resolveCaller` return `{ denied: 'forbidden', reason }`: the
+  endpoint answers `403` with `WWW-Authenticate: Bearer error="insufficient_scope"`, so the client
+  keeps the token instead of authorizing again. `isMcpCallerDenial` tells the shapes apart.
 - **Mount the root discovery rewrite** before routing: `app.use(mcpRootWellKnownRewrite)`. It
   serves `/.well-known/oauth-protected-resource/api/mcp`,
   `/.well-known/oauth-authorization-server/api/mcp` and `/.well-known/openid-configuration/api/mcp`
@@ -99,14 +102,14 @@ The endpoint lives at `/mcp` below the app's global prefix and assumes that pref
 
 ### `McpModuleOptions<TAuth>`
 
-| Option               | Type                                               | Notes                                                                                      |
-| -------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `serverInfo`         | `{ name: string; version: string }`                | Reported by `initialize` and `server/discover`.                                            |
-| `realm`              | `string`                                           | The `401` challenge's realm. Default `MCP`.                                                |
-| `tools`              | `McpToolRegistrar<TAuth>[]`                        | Registered in order on the server built for each request.                                  |
-| `resolveCaller`      | `(req) => TAuth \| null \| Promise<TAuth \| null>` | Who the request is for; null answers `401`. Default `resolveMcpCaller` (see above).        |
-| `oauth`              | `McpOAuthHost`                                     | The app side of the authorization server.                                                  |
-| `accessTokenTtlDays` | `number \| (() => number \| Promise<number>)`      | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token. |
+| Option               | Type                                                 | Notes                                                                                                                                             |
+| -------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverInfo`         | `{ name: string; version: string }`                  | Reported by `initialize` and `server/discover`.                                                                                                   |
+| `realm`              | `string`                                             | The `401` challenge's realm. Default `MCP`.                                                                                                       |
+| `tools`              | `McpToolRegistrar<TAuth>[]`                          | Registered in order on the server built for each request.                                                                                         |
+| `resolveCaller`      | `(req) => McpCallerResolution<TAuth>` (or a Promise) | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies). |
+| `oauth`              | `McpOAuthHost`                                       | The app side of the authorization server.                                                                                                         |
+| `accessTokenTtlDays` | `number \| (() => number \| Promise<number>)`        | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                        |
 
 `McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
 Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and
