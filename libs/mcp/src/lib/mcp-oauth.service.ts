@@ -1,13 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common'
-import { ConfigService } from '@nestjs/config'
+import { Inject, Injectable, Logger } from '@nestjs/common'
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
-import { ApiTokensService } from '../api-tokens/api-tokens.service'
-import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
-import {
-  AuthTokenClaims,
-  claimedAuthGeneration,
-  isAuthTokenCurrent,
-} from '../auth/auth-token-claims'
+import type { Request } from 'express'
 import {
   ClientMetadataError,
   ClientMetadataResolver,
@@ -16,6 +9,18 @@ import {
   isRegisteredRedirectUri,
 } from './mcp-client-metadata'
 import { canonicalResource, MCP_RESOURCE_PATH, requestOrigin } from './mcp-resource'
+import {
+  MCP_MODULE_OPTIONS,
+  type McpConsentOrganization,
+  type McpModuleOptions,
+  type McpOAuthHost,
+  type McpSessionClaims,
+} from './mcp-options'
+
+/** The generation a token was issued under. Missing or malformed reads as 0. */
+export function claimedAuthGeneration(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) ? value : 0
+}
 
 export interface StoredAuthCode {
   userId: string
@@ -96,10 +101,7 @@ export interface PendingAuthorization {
   expiresAt: Date
 }
 
-export interface ConsentOrganization {
-  id: string
-  name: string
-}
+export type ConsentOrganization = McpConsentOrganization
 
 /** The only PKCE method accepted: RFC 7636 S256. `plain` and a missing method are refused. */
 export const PKCE_METHOD = 'S256'
@@ -119,47 +121,65 @@ export class McpOAuthService {
   /** How long the consent page stays usable before the client must start again. */
   readonly PENDING_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
-  constructor(
-    private readonly config: ConfigService,
-    private readonly apiTokensService: ApiTokensService,
-    private readonly data: ApiCoreDataAccessService,
-  ) {}
+  private readonly host: McpOAuthHost
 
-  /**
-   * The same check JwtStrategy applies, for the session cookie /authorize reads directly: pass
-   * claims only from a verified token. A deactivated account's session is not current.
-   */
-  async isSessionTokenCurrent(claims: AuthTokenClaims): Promise<boolean> {
-    const user = await this.data.user.findUnique({
-      where: { id: claims.userId },
-      select: { id: true, authGeneration: true, isActive: true },
-    })
-    // JwtStrategy refuses a deactivated account's session; so does /authorize.
-    if (!user || user.isActive === false) return false
-    return isAuthTokenCurrent(this.data, claims, user)
+  constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
+    this.host = options.oauth
   }
 
   /**
-   * Whether the account exists and is not deactivated: the check JwtStrategy applies to every
-   * session and API token, applied by /token before it issues one.
+   * The same check the app applies to a session on every request, for the session cookie
+   * /authorize reads directly: pass claims only from a verified token. A deactivated account's
+   * session is not current.
+   */
+  async isSessionTokenCurrent(claims: McpSessionClaims): Promise<boolean> {
+    return this.host.isSessionCurrent(claims)
+  }
+
+  /**
+   * The verified, still-current session from the request's session tokens, or null. The tokens
+   * are tried in the order the host gives them (newest first) and the first that verifies and is
+   * still current wins, so neither a stale token that comes first nor a forged one with a
+   * far-future `iat` can shadow the valid session.
+   */
+  async getSession(req: Request): Promise<McpSessionClaims | null> {
+    const candidates = await this.host.sessionTokens(req)
+    for (const token of candidates) {
+      let payload: McpSessionClaims | null
+      try {
+        payload = await this.host.verifySessionToken(token)
+      } catch {
+        continue
+      }
+      if (!payload?.userId) continue
+      // A genuine but revoked session must not authorize a new client, any more than it can make
+      // an API request.
+      if (await this.isSessionTokenCurrent(payload)) return payload
+    }
+    return null
+  }
+
+  /**
+   * Whether the account exists and is not deactivated: the check the app applies to every session
+   * and API token, applied by /token before it issues one.
    */
   async isUserActive(userId: string): Promise<boolean> {
-    const user = await this.data.user.findUnique({
-      where: { id: userId },
-      select: { isActive: true },
-    })
-    return !!user && user.isActive !== false
+    return this.host.isUserActive(userId)
+  }
+
+  /** The web app's origin, which serves the login and consent pages. */
+  getSiteUrl(): string {
+    return this.host.siteUrl() || 'http://localhost:4200'
   }
 
   getMcpBaseUrl(req?: { protocol: string; get: (name: string) => string | undefined }): string {
     if (req) {
       return `${requestOrigin(req)}${MCP_RESOURCE_PATH}`
     }
-    // API_URL is the origin only (no `/api` suffix — see libs/api/config/src/lib/validation.ts),
-    // so the `/api/mcp` prefix is appended directly. Trim any trailing slashes defensively (env
-    // vars are often set with one) so we never produce `//api/mcp` — string ops avoid regex
-    // backtracking.
-    let apiUrl = this.config.get<string>('apiUrl') || 'http://localhost:3000'
+    // The host's API URL is the origin only (no `/api` suffix), so the `/api/mcp` prefix is
+    // appended directly. Trim any trailing slashes defensively (env vars are often set with one)
+    // so we never produce `//api/mcp` — string ops avoid regex backtracking.
+    let apiUrl = this.host.apiUrl() || 'http://localhost:3000'
     while (apiUrl.endsWith('/')) {
       apiUrl = apiUrl.slice(0, -1)
     }
@@ -218,19 +238,16 @@ export class McpOAuthService {
   }
 
   /**
-   * Store a Dynamic Client Registration. Registrations are rows (McpOAuthClient), so they survive
-   * restarts and are shared by every API instance.
+   * Store a Dynamic Client Registration. Registrations are kept by the host's client store, so
+   * they survive restarts and are shared by every API instance.
    */
   async registerClient(clientName: string, redirectUris: string[]): Promise<OAuthClient> {
     const clientId = randomBytes(16).toString('hex')
     const name = clientName.trim().slice(0, MAX_CLIENT_NAME_LENGTH) || 'MCP Client'
-    const row = await this.data.mcpOAuthClient.create({
-      data: { id: clientId, clientName: name, redirectUris },
-      select: { id: true, clientName: true, redirectUris: true },
-    })
+    const row = await this.host.clients.create({ id: clientId, clientName: name, redirectUris })
     this.logger.log(`Registered MCP OAuth client: ${row.clientName} (${row.id})`)
-    // There is no scheduler in the template: registration, the only way rows are added, also
-    // clears out stale ones, at most once an hour per instance and without delaying the response.
+    // There is no scheduler: registration, the only way rows are added, also clears out stale
+    // ones, at most once an hour per instance and without delaying the response.
     if (Date.now() - this.lastClientPruneAt >= CLIENT_PRUNE_INTERVAL_MS) {
       this.lastClientPruneAt = Date.now()
       this.pruneStaleClients().catch(err =>
@@ -245,13 +262,9 @@ export class McpOAuthService {
    * days. A pruned client gets `invalid_client` and registers again. Returns how many went.
    */
   async pruneStaleClients(now = Date.now()): Promise<number> {
-    const { count } = await this.data.mcpOAuthClient.deleteMany({
-      where: {
-        OR: [
-          { lastUsedAt: null, createdAt: { lt: new Date(now - UNUSED_CLIENT_TTL_MS) } },
-          { lastUsedAt: { lt: new Date(now - IDLE_CLIENT_TTL_MS) } },
-        ],
-      },
+    const count = await this.host.clients.prune({
+      neverUsedCreatedBefore: new Date(now - UNUSED_CLIENT_TTL_MS),
+      lastUsedBefore: new Date(now - IDLE_CLIENT_TTL_MS),
     })
     if (count > 0) this.logger.log(`Pruned ${count} stale MCP OAuth client registration(s)`)
     return count
@@ -260,19 +273,13 @@ export class McpOAuthService {
   /** Record that a DCR client was used, which keeps it from being pruned. */
   async touchClient(clientId: string): Promise<void> {
     if (!DCR_CLIENT_ID_PATTERN.test(clientId)) return
-    await this.data.mcpOAuthClient.updateMany({
-      where: { id: clientId },
-      data: { lastUsedAt: new Date() },
-    })
+    await this.host.clients.touch(clientId, new Date())
   }
 
   async getClient(clientId: string): Promise<OAuthClient | undefined> {
     // DCR ids are 32 hex characters; anything else cannot be a row, so skip the query.
     if (!DCR_CLIENT_ID_PATTERN.test(clientId)) return undefined
-    const row = await this.data.mcpOAuthClient.findUnique({
-      where: { id: clientId },
-      select: { id: true, clientName: true, redirectUris: true },
-    })
+    const row = await this.host.clients.find(clientId)
     return row
       ? { clientId: row.id, clientName: row.clientName, redirectUris: row.redirectUris }
       : undefined
@@ -417,7 +424,7 @@ export class McpOAuthService {
   }
 
   /** Whether the verified session `claims` are the session the pending request is bound to. */
-  isPendingBoundTo(pending: PendingAuthorization, claims: AuthTokenClaims): boolean {
+  isPendingBoundTo(pending: PendingAuthorization, claims: McpSessionClaims): boolean {
     return (
       pending.userId === claims.userId &&
       pending.sessionId === (claims.sessionId ?? null) &&
@@ -442,43 +449,21 @@ export class McpOAuthService {
 
   /** The organizations the user can grant a client access to, oldest membership first. */
   async listUserOrganizations(userId: string): Promise<ConsentOrganization[]> {
-    const memberships = await this.data.organizationMember.findMany({
-      where: { userId },
-      orderBy: { createdAt: 'asc' },
-      select: { organization: { select: { id: true, name: true } } },
-    })
-    return memberships.map(m => ({ id: m.organization.id, name: m.organization.name }))
+    return this.host.listUserOrganizations(userId)
   }
 
   /** Who is signed in, for the consent page: display name and primary email. */
   async getAccountSummary(userId: string): Promise<{ name: string | null; email: string | null }> {
-    const user = await this.data.user.findUnique({
-      where: { id: userId },
-      select: {
-        firstName: true,
-        lastName: true,
-        emails: {
-          orderBy: [{ primary: 'desc' }, { createdAt: 'asc' }],
-          take: 1,
-          select: { email: true },
-        },
-      },
-    })
-    const name = [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim()
-    return { name: name || null, email: user?.emails[0]?.email ?? null }
+    return this.host.getAccountSummary(userId)
   }
 
   async validateOrgMembership(userId: string, organizationId: string): Promise<boolean> {
-    const membership = await this.data.organizationMember.findFirst({
-      where: { userId, organizationId },
-      select: { id: true },
-    })
-    return !!membership
+    return this.host.validateOrgMembership(userId, organizationId)
   }
 
   /**
-   * An API token for the MCP client, bound to `resource` (the MCP endpoint): it is accepted at
-   * `/api/mcp` and nowhere else.
+   * A bearer credential for the MCP client, bound to `resource` (the MCP endpoint): it is accepted
+   * at `/api/mcp` and nowhere else.
    */
   async createAccessToken(
     userId: string,
@@ -486,15 +471,6 @@ export class McpOAuthService {
     authGeneration: number,
     resource: string,
   ): Promise<string> {
-    const result = await this.apiTokensService.generateApiToken(
-      userId,
-      {
-        name: `MCP (${new Date().toISOString()})`,
-        organizationId: organizationId ?? undefined,
-      },
-      authGeneration,
-      { resource },
-    )
-    return result.token
+    return this.host.createAccessToken({ userId, organizationId, authGeneration, resource })
   }
 }

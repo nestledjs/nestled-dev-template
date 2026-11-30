@@ -109,7 +109,8 @@
         "libs/api/generated-crud/feature/**/*",
         "libs/api/integrations/**/*",
         "libs/api/prisma/**/*",
-        "libs/api/utils/**/*"
+        "libs/api/utils/**/*",
+        "libs/mcp/**/*"
       ]
     }
   ],
@@ -185,7 +186,7 @@
     }
   },
   "release": {
-    "projects": ["shared-components", "data-browser", "access-control"],
+    "projects": ["shared-components", "data-browser", "access-control", "mcp"],
     "projectsRelationship": "independent",
     "version": {
       "git": {

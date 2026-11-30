@@ -1,12 +1,9 @@
-import { ConfigService } from '@nestjs/config'
-import { JwtService } from '@nestjs/jwt'
 import { createHash } from 'node:crypto'
 import { McpOAuthController } from './mcp-oauth.controller'
 import { McpOAuthService } from './mcp-oauth.service'
-import { ApiTokensService } from '../api-tokens/api-tokens.service'
-import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
 import { BadRequestException } from '@nestjs/common'
 import { ClientMetadataError } from './mcp-client-metadata'
+import { createSpecOptions } from '../testing/prisma-shaped-host'
 
 // Obviously fake placeholders: the session "cookie" is never a real token, the JWT service is
 // mocked to map it to claims.
@@ -135,7 +132,7 @@ describe('McpOAuthController', () => {
     apiTokens = { generateApiToken: jest.fn().mockResolvedValue({ token: 'fake-api-token' }) }
     const config = {
       get: jest.fn((key: string) => (key === 'siteUrl' ? 'https://app.example.com' : undefined)),
-    } as unknown as ConfigService
+    }
     jwtService = {
       verify: jest.fn((token: string) => {
         const claims = sessions[token]
@@ -143,12 +140,8 @@ describe('McpOAuthController', () => {
         return claims
       }),
     }
-    oauth = new McpOAuthService(
-      config,
-      apiTokens as unknown as ApiTokensService,
-      data as ApiCoreDataAccessService,
-    )
-    controller = new McpOAuthController(oauth, config, jwtService as unknown as JwtService)
+    oauth = new McpOAuthService(createSpecOptions({ data, apiTokens, jwtService, config }))
+    controller = new McpOAuthController(oauth)
     clientId = (await oauth.registerClient('Some MCP Client', [REDIRECT_URI])).clientId
   })
 
@@ -204,9 +197,7 @@ describe('McpOAuthController', () => {
         }),
       )
       const otherInstance = new McpOAuthService(
-        { get: jest.fn() } as unknown as ConfigService,
-        apiTokens as unknown as ApiTokensService,
-        data as ApiCoreDataAccessService,
+        createSpecOptions({ data, apiTokens, config: { get: jest.fn() } }),
       )
       await expect(otherInstance.getClient(result.client_id)).resolves.toEqual({
         clientId: result.client_id,
