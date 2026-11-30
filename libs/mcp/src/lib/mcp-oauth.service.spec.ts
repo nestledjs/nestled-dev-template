@@ -5,6 +5,7 @@ import {
   MAX_PENDING_AUTHORIZATIONS,
   McpOAuthService,
   OAuthClientError,
+  sanitizeClientName,
 } from './mcp-oauth.service'
 import { InMemoryMcpOAuthRecordStore } from './mcp-oauth-store'
 import { ClientMetadataError } from './mcp-client-metadata'
@@ -104,6 +105,35 @@ describe('McpOAuthService', () => {
       expect((await service.registerClient('   ', ['https://a.example.com/cb'])).clientName).toBe(
         'MCP Client',
       )
+    })
+  })
+
+  describe('Client names', () => {
+    it('strips control and bidi-override characters from a registered name, and collapses spaces', async () => {
+      const client = await service.registerClient(
+        '  Good\u0000App\r\n\tName\u0085\u202Etxt.exe\u2066  ',
+        ['https://a.example.com/cb'],
+      )
+      expect(client.clientName).toBe('Good App Name txt.exe')
+      expect(sanitizeClientName('\u0000\u001b\u007f\u009f')).toBe('MCP Client')
+      expect(sanitizeClientName(`${'x'.repeat(199)}\u0000y`)).toBe('x'.repeat(199))
+      expect(sanitizeClientName('Plain name, accents é and emoji 🙂')).toBe(
+        'Plain name, accents é and emoji 🙂',
+      )
+    })
+
+    it("cleans a metadata document's client_name the same way before it reaches consent", async () => {
+      const cimdUrl = 'https://client.example.com/oauth/client.json'
+      jest.spyOn((service as any).clientMetadata, 'resolve').mockResolvedValue({
+        clientId: cimdUrl,
+        clientName: `Example\u202E\nClient${'!'.repeat(300)}`,
+        redirectUris: ['https://client.example.com/callback'],
+      })
+      const client = await service.resolveClientForRedirect(
+        cimdUrl,
+        'https://client.example.com/callback',
+      )
+      expect(client.clientName).toBe(`Example Client${'!'.repeat(186)}`)
     })
   })
 
