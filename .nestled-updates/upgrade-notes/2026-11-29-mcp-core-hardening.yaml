@@ -61,6 +61,14 @@ intent: >
   project's own `resolveCaller` may return `{ denied: 'forbidden', reason }` to answer 403
   `insufficient_scope` for a valid token whose owner may not use MCP.
 
+
+  6. Sign-in on the way back to MCP authorization. /api/mcp/authorize now sends a session token
+  without a `sessionId` to the web /login page, and that page sent any signed-in visitor to the
+  dashboard, so the authorization never completed. The loader in
+  apps/web/app/routes/_public/login.tsx now renders the form when the return target
+  (`return_url` or `redirect`, through `safeReturnUrl`) is `MCP_AUTHORIZE_PATH`; signing in again
+  issues a session-bound token and returns to the authorization.
+
 why: >
   An API that runs more than one instance could not complete an MCP OAuth authorization reliably,
   and a single instance kept every abandoned code and consent request until it restarted. OAuth
@@ -75,6 +83,7 @@ affectedPaths:
   - libs/api/config/src/lib/configuration.ts
   - libs/api/config/src/lib/validation.ts
   - .env.example
+  - apps/web/app/routes/_public/login.tsx
 
 packageReleases:
   - name: '@nestledjs/mcp'
