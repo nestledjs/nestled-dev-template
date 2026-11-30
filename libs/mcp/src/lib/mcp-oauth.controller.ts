@@ -490,6 +490,18 @@ export class McpOAuthController {
       })
     }
 
+    // Membership is checked again here: the user may have left (or been removed from) the
+    // organization between approving and the exchange, and the token would carry its access.
+    if (
+      authCode.organizationId &&
+      !(await this.oauth.validateOrgMembership(authCode.userId, authCode.organizationId))
+    ) {
+      return res.status(400).json({
+        error: 'invalid_grant',
+        error_description: 'Organization access has been revoked',
+      })
+    }
+
     await this.oauth.touchClient(authCode.clientId)
     const accessToken = await this.oauth.createAccessToken(
       authCode.userId,
