@@ -10,7 +10,7 @@ v2 SDK (`@modelcontextprotocol/server`). It gives an API:
   (`initialize`, plain JSON-RPC, batches) with a plain JSON body and no SSE.
 - **An OAuth authorization server** for remote connectors: RFC 8414 / OIDC discovery, RFC 9728
   protected-resource metadata, Dynamic Client Registration (RFC 7591, rate limited and pruned),
-  Client ID Metadata Documents (fetched with an SSRF-safe, address-pinned resolver), S256-only PKCE,
+  Client ID Metadata Documents (fetched with an SSRF-safe, address-pinned resolver), S256-only PKCE (a 43-character S256 challenge and an RFC 7636 verifier),
   RFC 8707 resource binding, RFC 9207 `iss`, and a consent step bound to the signed-in session with
   a CSRF token.
 

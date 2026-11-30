@@ -85,9 +85,12 @@ export type ConsentOrganization = McpConsentOrganization
 /** The only PKCE method accepted: RFC 7636 S256. `plain` and a missing method are refused. */
 export const PKCE_METHOD = 'S256'
 
-// RFC 7636 section 4.2: a code challenge is 43-128 characters of the unreserved set; an S256
-// challenge is the 43-character base64url SHA-256 of the verifier.
-const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
+// RFC 7636 section 4.2: an S256 challenge is the unpadded base64url SHA-256 of the verifier, so
+// exactly 43 characters of the base64url alphabet. (43-128 unreserved characters is the shape of
+// a `plain` challenge, which is refused.)
+const PKCE_S256_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
+// RFC 7636 section 4.1: a code verifier is 43-128 characters of the unreserved set.
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
 
 @Injectable()
 export class McpOAuthService {
@@ -364,12 +367,15 @@ export class McpOAuthService {
     return (
       method === PKCE_METHOD &&
       typeof challenge === 'string' &&
-      PKCE_CHALLENGE_PATTERN.test(challenge)
+      PKCE_S256_CHALLENGE_PATTERN.test(challenge)
     )
   }
 
   verifyPkce(codeVerifier: string, codeChallenge: string, method: string): boolean {
     if (method !== PKCE_METHOD || typeof codeVerifier !== 'string') return false
+    // A verifier outside RFC 7636 is refused before hashing: a client sending one is broken, and
+    // a short one would make the challenge guessable.
+    if (!PKCE_VERIFIER_PATTERN.test(codeVerifier)) return false
     const hash = createHash('sha256').update(codeVerifier).digest('base64url')
     return hash === codeChallenge
   }
