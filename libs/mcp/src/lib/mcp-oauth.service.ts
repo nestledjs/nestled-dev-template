@@ -55,6 +55,22 @@ const MAX_REDIRECT_URI_LENGTH = 2048
 /** All of a registration's redirect URIs together, in UTF-8 bytes. */
 export const MAX_REDIRECT_URI_BYTES = 4096
 const MAX_CLIENT_NAME_LENGTH = 200
+/** The name a client is shown under when it gave none that survives {@link sanitizeClientName}. */
+export const DEFAULT_CLIENT_NAME = 'MCP Client'
+// C0 and C1 controls (newlines, tabs, escape sequences) and the bidirectional embedding, override
+// and isolate characters, which can make a name read differently from what it is.
+// eslint-disable-next-line no-control-regex -- control characters, matched on purpose
+const UNSAFE_NAME_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
+
+/**
+ * A client's self-asserted name made safe to store and show on the consent page: control and
+ * bidi-override characters become spaces, runs of whitespace collapse, and the result is trimmed
+ * and capped at 200 characters. An empty result is {@link DEFAULT_CLIENT_NAME}.
+ */
+export function sanitizeClientName(name: string): string {
+  const cleaned = name.replace(UNSAFE_NAME_CHARACTERS, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned.slice(0, MAX_CLIENT_NAME_LENGTH).trim() || DEFAULT_CLIENT_NAME
+}
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -237,7 +253,7 @@ export class McpOAuthService {
    */
   async registerClient(clientName: string, redirectUris: string[]): Promise<OAuthClient> {
     const clientId = randomBytes(16).toString('hex')
-    const name = clientName.trim().slice(0, MAX_CLIENT_NAME_LENGTH) || 'MCP Client'
+    const name = sanitizeClientName(clientName)
     const row = await this.host.clients.create({ id: clientId, clientName: name, redirectUris })
     this.logger.log(`Registered MCP OAuth client: ${row.clientName} (${row.id})`)
     // There is no scheduler: registration, the only way rows are added, also clears out stale
@@ -304,7 +320,8 @@ export class McpOAuthService {
     let client: OAuthClient | undefined
     if (isClientMetadataDocumentUrl(clientId)) {
       try {
-        client = await this.clientMetadata.resolve(clientId)
+        const resolved = await this.clientMetadata.resolve(clientId)
+        client = { ...resolved, clientName: sanitizeClientName(resolved.clientName) }
       } catch (err) {
         const reason = err instanceof ClientMetadataError ? err.message : 'lookup failed'
         this.logger.warn(`MCP client metadata document rejected (${clientId}): ${reason}`)
