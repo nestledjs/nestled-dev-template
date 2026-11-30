@@ -509,7 +509,7 @@ describe('McpOAuthService', () => {
 
   describe('PKCE Verification', () => {
     it('should verify S256 code challenge correctly', () => {
-      const verifier = 'my-secret-verifier'
+      const verifier = 'fake-pkce-verifier-for-tests-only-0000000000000'
       const challenge = createHash('sha256').update(verifier).digest('base64url')
       expect(service.verifyPkce(verifier, challenge, 'S256')).toBe(true)
     })
@@ -530,6 +530,30 @@ describe('McpOAuthService', () => {
       expect(service.isAcceptablePkce(challenge, undefined)).toBe(false)
       expect(service.isAcceptablePkce(undefined, 'S256')).toBe(false)
       expect(service.isAcceptablePkce('too-short', 'S256')).toBe(false)
+    })
+
+    it('should accept only a challenge shaped like an S256 digest (43 base64url characters)', () => {
+      const challenge = createHash('sha256').update('verifier').digest('base64url')
+      expect(challenge).toHaveLength(43)
+      // 43-128 unreserved characters is a valid `plain` challenge, never a SHA-256 digest.
+      expect(service.isAcceptablePkce(`${challenge}A`, 'S256')).toBe(false)
+      expect(service.isAcceptablePkce('a'.repeat(128), 'S256')).toBe(false)
+      expect(service.isAcceptablePkce(`${challenge.slice(0, 42)}.`, 'S256')).toBe(false)
+      expect(service.isAcceptablePkce(`${challenge.slice(0, 42)}~`, 'S256')).toBe(false)
+      expect(service.isAcceptablePkce(`${challenge.slice(0, 42)}=`, 'S256')).toBe(false)
+    })
+
+    it('should refuse a code_verifier outside RFC 7636 (43-128 unreserved characters)', () => {
+      const pkcePair = (verifier: string) =>
+        [verifier, createHash('sha256').update(verifier).digest('base64url'), 'S256'] as const
+      expect(service.verifyPkce(...pkcePair('a'.repeat(43)))).toBe(true)
+      expect(service.verifyPkce(...pkcePair('A-._~'.repeat(25) + 'abc'))).toBe(true)
+      expect(service.verifyPkce(...pkcePair('a'.repeat(42)))).toBe(false)
+      expect(service.verifyPkce(...pkcePair('a'.repeat(129)))).toBe(false)
+      expect(service.verifyPkce(...pkcePair(`${'a'.repeat(42)} `))).toBe(false)
+      expect(service.verifyPkce(...pkcePair(`${'a'.repeat(42)}+`))).toBe(false)
+      expect(service.verifyPkce(...pkcePair(`${'a'.repeat(42)}é`))).toBe(false)
+      expect(service.verifyPkce(undefined as any, 'x', 'S256')).toBe(false)
     })
   })
 
