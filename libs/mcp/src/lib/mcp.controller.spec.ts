@@ -672,7 +672,10 @@ describe('McpController', () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
       try {
         // A server that accepts the messages and never answers them.
-        const server = { connect: jest.fn(async () => undefined), close: jest.fn(async () => {}) }
+        const server = {
+          connect: jest.fn(async () => undefined),
+          close: jest.fn(async () => undefined),
+        }
         jest.spyOn(factory, 'create').mockReturnValue(server as any)
         const { res, captured } = createResponse()
 
