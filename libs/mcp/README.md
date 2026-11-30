@@ -156,6 +156,11 @@ interface McpAuthContext {
 Extend it with your own fields and return the extended value from `resolveCaller`; every registrar
 receives it.
 
+`isSuperAdmin` is the platform superadmin flag, and it stays in the core context. An app that adds
+its own notion of an administrator (an `isAdmin`, an organization role that manages everything)
+must make that flag true for every platform superadmin as well: never a narrower check that a
+superadmin can fail. Tools may test either flag, and a superadmin must pass both.
+
 ### `McpOAuthHost`
 
 | Member                                                                               | Used for                                                                                                                                                                                     |
