@@ -157,7 +157,12 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
     organizationId: string | null
     authGeneration: number
     resource: string
-  }): Promise<string>
+    /**
+     * When the credential must stop working ({@link McpModuleOptions.accessTokenTtlDays} from
+     * now). The token response's `expires_in` reports it, so honour it.
+     */
+    expiresAt: Date
+  }): Promise<string | McpIssuedAccessToken>
   /** Where Dynamic Client Registrations are stored. */
   clients: McpOAuthClientStore
   /**
@@ -180,6 +185,12 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   siteUrl(): string | undefined
 }
 
+/** A credential the host minted, with the expiry it actually set when that differs. */
+export interface McpIssuedAccessToken {
+  token: string
+  expiresAt?: Date | null
+}
+
 /** The options the MCP module runs with. */
 export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext> {
   /** Reported by `initialize` and `server/discover`. */
@@ -196,6 +207,12 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   resolveCaller?: (req: Request) => TAuth | null | Promise<TAuth | null>
   /** The app side of the OAuth authorization server. */
   oauth: McpOAuthHost
+  /**
+   * How many days a token issued by /token lives (the response's `expires_in`). Default 90. A
+   * function is read for every token, so the value can come from a settings store. Anything but a
+   * positive finite number falls back to the default. Tokens already issued keep their expiry.
+   */
+  accessTokenTtlDays?: number | (() => number | Promise<number>)
 }
 
 /**

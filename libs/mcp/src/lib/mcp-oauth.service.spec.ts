@@ -6,6 +6,7 @@ import {
   McpOAuthService,
   OAuthClientError,
   sanitizeClientName,
+  DEFAULT_ACCESS_TOKEN_TTL_DAYS,
 } from './mcp-oauth.service'
 import { InMemoryMcpOAuthRecordStore } from './mcp-oauth-store'
 import { ClientMetadataError } from './mcp-client-metadata'
@@ -732,15 +733,68 @@ describe('McpOAuthService', () => {
         2,
         'https://api.example.com/api/mcp',
       )
-      expect(token).toBe('plain-token-abc')
+      expect(token.token).toBe('plain-token-abc')
       // The token is bound to the generation of the session that authorized the code, and to the
       // MCP endpoint (RFC 8707).
       expect(mockApiTokensService.generateApiToken).toHaveBeenCalledWith(
         'user-1',
-        expect.objectContaining({ organizationId: 'org-1' }),
+        expect.objectContaining({ organizationId: 'org-1', expiresAt: token.expiresAt }),
         2,
         { resource: 'https://api.example.com/api/mcp' },
       )
+    })
+
+    it('expires tokens after 90 days by default', async () => {
+      mockApiTokensService.generateApiToken.mockResolvedValue({ token: 'plain-token' } as any)
+      const before = Date.now()
+      const { expiresAt } = await service.createAccessToken('user-1', null, 0, 'https://x/api/mcp')
+      const days = (expiresAt.getTime() - before) / (24 * 60 * 60 * 1000)
+      expect(days).toBeGreaterThanOrEqual(90)
+      expect(days).toBeLessThan(90.001)
+      expect(DEFAULT_ACCESS_TOKEN_TTL_DAYS).toBe(90)
+    })
+
+    it('takes the lifetime from accessTokenTtlDays, a number or a function read per token', async () => {
+      const ttlOf = async (accessTokenTtlDays: any) => {
+        const options = createSpecOptions(
+          { data: mockData, apiTokens: mockApiTokensService },
+          { accessTokenTtlDays },
+        )
+        mockApiTokensService.generateApiToken.mockResolvedValue({ token: 't' } as any)
+        const before = Date.now()
+        const { expiresAt } = await new McpOAuthService(options).createAccessToken(
+          'user-1',
+          null,
+          0,
+          'https://x/api/mcp',
+        )
+        return Math.round((expiresAt.getTime() - before) / (60 * 60 * 1000)) / 24
+      }
+      expect(await ttlOf(7)).toBe(7)
+      expect(await ttlOf(0.5)).toBe(0.5)
+      const settings = jest.fn().mockResolvedValueOnce(30).mockResolvedValueOnce(1)
+      expect(await ttlOf(settings)).toBe(30)
+      expect(await ttlOf(settings)).toBe(1)
+      // Anything but a positive number falls back to the default, rather than an endless token.
+      for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '30', () => null]) {
+        expect(await ttlOf(bad)).toBe(90)
+      }
+    })
+
+    it('reports the expiry the host set, when it returns one', async () => {
+      const options = createSpecOptions({ data: mockData })
+      const hostExpiry = new Date('2030-01-01T00:00:00Z')
+      const svc = new McpOAuthService({
+        ...options,
+        oauth: {
+          ...options.oauth,
+          createAccessToken: async () => ({ token: 'host-token', expiresAt: hostExpiry }),
+        },
+      })
+      await expect(svc.createAccessToken('user-1', null, 0, 'https://x/api/mcp')).resolves.toEqual({
+        token: 'host-token',
+        expiresAt: hostExpiry,
+      })
     })
 
     it('should create a token without org scope when organizationId is null', async () => {

@@ -55,6 +55,8 @@ const MAX_REDIRECT_URI_LENGTH = 2048
 /** All of a registration's redirect URIs together, in UTF-8 bytes. */
 export const MAX_REDIRECT_URI_BYTES = 4096
 const MAX_CLIENT_NAME_LENGTH = 200
+/** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
+export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
 /** The name a client is shown under when it gave none that survives {@link sanitizeClientName}. */
 export const DEFAULT_CLIENT_NAME = 'MCP Client'
 // C0 and C1 controls (newlines, tabs, escape sequences) and the bidirectional embedding, override
@@ -118,11 +120,13 @@ export class McpOAuthService {
   readonly PENDING_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
   private readonly host: McpOAuthHost
+  private readonly accessTokenTtlDays: McpModuleOptions['accessTokenTtlDays']
   private readonly codes: McpOAuthCodeStore
   private readonly pending: McpOAuthPendingStore
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
     this.host = options.oauth
+    this.accessTokenTtlDays = options.accessTokenTtlDays
     this.codes = this.host.codes ?? new InMemoryMcpOAuthRecordStore()
     this.pending = this.host.pending ?? new InMemoryMcpOAuthRecordStore()
     if (!this.host.codes || !this.host.pending) {
@@ -484,16 +488,39 @@ export class McpOAuthService {
     return this.host.validateOrgMembership(userId, organizationId)
   }
 
+  /** The lifetime of a token issued now, in milliseconds. */
+  private async accessTokenTtlMs(): Promise<number> {
+    const configured = this.accessTokenTtlDays
+    const days = typeof configured === 'function' ? await configured() : configured
+    if (days === undefined) return DEFAULT_ACCESS_TOKEN_TTL_DAYS * DAY_MS
+    if (typeof days !== 'number' || !Number.isFinite(days) || days <= 0) {
+      this.logger.warn(
+        `MCP accessTokenTtlDays must be a positive number; using ${DEFAULT_ACCESS_TOKEN_TTL_DAYS}`,
+      )
+      return DEFAULT_ACCESS_TOKEN_TTL_DAYS * DAY_MS
+    }
+    return days * DAY_MS
+  }
+
   /**
    * A bearer credential for the MCP client, bound to `resource` (the MCP endpoint): it is accepted
-   * at `/api/mcp` and nowhere else.
+   * at `/api/mcp` and nowhere else. It expires {@link McpModuleOptions.accessTokenTtlDays} from now.
    */
   async createAccessToken(
     userId: string,
     organizationId: string | null,
     authGeneration: number,
     resource: string,
-  ): Promise<string> {
-    return this.host.createAccessToken({ userId, organizationId, authGeneration, resource })
+  ): Promise<{ token: string; expiresAt: Date }> {
+    const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
+    const issued = await this.host.createAccessToken({
+      userId,
+      organizationId,
+      authGeneration,
+      resource,
+      expiresAt,
+    })
+    if (typeof issued === 'string') return { token: issued, expiresAt }
+    return { token: issued.token, expiresAt: issued.expiresAt ?? expiresAt }
   }
 }

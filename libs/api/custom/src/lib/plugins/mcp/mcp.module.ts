@@ -40,6 +40,8 @@ export function createMcpModuleOptions(
     serverInfo: MCP_SERVER_INFO,
     tools: templateMcpTools(data as PrismaClient),
     oauth: new TemplateMcpHost(data, apiTokens, jwtService, config),
+    // MCP_TOKEN_TTL_DAYS (default 90), read for each token issued.
+    accessTokenTtlDays: () => config.get<number>('mcp.tokenTtlDays') ?? 90,
   }
 }
 

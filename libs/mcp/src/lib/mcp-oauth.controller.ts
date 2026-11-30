@@ -503,7 +503,7 @@ export class McpOAuthController {
     }
 
     await this.oauth.touchClient(authCode.clientId)
-    const accessToken = await this.oauth.createAccessToken(
+    const { token: accessToken, expiresAt } = await this.oauth.createAccessToken(
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
@@ -513,7 +513,13 @@ export class McpOAuthController {
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,
     )
 
-    return res.json({ access_token: accessToken, token_type: 'bearer', scope: authCode.scope })
+    return res.json({
+      access_token: accessToken,
+      token_type: 'bearer',
+      // Without this a finite credential reads to the client as a surprise 401.
+      expires_in: Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)),
+      scope: authCode.scope,
+    })
   }
 
   /**
