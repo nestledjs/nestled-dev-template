@@ -1,7 +1,7 @@
 id: 2026-11-29-mcp-core-hardening
 title: >-
-  MCP OAuth codes and consent requests are stored in the database, so the OAuth flow works across
-  API instances
+  MCP hardening: OAuth codes and consent requests move to the database, OAuth tokens expire, and
+  tools refuse undeclared arguments
 priority: high
 area: api
 type: security
@@ -47,9 +47,22 @@ intent: >
   `mcp.rateLimitPerMinute` (unset or 0 means no limit) and a validation rule (whole number, at least
   1); .env.example documents it. The count is per API instance.
 
+
+  5. Package behaviour, no project change needed. The package now also: authorizes a client only
+  from a session token that names a session (`sessionId`); requires an RFC 7636 code_verifier and a
+  43-character S256 challenge; checks organization membership again at /token; strips control and
+  bidi-override characters from client names; answers a client metadata document outage with 503
+  `temporarily_unavailable` and `Retry-After`; answers a 2025-era request that times out with 504
+  and JSON-RPC errors, and a non-JSON body with 400; and builds every redirect with `URL`. A
+  project's own `resolveCaller` may return `{ denied: 'forbidden', reason }` to answer 403
+  `insufficient_scope` for a valid token whose owner may not use MCP.
+
 why: >
   An API that runs more than one instance could not complete an MCP OAuth authorization reliably,
-  and a single instance accumulated every abandoned code and consent request until it restarted.
+  and a single instance kept every abandoned code and consent request until it restarted. OAuth
+  tokens never expired, an argument a tool did not declare was silently dropped, and several
+  checks were missing at the OAuth and transport boundaries. These fixes were each made in a
+  project's own copy first; they now live in the package.
 
 affectedPaths:
   - libs/api/prisma/src/lib/schemas/schema.prisma
@@ -74,6 +87,10 @@ verification:
   - pnpm nestled-doctor
 
 agentHints:
+  - >-
+    The token lifetime applies to tokens issued from now on. To give existing MCP OAuth tokens an
+    expiry too, a project may set `ApiToken.expiresAt` on rows whose `resource` is the MCP
+    endpoint, but that is a product decision: the template does not.
   - >-
     A project that already stores MCP OAuth codes or consent requests in its own tables keeps them:
     implement `codes` and `pending` over those tables instead of adding the template's, as long as
