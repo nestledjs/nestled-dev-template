@@ -54,10 +54,38 @@ const INVALID_TARGET = {
   error_description: 'resource must be this MCP endpoint',
 }
 
-/** The OAuth error body for a client or redirect check that failed; anything else is rethrown. */
-function clientErrorBody(err: unknown): Record<string, string> {
+/** Seconds a client is asked to wait before retrying when its metadata could not be checked. */
+export const CLIENT_CHECK_RETRY_AFTER_SECONDS = 30
+
+/** A client or redirect check that failed, as the status and OAuth error body to answer with. */
+interface ClientCheckFailure {
+  status: number
+  body: Record<string, string>
+}
+
+/**
+ * The answer for a client or redirect check that failed; anything else is rethrown. An outage
+ * (`temporarily_unavailable`) is a 503, so the client retries instead of looking misconfigured;
+ * every other client error is a 400.
+ */
+function clientCheckFailure(err: unknown): ClientCheckFailure {
   if (!(err instanceof OAuthClientError)) throw err
-  return { error: err.error, error_description: err.message }
+  return {
+    status: err.error === 'temporarily_unavailable' ? 503 : 400,
+    body: { error: err.error, error_description: err.message },
+  }
+}
+
+/** A 400 for an /authorize request that is malformed whoever the client is. */
+function invalidAuthorizeRequest(body: Record<string, string>): { failure: ClientCheckFailure } {
+  return { failure: { status: 400, body } }
+}
+
+function sendClientCheckFailure(res: Response, failure: ClientCheckFailure): Response {
+  if (failure.status === 503) {
+    res.setHeader('Retry-After', String(CLIENT_CHECK_RETRY_AFTER_SECONDS))
+  }
+  return res.status(failure.status).json(failure.body)
 }
 
 /** The host a redirect URI points at, or its scheme for a private-use URI with no host. */
@@ -170,8 +198,8 @@ export class McpOAuthController {
     const mcpBase = this.oauth.getMcpBaseUrl(req)
 
     const checked = await this.checkAuthorizeRequest(query, mcpBase)
-    if ('error' in checked) {
-      return res.status(400).json(checked.error)
+    if ('failure' in checked) {
+      return sendClientCheckFailure(res, checked.failure)
     }
     const { client_id: clientId, redirect_uri: redirectUri, state, scope, org: orgId } = query
 
@@ -199,7 +227,7 @@ export class McpOAuthController {
     try {
       client = await this.oauth.resolveClientForRedirect(clientId, redirectUri)
     } catch (err) {
-      return res.status(400).json(clientErrorBody(err))
+      return sendClientCheckFailure(res, clientCheckFailure(err))
     }
 
     const pending = await this.oauth.createPendingAuthorization({
@@ -223,46 +251,48 @@ export class McpOAuthController {
   /**
    * Everything /authorize can check before it knows who is asking: required and single-valued
    * parameters, S256 PKCE, the RFC 8707 resource, and the client and redirect URI without a
-   * network request (a metadata document is fetched only after sign-in). Returns the error body
-   * to answer with, or the resource the token will be bound to.
+   * network request (a metadata document is fetched only after sign-in). Returns the failure to
+   * answer with, or the resource the token will be bound to.
    */
   private async checkAuthorizeRequest(
     query: AuthorizeQuery,
     mcpBase: string,
-  ): Promise<{ error: Record<string, string> } | { resource: string }> {
+  ): Promise<{ failure: ClientCheckFailure } | { resource: string }> {
     const { client_id: clientId, redirect_uri: redirectUri, code_challenge: codeChallenge } = query
 
     if (!clientId || !redirectUri || !codeChallenge) {
-      return {
-        error: { error: 'invalid_request', error_description: 'Missing required parameters' },
-      }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'Missing required parameters',
+      })
     }
 
     // A repeated query parameter arrives as an array; every parameter here must be a single value.
     if (Object.values(query).some(value => value !== undefined && typeof value !== 'string')) {
-      return { error: { error: 'invalid_request', error_description: 'Repeated parameters' } }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'Repeated parameters',
+      })
     }
 
     // PKCE is mandatory for every client and only S256 is accepted. A missing method means
     // `plain` (RFC 7636 section 4.3), so it is refused too.
     if (!this.oauth.isAcceptablePkce(codeChallenge, query.code_challenge_method)) {
-      return {
-        error: {
-          error: 'invalid_request',
-          error_description: 'code_challenge_method must be S256 with a valid code_challenge',
-        },
-      }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'code_challenge_method must be S256 with a valid code_challenge',
+      })
     }
 
     const resource = this.oauth.resolveResource(query.resource, mcpBase)
     if (!resource) {
-      return { error: INVALID_TARGET }
+      return invalidAuthorizeRequest(INVALID_TARGET)
     }
 
     try {
       await this.oauth.precheckClient(clientId, redirectUri)
     } catch (err) {
-      return { error: clientErrorBody(err) }
+      return { failure: clientCheckFailure(err) }
     }
     return { resource }
   }

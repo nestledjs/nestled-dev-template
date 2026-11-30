@@ -10,6 +10,7 @@ export * from './lib/mcp-well-known'
 export * from './lib/mcp-resource'
 export {
   ClientMetadataError,
+  ClientMetadataUnavailableError,
   isAcceptableRedirectUri,
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,

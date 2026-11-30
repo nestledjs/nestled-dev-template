@@ -9,7 +9,7 @@ import {
   DEFAULT_ACCESS_TOKEN_TTL_DAYS,
 } from './mcp-oauth.service'
 import { InMemoryMcpOAuthRecordStore } from './mcp-oauth-store'
-import { ClientMetadataError } from './mcp-client-metadata'
+import { ClientMetadataError, ClientMetadataUnavailableError } from './mcp-client-metadata'
 import { MCP_MODULE_OPTIONS } from './mcp-options'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 
@@ -308,6 +308,27 @@ describe('McpOAuthService', () => {
           'Client metadata document client_id does not match its URL',
         ),
       )
+    })
+
+    it('answers a metadata document that could not be had as temporarily_unavailable', async () => {
+      const resolve = jest.spyOn((service as any).clientMetadata, 'resolve')
+      resolve.mockRejectedValueOnce(
+        new ClientMetadataUnavailableError('Client metadata document fetch failed (503)'),
+      )
+      await expect(
+        service.resolveClientForRedirect(cimdUrl, 'https://client.example.com/callback'),
+      ).rejects.toEqual(
+        new OAuthClientError(
+          'temporarily_unavailable',
+          'Client metadata document fetch failed (503)',
+        ),
+      )
+
+      // Our own failure says nothing about the client either.
+      resolve.mockRejectedValueOnce(new TypeError('unexpected'))
+      await expect(
+        service.resolveClientForRedirect(cimdUrl, 'https://client.example.com/callback'),
+      ).rejects.toMatchObject({ error: 'temporarily_unavailable' })
     })
 
     it('validates DCR redirect_uris', () => {

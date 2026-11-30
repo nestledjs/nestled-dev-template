@@ -20,6 +20,16 @@ export interface ClientMetadataDocument {
 
 export class ClientMetadataError extends Error {}
 
+/**
+ * The document could not be had right now, through no fault of the client: a network error or
+ * timeout, a 5xx from the document's host, or our own host lookup failing. The client is not known
+ * to be misconfigured, so this is answered as a temporary outage rather than `invalid_client`.
+ */
+export class ClientMetadataUnavailableError extends ClientMetadataError {}
+
+/** Lookup errors that are a definite answer that the host does not exist, not a failed lookup. */
+const HOST_NOT_FOUND_CODES = new Set(['ENOTFOUND', 'ENODATA'])
+
 /** Documents are small; a larger body is not one. The draft suggests a 5 KB bound. */
 export const CIMD_MAX_BYTES = 5 * 1024
 const FETCH_TIMEOUT_MS = 5_000
@@ -184,7 +194,9 @@ export function createBoundedLookup(
   let inFlight = 0
   return hostname => {
     if (inFlight >= maxConcurrent) {
-      return Promise.reject(new ClientMetadataError('Too many client metadata lookups at once'))
+      return Promise.reject(
+        new ClientMetadataUnavailableError('Too many client metadata lookups at once'),
+      )
     }
     inFlight += 1
     const lookupPromise = resolve(hostname)
@@ -195,7 +207,10 @@ export function createBoundedLookup(
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(
-        () => reject(new ClientMetadataError('Client metadata document host lookup timed out')),
+        () =>
+          reject(
+            new ClientMetadataUnavailableError('Client metadata document host lookup timed out'),
+          ),
         timeoutMs,
       )
       timer.unref?.()
@@ -400,7 +415,13 @@ export class ClientMetadataResolver {
       addresses = isIP(hostname) ? [hostname] : await this.resolveHostname(hostname)
     } catch (err) {
       if (err instanceof ClientMetadataError) throw err
-      throw new ClientMetadataError('Client metadata document host could not be resolved')
+      const code = (err as { code?: unknown } | null)?.code
+      if (typeof code === 'string' && HOST_NOT_FOUND_CODES.has(code)) {
+        throw new ClientMetadataError('Client metadata document host could not be resolved')
+      }
+      throw new ClientMetadataUnavailableError(
+        'Client metadata document host lookup failed; try again later',
+      )
     }
     if (addresses.length === 0 || !addresses.every(isPublicAddress)) {
       throw new ClientMetadataError('Client metadata document host is not a public address')
@@ -408,14 +429,22 @@ export class ClientMetadataResolver {
     return addresses[0]
   }
 
-  /** The document fetched from `address`, which must answer 2xx. */
+  /**
+   * The document fetched from `address`, which must answer 2xx. A network failure or a 5xx is an
+   * outage ({@link ClientMetadataUnavailableError}); any other non-2xx is the client's problem.
+   */
   private async fetchFrom(url: URL, address: string): Promise<FetchedDocument> {
     let fetched: FetchedDocument
     try {
       fetched = await this.fetchDocument(url, address)
     } catch (err) {
       if (err instanceof ClientMetadataError) throw err
-      throw new ClientMetadataError('Client metadata document could not be fetched')
+      throw new ClientMetadataUnavailableError('Client metadata document could not be fetched')
+    }
+    if (fetched.status >= 500) {
+      throw new ClientMetadataUnavailableError(
+        `Client metadata document fetch failed (${fetched.status})`,
+      )
     }
     if (fetched.status < 200 || fetched.status >= 300) {
       throw new ClientMetadataError(`Client metadata document fetch failed (${fetched.status})`)

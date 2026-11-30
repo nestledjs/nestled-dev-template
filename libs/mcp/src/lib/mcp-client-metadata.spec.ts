@@ -4,6 +4,7 @@ import {
   CIMD_MAX_BYTES,
   ClientMetadataError,
   ClientMetadataResolver,
+  ClientMetadataUnavailableError,
   createBoundedLookup,
   createPinnedFetcher,
   pinnedLookup,
@@ -290,6 +291,54 @@ describe('Client ID Metadata Documents', () => {
       await expect(resolver().resolve(CLIENT_ID)).rejects.toThrow('too large')
     })
 
+    describe('an outage is told apart from a bad client', () => {
+      const rejection = (promise: Promise<unknown>) => promise.catch((err: unknown) => err)
+
+      it('answers a network failure, a timeout or a 5xx as unavailable', async () => {
+        fetchMock.mockRejectedValueOnce(new Error('The operation was aborted due to timeout'))
+        expect(await rejection(resolver().resolve(CLIENT_ID))).toBeInstanceOf(
+          ClientMetadataUnavailableError,
+        )
+        for (const status of [500, 502, 503]) {
+          fetchMock.mockResolvedValueOnce(fetched('', { status }))
+          const err = await rejection(resolver().resolve(CLIENT_ID))
+          expect(err).toBeInstanceOf(ClientMetadataUnavailableError)
+          expect((err as Error).message).toContain(`(${status})`)
+        }
+      })
+
+      it('answers a failed host lookup as unavailable, but a host that does not exist as refused', async () => {
+        const failing = (code: string) =>
+          new ClientMetadataResolver(fetchMock as any, async () => {
+            throw Object.assign(new Error(`lookup ${code}`), { code })
+          })
+        expect(await rejection(failing('ESERVFAIL').resolve(CLIENT_ID))).toBeInstanceOf(
+          ClientMetadataUnavailableError,
+        )
+        expect(await rejection(failing('ETIMEOUT').resolve(CLIENT_ID))).toBeInstanceOf(
+          ClientMetadataUnavailableError,
+        )
+        for (const code of ['ENOTFOUND', 'ENODATA']) {
+          const err = await rejection(failing(code).resolve(CLIENT_ID))
+          expect(err).toBeInstanceOf(ClientMetadataError)
+          expect(err).not.toBeInstanceOf(ClientMetadataUnavailableError)
+        }
+      })
+
+      it('keeps a 4xx, a redirect and a bad document as refusals of the client', async () => {
+        for (const response of [
+          fetched('', { status: 404 }),
+          fetched('', { status: 302 }),
+          fetched('not json'),
+        ]) {
+          fetchMock.mockResolvedValueOnce(response)
+          const err = await rejection(resolver().resolve(CLIENT_ID))
+          expect(err).toBeInstanceOf(ClientMetadataError)
+          expect(err).not.toBeInstanceOf(ClientMetadataUnavailableError)
+        }
+      })
+    })
+
     it('refuses a document whose client_id is not the URL it was fetched from', async () => {
       fetchMock.mockImplementation(async () =>
         fetched(validDocument({ client_id: 'https://attacker.example.com/client.json' })),
@@ -432,6 +481,7 @@ describe('Client ID Metadata Documents', () => {
         jest.advanceTimersByTime(1_000)
 
         await expect(pending).rejects.toThrow('timed out')
+        await expect(pending).rejects.toBeInstanceOf(ClientMetadataUnavailableError)
       } finally {
         jest.useRealTimers()
       }
@@ -448,6 +498,7 @@ describe('Client ID Metadata Documents', () => {
       await expect(first).rejects.toThrow('timed out')
       await expect(second).rejects.toThrow('timed out')
       await expect(lookup('c.example.com')).rejects.toThrow('Too many')
+      await expect(lookup('c.example.com')).rejects.toBeInstanceOf(ClientMetadataUnavailableError)
       expect(resolve).toHaveBeenCalledTimes(2)
 
       settle[0](['93.184.215.14'])
