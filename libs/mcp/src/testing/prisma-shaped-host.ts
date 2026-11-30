@@ -1,4 +1,9 @@
 /**
+ * KEEP IN STEP WITH TemplateMcpHost (libs/api/custom/src/lib/plugins/mcp/mcp-host.ts, including
+ * the cookie helpers and isAuthTokenCurrent it calls). This file mirrors that adapter; when the
+ * adapter changes, change this copy in the same commit, or the package specs stop describing the
+ * template's behaviour.
+ *
  * Spec support, not package source: an McpOAuthHost built the way the template's adapter is
  * (libs/api/custom/src/lib/plugins/mcp/mcp-host.ts), over Prisma-shaped mocks, a mocked JwtService
  * and a mocked ConfigService.

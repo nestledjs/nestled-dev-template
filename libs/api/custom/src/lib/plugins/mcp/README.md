@@ -17,6 +17,10 @@ API's own:
 | `mcp-host.ts`   | `TemplateMcpHost`: sessions (cookie + JWT), accounts, organizations, API tokens, DCR storage. |
 | `tools/*.ts`    | The tools. Add an app's own tools as registrars in `templateMcpTools` (mcp.module.ts).        |
 
+nestled-doctor scans this API's own source, so the guard baseline and public-operations list no
+longer cover the MCP routes. `mcp.module.spec.ts` covers them instead: it pins every MCP route, its
+guards and throttle, and the `Public()` marker. Update it on purpose whenever a route changes.
+
 `McpController` (bound to `ApiTokenAuthMiddleware` in apps/api/src/app.module.ts) and
 `mcpRootWellKnownRewrite` (mounted in apps/api/src/main.ts) are re-exported from here.
 

@@ -59,7 +59,10 @@ intent: >
   `public-operations.json` (keyed `libs/api/custom/src/lib/plugins/mcp/mcp-oauth.controller.ts` and
   `.../mcp.controller.ts`) are stale and doctor warns about them. Delete those two keys from each
   file by hand and leave every other entry as it is (`--update-guard-baseline` would also rewrite
-  unrelated entries).
+  unrelated entries). Doctor can no longer see those routes, so add the template's
+  `mcp.module.spec.ts` in their place. It pins every MCP route with its guards and throttle, checks
+  the `Public()` marker on both controllers and no others, and compiles the real module to check
+  the `401` challenge.
 
 why: >
   Each project's copy of the MCP core had drifted, and every MCP fix had to be adapted into each
