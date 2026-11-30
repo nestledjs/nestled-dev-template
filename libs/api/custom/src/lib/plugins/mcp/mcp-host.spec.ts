@@ -443,7 +443,8 @@ describe('createMcpModuleOptions', () => {
   })
 
   it('reads the token lifetime from MCP_TOKEN_TTL_DAYS (mcp.tokenTtlDays) for each token', async () => {
-    const get = jest.fn().mockReturnValueOnce(30).mockReturnValueOnce(undefined)
+    const ttls = [30, undefined]
+    const get = jest.fn((key: string) => (key === 'mcp.tokenTtlDays' ? ttls.shift() : undefined))
     const options = createMcpModuleOptions(
       createData() as any,
       { generateApiToken: jest.fn() } as any,
@@ -454,5 +455,18 @@ describe('createMcpModuleOptions', () => {
     expect(ttl()).toBe(30)
     expect(ttl()).toBe(90)
     expect(get).toHaveBeenCalledWith('mcp.tokenTtlDays')
+  })
+
+  it('limits requests per user only when MCP_RATE_LIMIT_PER_MINUTE (mcp.rateLimitPerMinute) is set', () => {
+    const optionsWith = (values: Record<string, unknown>) =>
+      createMcpModuleOptions(
+        createData() as any,
+        { generateApiToken: jest.fn() } as any,
+        { verify: jest.fn() } as any,
+        { get: (key: string) => values[key] } as any,
+      )
+    expect(optionsWith({}).rateLimitPerMinute).toBeUndefined()
+    expect(optionsWith({ 'mcp.rateLimitPerMinute': 120 }).rateLimitPerMinute).toBe(120)
+    expect(optionsWith({}).maxBodyBytes).toBeUndefined()
   })
 })

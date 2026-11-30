@@ -110,6 +110,8 @@ The endpoint lives at `/mcp` below the app's global prefix and assumes that pref
 | `resolveCaller`      | `(req) => McpCallerResolution<TAuth>` (or a Promise) | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies). |
 | `oauth`              | `McpOAuthHost`                                       | The app side of the authorization server.                                                                                                         |
 | `accessTokenTtlDays` | `number \| (() => number \| Promise<number>)`        | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                        |
+| `maxBodyBytes`       | `number`                                             | Largest body served; larger answers `413`. Default 1 MB. The app's JSON body parser limit (Express: 100 kB) applies first.                        |
+| `rateLimitPerMinute` | `number`                                             | Requests per caller (user id) per minute, per instance; over it `429` with `Retry-After`. Default: no limit.                                      |
 
 `McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
 Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and

@@ -214,6 +214,17 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
    * positive finite number falls back to the default. Tokens already issued keep their expiry.
    */
   accessTokenTtlDays?: number | (() => number | Promise<number>)
+  /**
+   * The largest request body the endpoint serves, in bytes; a larger one is answered `413`.
+   * Default 1 MB. The app's JSON body parser has its own limit (Express's default is 100 kB), which
+   * applies first: this only matters when that limit is higher.
+   */
+  maxBodyBytes?: number
+  /**
+   * Requests one caller (by user id) may make to the endpoint per minute, counted by each API
+   * instance separately; over it the endpoint answers `429` with `Retry-After`. Default: no limit.
+   */
+  rateLimitPerMinute?: number
 }
 
 /**

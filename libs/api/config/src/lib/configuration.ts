@@ -118,6 +118,9 @@ export const configuration = () => ({
     // Days a token issued by the MCP OAuth token endpoint lives (MCP_TOKEN_TTL_DAYS, validated in
     // validation.ts). Tokens issued earlier keep the expiry they were issued with.
     tokenTtlDays: envInt(process.env['MCP_TOKEN_TTL_DAYS'], 90),
+    // Requests one user may make to /api/mcp per minute, counted per API instance
+    // (MCP_RATE_LIMIT_PER_MINUTE). Unset (or 0): no limit.
+    rateLimitPerMinute: envInt(process.env['MCP_RATE_LIMIT_PER_MINUTE'], 0) || undefined,
   },
   api: {
     cookie: {
