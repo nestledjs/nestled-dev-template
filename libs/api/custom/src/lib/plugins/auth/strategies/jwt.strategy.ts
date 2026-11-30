@@ -52,9 +52,12 @@ const API_TOKEN_PATTERN = /^[a-f0-9]{64}$/i
  */
 function createHeaderAndCookieExtractor(jwtSecret: string): TokenExtractor {
   const verifier = new JwtService({ secret: jwtSecret })
+  // Only a session can win the cookie choice: a verified non-session token with a newer `iat`
+  // must not shadow the real session (validate would refuse it anyway).
   const verify = (token: string): object | null => {
     try {
-      return verifier.verify<object>(token)
+      const claims = verifier.verify<AuthTokenClaims>(token)
+      return isSessionCredential(claims) ? claims : null
     } catch {
       return null
     }
