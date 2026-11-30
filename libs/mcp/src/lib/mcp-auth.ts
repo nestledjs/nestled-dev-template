@@ -11,6 +11,10 @@ export interface McpAuthContext {
   userId: string
   /** The organization the credential is scoped to, or null for a user-wide credential. */
   organizationId: string | null
+  /**
+   * The platform superadmin flag. An app that adds its own admin flag makes it true for every
+   * superadmin too, so a tool checking either never refuses one.
+   */
   isSuperAdmin: boolean
 }
 
