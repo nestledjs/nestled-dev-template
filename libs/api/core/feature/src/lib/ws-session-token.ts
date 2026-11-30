@@ -35,8 +35,8 @@ function verifyWithJwtSecret(token: string): object | null {
  * sessions. The same rule as `isSessionCredential` in the auth plugin, which this library cannot
  * import.
  */
-function isSessionCredential(claims: object): boolean {
-  return !('temp2FA' in claims) && !('aud' in claims)
+function isSessionCredential(claims: { temp2FA?: unknown; aud?: unknown }): boolean {
+  return claims.temp2FA === undefined && claims.aud === undefined
 }
 
 /**

@@ -90,11 +90,17 @@ function orderNewestFirst(values: string[]): string[] {
     .map(candidate => candidate.token)
 }
 
+/** The template's isSessionCredential: no 2FA hand-off claim and no audience. */
+function isSessionCredential(claims: { temp2FA?: unknown; aud?: unknown }): boolean {
+  return claims.temp2FA === undefined && claims.aud === undefined
+}
+
 async function isAuthTokenCurrent(
   data: any,
   claims: SpecClaims,
   user: { id: string; authGeneration: number },
 ): Promise<boolean> {
+  if (!isSessionCredential(claims as never)) return false
   if (claimedAuthGeneration(claims.authGeneration) !== user.authGeneration) return false
   const sessionOwnerId = claims.isEmulating ? claims.originalAdminId : user.id
   if (claims.isEmulating) {
@@ -243,7 +249,11 @@ export function createSpecHost(deps: SpecHostDeps): McpOAuthHost<SpecClaims> {
 
   return {
     sessionTokens: (req: Request) => orderNewestFirst(requestCookieValues(req)),
-    verifySessionToken: (token: string) => jwtService.verify(token),
+    verifySessionToken: (token: string) => {
+      const claims = jwtService.verify(token)
+      if (!isSessionCredential(claims)) throw new Error('Not a session token')
+      return claims
+    },
     async isSessionCurrent(claims) {
       const user = await data.user.findUnique({
         where: { id: claims.userId },
