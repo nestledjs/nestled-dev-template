@@ -105,11 +105,21 @@ function withParams(
   state: string | null,
   issuer: string,
 ): string {
-  const query = new URLSearchParams(params)
-  query.set('iss', issuer)
-  if (state) query.set('state', state)
-  const separator = redirectUri.includes('?') ? '&' : '?'
-  return `${redirectUri}${separator}${query.toString()}`
+  // Built as a URL, not by concatenation: each parameter is set exactly once, even when the
+  // registered redirect URI's own query already names it, and the rest of that query is kept.
+  const callback = new URL(redirectUri)
+  for (const [name, value] of Object.entries(params)) callback.searchParams.set(name, value)
+  callback.searchParams.set('iss', issuer)
+  if (state) callback.searchParams.set('state', state)
+  return callback.toString()
+}
+
+/** `path` on the web app at `siteUrl` (which may carry a path of its own), with `params`. */
+function siteUrlFor(siteUrl: string, path: string, params: Record<string, string>): string {
+  const base = siteUrl.endsWith('/') ? siteUrl : `${siteUrl}/`
+  const url = new URL(path, base)
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+  return url.toString()
 }
 
 // OAuth discovery, authorization and token exchange, by definition pre-auth. The consent
@@ -245,7 +255,7 @@ export class McpOAuthController {
       resource: checked.resource,
     })
 
-    return res.redirect(`${siteUrl}/mcp-connect?request=${encodeURIComponent(pending.id)}`)
+    return res.redirect(siteUrlFor(siteUrl, 'mcp-connect', { request: pending.id }))
   }
 
   /**
@@ -314,8 +324,9 @@ export class McpOAuthController {
     for (const [name, value] of Object.entries(optional)) {
       if (value) authorizeParams.set(name, value)
     }
-    const authorizeUrl = `${mcpBase}/authorize?${authorizeParams.toString()}`
-    return `${siteUrl}/login?redirect=${encodeURIComponent(authorizeUrl)}`
+    const authorizeUrl = new URL(`${mcpBase}/authorize`)
+    authorizeUrl.search = authorizeParams.toString()
+    return siteUrlFor(siteUrl, 'login', { redirect: authorizeUrl.toString() })
   }
 
   /**
