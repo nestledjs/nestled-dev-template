@@ -1,16 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing'
-import { ConfigService } from '@nestjs/config'
 import { createHash } from 'node:crypto'
 import { McpOAuthService, OAuthClientError } from './mcp-oauth.service'
 import { ClientMetadataError } from './mcp-client-metadata'
-import { ApiTokensService } from '../api-tokens/api-tokens.service'
-import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
+import { MCP_MODULE_OPTIONS } from './mcp-options'
+import { createSpecOptions } from '../testing/prisma-shaped-host'
 
 describe('McpOAuthService', () => {
   let service: McpOAuthService
   let mockData: any
-  let mockApiTokensService: jest.Mocked<Pick<ApiTokensService, 'generateApiToken'>>
-  let mockConfig: jest.Mocked<Pick<ConfigService, 'get'>>
+  let mockApiTokensService: { generateApiToken: jest.Mock }
+  let mockConfig: { get: jest.Mock }
 
   beforeEach(async () => {
     const clientRows = new Map<string, any>()
@@ -46,9 +45,14 @@ describe('McpOAuthService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         McpOAuthService,
-        { provide: ApiCoreDataAccessService, useValue: mockData },
-        { provide: ApiTokensService, useValue: mockApiTokensService },
-        { provide: ConfigService, useValue: mockConfig },
+        {
+          provide: MCP_MODULE_OPTIONS,
+          useValue: createSpecOptions({
+            data: mockData,
+            apiTokens: mockApiTokensService,
+            config: mockConfig,
+          }),
+        },
       ],
     }).compile()
 

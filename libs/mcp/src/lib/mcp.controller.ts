@@ -1,4 +1,4 @@
-import { Controller, All, Req, Res, Logger, OnModuleDestroy } from '@nestjs/common'
+import { Controller, All, Inject, Req, Res, Logger, OnModuleDestroy } from '@nestjs/common'
 import { Request, Response } from 'express'
 import {
   createMcpHandler,
@@ -9,18 +9,13 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server'
 import { McpServerFactory } from './mcp-server.factory'
-import { McpAuthContext } from './mcp-auth'
+import { McpAuthContext, resolveMcpCaller } from './mcp-auth'
 import { JsonRequestTransport, sendWebResponse, toWebRequest } from './mcp-transport'
-import { Public } from '@nestled-template/api/utils'
 import { requestOrigin } from './mcp-resource'
+import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
 
-type McpAuthenticatedRequest = Request & {
-  user?: {
-    id: string
-    isSuperAdmin?: boolean
-  }
-  apiTokenOrganizationId?: string | null
-}
+/** The `realm` of the `401` challenge when the options name none. */
+export const DEFAULT_MCP_REALM = 'MCP'
 
 /** Key under `AuthInfo.extra` that carries the caller into the per-request server factory. */
 const MCP_AUTH_EXTRA_KEY = 'nestledMcpAuth'
@@ -45,14 +40,17 @@ function bearerToken(req: Request): string {
  * - 2025-era requests (`initialize`, then plain JSON-RPC) keep the behaviour existing clients
  *   already depend on, through {@link JsonRequestTransport}.
  */
-// Authenticates via the MCP bearer token, not a session.
-@Public()
+// Authenticates via the MCP bearer token, not a session. The app marks it public for its own
+// guards through `classDecorators` (see McpModule).
 @Controller('mcp')
 export class McpController implements OnModuleDestroy {
   private readonly logger = new Logger(McpController.name)
   private readonly modernHandler: McpHttpHandler
 
-  constructor(private readonly factory: McpServerFactory) {
+  constructor(
+    private readonly factory: McpServerFactory,
+    @Inject(MCP_MODULE_OPTIONS) private readonly options: McpModuleOptions,
+  ) {
     this.modernHandler = createMcpHandler((ctx: McpRequestContext) => this.buildModernServer(ctx), {
       legacy: 'reject',
       responseMode: 'json',
@@ -79,9 +77,9 @@ export class McpController implements OnModuleDestroy {
       return
     }
 
-    const mcpReq = req as McpAuthenticatedRequest
-    const user = mcpReq.user
-    if (!user) {
+    const resolveCaller = this.options.resolveCaller ?? resolveMcpCaller
+    const auth: McpAuthContext | null = await resolveCaller(req)
+    if (!auth) {
       const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
       // A bearer token was sent but authenticated no one (unknown, revoked or expired): say so, so
       // the client re-authorizes instead of retrying the same token (RFC 6750 section 3.1).
@@ -90,19 +88,13 @@ export class McpController implements OnModuleDestroy {
         .status(401)
         .header(
           'WWW-Authenticate',
-          `Bearer realm="MCP", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
+          `Bearer realm="${this.options.realm ?? DEFAULT_MCP_REALM}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
         )
         .json({
           error: 'Unauthorized',
           message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
         })
       return
-    }
-
-    const auth: McpAuthContext = {
-      userId: user.id,
-      organizationId: mcpReq.apiTokenOrganizationId ?? null,
-      isSuperAdmin: Boolean(user.isSuperAdmin),
     }
 
     let webRequest: globalThis.Request

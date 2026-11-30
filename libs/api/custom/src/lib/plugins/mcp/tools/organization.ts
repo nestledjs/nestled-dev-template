@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/server'
 // stays on 3.x for the forms packages, so tool schemas use the `zod-v4` alias.
 import { z } from 'zod-v4'
 import type { PrismaClient } from '@nestled-template/api/prisma'
-import { McpAuthContext } from '../mcp-auth'
+import type { McpAuthContext } from '@nestledjs/mcp'
 
 export function registerOrganizationTools(
   server: McpServer,
