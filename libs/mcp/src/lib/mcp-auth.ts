@@ -11,6 +11,10 @@ export interface McpAuthContext {
   userId: string
   /** The organization the credential is scoped to, or null for a user-wide credential. */
   organizationId: string | null
+  /**
+   * The platform superadmin flag. An app that adds its own admin flag makes it true for every
+   * superadmin too, so a tool checking either never refuses one.
+   */
   isSuperAdmin: boolean
 }
 
@@ -40,4 +44,28 @@ export function resolveMcpCaller(req: Request): McpAuthContext | null {
     organizationId: mcpReq.apiTokenOrganizationId ?? null,
     isSuperAdmin: Boolean(user.isSuperAdmin),
   }
+}
+
+/**
+ * A request whose credential is valid but whose owner may not use the endpoint (no tools, a
+ * suspended plan, a role without MCP access). `resolveCaller` returns it to answer `403` with
+ * `WWW-Authenticate: Bearer error="insufficient_scope"`, so the client does not discard a good
+ * token as it would on a `401`. `reason` is the response's message.
+ */
+export interface McpCallerDenial {
+  denied: 'forbidden'
+  reason?: string
+}
+
+/** What `resolveCaller` answers: the caller, a denial (`403`), or null for nobody (`401`). */
+export type McpCallerResolution<TAuth extends McpAuthContext = McpAuthContext> =
+  TAuth | McpCallerDenial | null
+
+/** Whether `resolveCaller` denied the request rather than naming a caller or nobody. */
+export function isMcpCallerDenial(value: unknown): value is McpCallerDenial {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as { denied?: unknown }).denied === 'forbidden'
+  )
 }

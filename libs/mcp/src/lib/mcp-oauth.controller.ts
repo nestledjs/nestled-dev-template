@@ -48,16 +48,51 @@ const OTHER_SESSION = {
 /** Dynamic client registrations allowed per client IP per window. */
 export const MCP_REGISTER_LIMIT = 10
 export const MCP_REGISTER_WINDOW_MS = 60 * 60 * 1000
+/**
+ * GET /authorize and POST /authorize/decision, each, per client IP per window (the `signup`
+ * throttler, its own bucket per route). Every /authorize call by a signed-in user stores a consent
+ * request and every approval a code, so both are bounded; a person connecting a client makes a few.
+ */
+export const MCP_AUTHORIZE_LIMIT = 30
+export const MCP_AUTHORIZE_WINDOW_MS = 60 * 1000
 
 const INVALID_TARGET = {
   error: 'invalid_target',
   error_description: 'resource must be this MCP endpoint',
 }
 
-/** The OAuth error body for a client or redirect check that failed; anything else is rethrown. */
-function clientErrorBody(err: unknown): Record<string, string> {
+/** Seconds a client is asked to wait before retrying when its metadata could not be checked. */
+export const CLIENT_CHECK_RETRY_AFTER_SECONDS = 30
+
+/** A client or redirect check that failed, as the status and OAuth error body to answer with. */
+interface ClientCheckFailure {
+  status: number
+  body: Record<string, string>
+}
+
+/**
+ * The answer for a client or redirect check that failed; anything else is rethrown. An outage
+ * (`temporarily_unavailable`) is a 503, so the client retries instead of looking misconfigured;
+ * every other client error is a 400.
+ */
+function clientCheckFailure(err: unknown): ClientCheckFailure {
   if (!(err instanceof OAuthClientError)) throw err
-  return { error: err.error, error_description: err.message }
+  return {
+    status: err.error === 'temporarily_unavailable' ? 503 : 400,
+    body: { error: err.error, error_description: err.message },
+  }
+}
+
+/** A 400 for an /authorize request that is malformed whoever the client is. */
+function invalidAuthorizeRequest(body: Record<string, string>): { failure: ClientCheckFailure } {
+  return { failure: { status: 400, body } }
+}
+
+function sendClientCheckFailure(res: Response, failure: ClientCheckFailure): Response {
+  if (failure.status === 503) {
+    res.setHeader('Retry-After', String(CLIENT_CHECK_RETRY_AFTER_SECONDS))
+  }
+  return res.status(failure.status).json(failure.body)
 }
 
 /** The host a redirect URI points at, or its scheme for a private-use URI with no host. */
@@ -77,11 +112,21 @@ function withParams(
   state: string | null,
   issuer: string,
 ): string {
-  const query = new URLSearchParams(params)
-  query.set('iss', issuer)
-  if (state) query.set('state', state)
-  const separator = redirectUri.includes('?') ? '&' : '?'
-  return `${redirectUri}${separator}${query.toString()}`
+  // Built as a URL, not by concatenation: each parameter is set exactly once, even when the
+  // registered redirect URI's own query already names it, and the rest of that query is kept.
+  const callback = new URL(redirectUri)
+  for (const [name, value] of Object.entries(params)) callback.searchParams.set(name, value)
+  callback.searchParams.set('iss', issuer)
+  if (state) callback.searchParams.set('state', state)
+  return callback.toString()
+}
+
+/** `path` on the web app at `siteUrl` (which may carry a path of its own), with `params`. */
+function siteUrlFor(siteUrl: string, path: string, params: Record<string, string>): string {
+  const base = siteUrl.endsWith('/') ? siteUrl : `${siteUrl}/`
+  const url = new URL(path, base)
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+  return url.toString()
 }
 
 // OAuth discovery, authorization and token exchange, by definition pre-auth. The consent
@@ -164,14 +209,18 @@ export class McpOAuthController {
    * ID Metadata Document, fetched only once the caller has signed in. Either way `redirect_uri`
    * must be one the client registered, checked before the pending authorization is created.
    */
+  // Stores a consent request per call for a signed-in user: rate limited per client IP like
+  // registration (the `signup` throttler), on top of the per-user cap on stored requests.
   @Get('authorize')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   async authorize(@Query() query: AuthorizeQuery, @Req() req: Request, @Res() res: Response) {
     const siteUrl = this.oauth.getSiteUrl()
     const mcpBase = this.oauth.getMcpBaseUrl(req)
 
     const checked = await this.checkAuthorizeRequest(query, mcpBase)
-    if ('error' in checked) {
-      return res.status(400).json(checked.error)
+    if ('failure' in checked) {
+      return sendClientCheckFailure(res, checked.failure)
     }
     const { client_id: clientId, redirect_uri: redirectUri, state, scope, org: orgId } = query
 
@@ -199,10 +248,10 @@ export class McpOAuthController {
     try {
       client = await this.oauth.resolveClientForRedirect(clientId, redirectUri)
     } catch (err) {
-      return res.status(400).json(clientErrorBody(err))
+      return sendClientCheckFailure(res, clientCheckFailure(err))
     }
 
-    const pending = this.oauth.createPendingAuthorization({
+    const pending = await this.oauth.createPendingAuthorization({
       userId,
       sessionId: session.sessionId ?? null,
       authGeneration: claimedAuthGeneration(session.authGeneration),
@@ -217,52 +266,54 @@ export class McpOAuthController {
       resource: checked.resource,
     })
 
-    return res.redirect(`${siteUrl}/mcp-connect?request=${encodeURIComponent(pending.id)}`)
+    return res.redirect(siteUrlFor(siteUrl, 'mcp-connect', { request: pending.id }))
   }
 
   /**
    * Everything /authorize can check before it knows who is asking: required and single-valued
    * parameters, S256 PKCE, the RFC 8707 resource, and the client and redirect URI without a
-   * network request (a metadata document is fetched only after sign-in). Returns the error body
-   * to answer with, or the resource the token will be bound to.
+   * network request (a metadata document is fetched only after sign-in). Returns the failure to
+   * answer with, or the resource the token will be bound to.
    */
   private async checkAuthorizeRequest(
     query: AuthorizeQuery,
     mcpBase: string,
-  ): Promise<{ error: Record<string, string> } | { resource: string }> {
+  ): Promise<{ failure: ClientCheckFailure } | { resource: string }> {
     const { client_id: clientId, redirect_uri: redirectUri, code_challenge: codeChallenge } = query
 
     if (!clientId || !redirectUri || !codeChallenge) {
-      return {
-        error: { error: 'invalid_request', error_description: 'Missing required parameters' },
-      }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'Missing required parameters',
+      })
     }
 
     // A repeated query parameter arrives as an array; every parameter here must be a single value.
     if (Object.values(query).some(value => value !== undefined && typeof value !== 'string')) {
-      return { error: { error: 'invalid_request', error_description: 'Repeated parameters' } }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'Repeated parameters',
+      })
     }
 
     // PKCE is mandatory for every client and only S256 is accepted. A missing method means
     // `plain` (RFC 7636 section 4.3), so it is refused too.
     if (!this.oauth.isAcceptablePkce(codeChallenge, query.code_challenge_method)) {
-      return {
-        error: {
-          error: 'invalid_request',
-          error_description: 'code_challenge_method must be S256 with a valid code_challenge',
-        },
-      }
+      return invalidAuthorizeRequest({
+        error: 'invalid_request',
+        error_description: 'code_challenge_method must be S256 with a valid code_challenge',
+      })
     }
 
     const resource = this.oauth.resolveResource(query.resource, mcpBase)
     if (!resource) {
-      return { error: INVALID_TARGET }
+      return invalidAuthorizeRequest(INVALID_TARGET)
     }
 
     try {
       await this.oauth.precheckClient(clientId, redirectUri)
     } catch (err) {
-      return { error: clientErrorBody(err) }
+      return { failure: clientCheckFailure(err) }
     }
     return { resource }
   }
@@ -284,8 +335,9 @@ export class McpOAuthController {
     for (const [name, value] of Object.entries(optional)) {
       if (value) authorizeParams.set(name, value)
     }
-    const authorizeUrl = `${mcpBase}/authorize?${authorizeParams.toString()}`
-    return `${siteUrl}/login?redirect=${encodeURIComponent(authorizeUrl)}`
+    const authorizeUrl = new URL(`${mcpBase}/authorize`)
+    authorizeUrl.search = authorizeParams.toString()
+    return siteUrlFor(siteUrl, 'login', { redirect: authorizeUrl.toString() })
   }
 
   /**
@@ -311,7 +363,7 @@ export class McpOAuthController {
       return res.status(403).json(EMULATION_REFUSED)
     }
 
-    const pending = requestId ? this.oauth.getPendingAuthorization(requestId) : null
+    const pending = requestId ? await this.oauth.getPendingAuthorization(requestId) : null
     if (!pending) {
       return res.status(404).json(EXPIRED_REQUEST)
     }
@@ -350,7 +402,10 @@ export class McpOAuthController {
    * Returns the URL to send the browser to rather than redirecting, because the web app's consent
    * page calls it server-side.
    */
+  // Issues a code per approval: rate limited per client IP, like GET /authorize.
   @Post('authorize/decision')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   @HttpCode(200)
   async decideAuthorization(
     @Body() body: Record<string, unknown>,
@@ -360,7 +415,7 @@ export class McpOAuthController {
     res.setHeader('Cache-Control', 'no-store')
 
     const requestId = typeof body['request'] === 'string' ? body['request'] : ''
-    const pending = requestId ? this.oauth.takePendingAuthorization(requestId) : null
+    const pending = requestId ? await this.oauth.takePendingAuthorization(requestId) : null
     if (!pending) {
       return res.status(400).json(EXPIRED_REQUEST)
     }
@@ -414,7 +469,7 @@ export class McpOAuthController {
       organizationId = chosen
     }
 
-    const code = this.oauth.createAuthCode({
+    const code = await this.oauth.createAuthCode({
       userId: pending.userId,
       authGeneration: pending.authGeneration,
       organizationId,
@@ -450,7 +505,7 @@ export class McpOAuthController {
         .json({ error: 'invalid_request', error_description: 'Missing required parameters' })
     }
 
-    const authCode = this.oauth.consumeAuthCode(code)
+    const authCode = await this.oauth.consumeAuthCode(code)
     if (!authCode) {
       return res.status(400).json({
         error: 'invalid_grant',
@@ -490,8 +545,20 @@ export class McpOAuthController {
       })
     }
 
+    // Membership is checked again here: the user may have left (or been removed from) the
+    // organization between approving and the exchange, and the token would carry its access.
+    if (
+      authCode.organizationId &&
+      !(await this.oauth.validateOrgMembership(authCode.userId, authCode.organizationId))
+    ) {
+      return res.status(400).json({
+        error: 'invalid_grant',
+        error_description: 'Organization access has been revoked',
+      })
+    }
+
     await this.oauth.touchClient(authCode.clientId)
-    const accessToken = await this.oauth.createAccessToken(
+    const { token: accessToken, expiresAt } = await this.oauth.createAccessToken(
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
@@ -501,7 +568,13 @@ export class McpOAuthController {
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,
     )
 
-    return res.json({ access_token: accessToken, token_type: 'bearer', scope: authCode.scope })
+    return res.json({
+      access_token: accessToken,
+      token_type: 'bearer',
+      // Without this a finite credential reads to the client as a surprise 401.
+      expires_in: Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)),
+      scope: authCode.scope,
+    })
   }
 
   /**

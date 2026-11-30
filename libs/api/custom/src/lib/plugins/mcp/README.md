@@ -24,6 +24,21 @@ guards and throttle, and the `Public()` marker. Update it on purpose whenever a 
 `McpController` (bound to `ApiTokenAuthMiddleware` in apps/api/src/app.module.ts) and
 `mcpRootWellKnownRewrite` (mounted in apps/api/src/main.ts) are re-exported from here.
 
+## Configuration and storage
+
+| Setting                     | Default               | Effect                                                                                    |
+| --------------------------- | --------------------- | ----------------------------------------------------------------------------------------- |
+| `MCP_TOKEN_TTL_DAYS`        | 90                    | Days a token issued to an OAuth client lives (`expires_in`). Existing tokens keep theirs. |
+| `MCP_RATE_LIMIT_PER_MINUTE` | no limit (unset or 0) | Requests per user per minute, counted by each API instance; over it, `429`.               |
+
+Authorization codes and consent requests are rows of `McpOAuthCode` and
+`McpOAuthPendingAuthorization` (keyed by the SHA-256 of the secret, swept when expired), so every
+API instance can finish an authorization another one started. Registrations are `McpOAuthClient`
+rows. All three are `@skipCrud`.
+
+Register tools with `registerStrictTool` from `@nestledjs/mcp` (as `tools/*.ts` do), so an
+argument a tool does not declare is refused by name instead of being dropped.
+
 ## Routes a remote connector reaches
 
 All on the API origin (`VITE_API_URL`), not the web app:
@@ -37,7 +52,7 @@ All on the API origin (`VITE_API_URL`), not the web app:
 | `/api/mcp/.well-known/*`                          | The same documents under the API prefix.                              |
 | `/api/mcp/register`                               | Dynamic client registration (`POST`).                                 |
 | `/api/mcp/authorize`, `/api/mcp/authorize/*`      | Authorization; the user signs in and approves in the browser.         |
-| `/api/mcp/token`                                  | Token exchange and refresh (`POST`).                                  |
+| `/api/mcp/token`                                  | Token exchange (`POST`).                                              |
 | `/api/mcp/jwks`                                   | Signing keys.                                                         |
 
 The root `/.well-known/...` paths are rewritten to the `/api/mcp/.well-known/...` routes by

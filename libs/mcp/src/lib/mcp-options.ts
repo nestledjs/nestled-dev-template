@@ -1,7 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import type { FactoryProvider, ModuleMetadata } from '@nestjs/common'
 import type { Request } from 'express'
-import type { McpAuthContext } from './mcp-auth'
+import type { McpAuthContext, McpCallerResolution } from './mcp-auth'
+import type { McpOAuthRecordStore } from './mcp-oauth-store'
 
 /** Injection token for the resolved {@link McpModuleOptions}. */
 export const MCP_MODULE_OPTIONS = Symbol('MCP_MODULE_OPTIONS')
@@ -27,7 +28,10 @@ export interface McpToolRegistrar<TAuth extends McpAuthContext = McpAuthContext>
  */
 export interface McpSessionClaims {
   userId: string
-  /** The session the token belongs to, when the app tracks sessions. */
+  /**
+   * The session the token belongs to. Required to authorize a client: a token without one is
+   * treated as no session (the user is sent to sign in), because only a session can be revoked.
+   */
   sessionId?: string
   /** The user's auth generation when the token was issued. Missing or malformed reads as 0. */
   authGeneration?: number
@@ -61,6 +65,57 @@ export interface McpOAuthClientStore {
   prune(criteria: { neverUsedCreatedBefore: Date; lastUsedBefore: Date }): Promise<number>
 }
 
+/** An authorization code waiting to be exchanged at /token, as its store keeps it. */
+export interface McpStoredAuthCode {
+  userId: string
+  /** The user's auth generation from the session that authorized the code. */
+  authGeneration: number
+  organizationId: string | null
+  clientId: string
+  redirectUri: string
+  codeChallenge: string
+  codeChallengeMethod: string
+  scope: string
+  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  resource: string
+  expiresAt: Date
+}
+
+/**
+ * An /authorize request waiting for the signed-in user to decide on the consent page, as its store
+ * keeps it. The request id names the record (hashed, as its key) and is not stored.
+ */
+export interface McpStoredPendingAuthorization {
+  /** Second secret, only handed to the session the record is bound to, and required to decide. */
+  csrfToken: string
+  userId: string
+  /** The session that made the request. */
+  sessionId: string | null
+  authGeneration: number
+  clientId: string
+  clientName: string
+  redirectUri: string
+  state: string | null
+  codeChallenge: string
+  scope: string
+  /** An organization the client asked for with `org=`, already checked for membership. */
+  requestedOrganizationId: string | null
+  /**
+   * The issuer the client saw when it started (RFC 9207 `iss`). Recorded here because the decision
+   * arrives from the web app's server, possibly through another host name.
+   */
+  issuer: string
+  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  resource: string
+  expiresAt: Date
+}
+
+/** Where authorization codes are kept between the consent decision and /token. */
+export type McpOAuthCodeStore = McpOAuthRecordStore<McpStoredAuthCode>
+
+/** Where /authorize requests are kept until the consent page decides them. */
+export type McpOAuthPendingStore = McpOAuthRecordStore<McpStoredPendingAuthorization>
+
 /** An organization a user can grant a client access to, as the consent page lists it. */
 export interface McpConsentOrganization {
   id: string
@@ -88,7 +143,10 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   listUserOrganizations(userId: string): Promise<McpConsentOrganization[]>
   /** Who is signed in, for the consent page. */
   getAccountSummary(userId: string): Promise<{ name: string | null; email: string | null }>
-  /** Whether the user belongs to the organization (an `org=` on /authorize). */
+  /**
+   * Whether the user belongs to the organization: an `org=` on /authorize, and again at /token
+   * for the organization the code was approved for.
+   */
   validateOrgMembership(userId: string, organizationId: string): Promise<boolean>
   /**
    * Mint the bearer credential the token endpoint returns. It must be accepted at the MCP endpoint
@@ -99,9 +157,25 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
     organizationId: string | null
     authGeneration: number
     resource: string
-  }): Promise<string>
+    /**
+     * When the credential must stop working ({@link McpModuleOptions.accessTokenTtlDays} from
+     * now). The token response's `expires_in` reports it, so honour it.
+     */
+    expiresAt: Date
+  }): Promise<string | McpIssuedAccessToken>
   /** Where Dynamic Client Registrations are stored. */
   clients: McpOAuthClientStore
+  /**
+   * Where authorization codes are kept until /token redeems them. Must be shared by every API
+   * instance: the consent decision and the token exchange can reach different ones. Default: a
+   * process-local {@link InMemoryMcpOAuthRecordStore}, correct for a single instance only.
+   */
+  codes?: McpOAuthCodeStore
+  /**
+   * Where /authorize requests are kept until the consent page decides them. Shared like
+   * {@link codes}, with the same in-memory default.
+   */
+  pending?: McpOAuthPendingStore
   /**
    * The API origin, without a path or trailing `/api` (default `http://localhost:3000`). Used for
    * the MCP base URL only when no request is at hand.
@@ -109,6 +183,12 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   apiUrl(): string | undefined
   /** The web app's origin, which serves `/login` and `/mcp-connect` (default `http://localhost:4200`). */
   siteUrl(): string | undefined
+}
+
+/** A credential the host minted, with the expiry it actually set when that differs. */
+export interface McpIssuedAccessToken {
+  token: string
+  expiresAt?: Date | null
 }
 
 /** The options the MCP module runs with. */
@@ -120,13 +200,31 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   /** Registered, in order, on the server built for each request. */
   tools: McpToolRegistrar<TAuth>[]
   /**
-   * Who a request is served for, or null for nobody (a `401` challenge). The default,
-   * {@link resolveMcpCaller}, reads `req.user` and `req.apiTokenOrganizationId` as the app's
-   * bearer-token middleware leaves them.
+   * Who a request is served for; null for nobody (a `401` challenge); or a denial,
+   * `{ denied: 'forbidden', reason? }`, for a valid credential whose owner may not use MCP (a `403`
+   * with `error="insufficient_scope"`). The default, {@link resolveMcpCaller}, reads `req.user` and
+   * `req.apiTokenOrganizationId` as the app's bearer-token middleware leaves them, and never denies.
    */
-  resolveCaller?: (req: Request) => TAuth | null | Promise<TAuth | null>
+  resolveCaller?: (req: Request) => McpCallerResolution<TAuth> | Promise<McpCallerResolution<TAuth>>
   /** The app side of the OAuth authorization server. */
   oauth: McpOAuthHost
+  /**
+   * How many days a token issued by /token lives (the response's `expires_in`). Default 90. A
+   * function is read for every token, so the value can come from a settings store. Anything but a
+   * positive finite number falls back to the default. Tokens already issued keep their expiry.
+   */
+  accessTokenTtlDays?: number | (() => number | Promise<number>)
+  /**
+   * The largest request body the endpoint serves, in bytes; a larger one is answered `413`.
+   * Default 1 MB. The app's JSON body parser has its own limit (Express's default is 100 kB), which
+   * applies first: this only matters when that limit is higher.
+   */
+  maxBodyBytes?: number
+  /**
+   * Requests one caller (by user id) may make to the endpoint per minute, counted by each API
+   * instance separately; over it the endpoint answers `429` with `Retry-After`. Default: no limit.
+   */
+  rateLimitPerMinute?: number
 }
 
 /**
