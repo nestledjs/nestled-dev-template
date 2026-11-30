@@ -55,6 +55,7 @@ describe('McpOAuthController', () => {
   let sessions: Record<string, Claims>
   let memberships: Array<{ organization: { id: string; name: string } }>
   let clientId: string
+  let siteUrl: string
 
   const createResponse = () => {
     const res: any = {
@@ -105,6 +106,7 @@ describe('McpOAuthController', () => {
   }
 
   beforeEach(async () => {
+    siteUrl = 'https://app.example.com'
     sessions = {
       [SESSION_COOKIE]: { userId: 'user-123', sessionId: 'session-1', authGeneration: 3 },
       [OTHER_SESSION_COOKIE]: { userId: 'user-123', sessionId: 'session-2', authGeneration: 3 },
@@ -131,7 +133,7 @@ describe('McpOAuthController', () => {
     }
     apiTokens = { generateApiToken: jest.fn().mockResolvedValue({ token: 'fake-api-token' }) }
     const config = {
-      get: jest.fn((key: string) => (key === 'siteUrl' ? 'https://app.example.com' : undefined)),
+      get: jest.fn((key: string) => (key === 'siteUrl' ? siteUrl : undefined)),
     }
     jwtService = {
       verify: jest.fn((token: string) => {
@@ -925,6 +927,57 @@ describe('McpOAuthController', () => {
 
       // Once before sign-in (the DCR record and redirect), once after, then the pending record.
       expect(order).toEqual(['resolve', 'resolve', 'pending'])
+    })
+  })
+
+  describe('redirect URLs are built as URLs', () => {
+    it("sets code, state and iss once, keeping the redirect URI's own query", async () => {
+      const callback = 'https://client.example.com/callback?tenant=a&state=stale&iss=other'
+      const registered = await oauth.registerClient('Query Client', [callback])
+      clientId = registered.clientId
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: callback }),
+      )
+
+      expect(redirect.searchParams.get('tenant')).toBe('a')
+      expect(redirect.searchParams.getAll('state')).toEqual(['state-123'])
+      expect(redirect.searchParams.getAll('iss')).toEqual([MCP_BASE])
+      expect(redirect.searchParams.getAll('code')).toHaveLength(1)
+    })
+
+    it('keeps a private-use scheme redirect intact', async () => {
+      const callback = 'com.example.app:/oauth/callback'
+      clientId = (await oauth.registerClient('Native Client', [callback])).clientId
+      const res = await decide({
+        request: await startAuthorization(SESSION_COOKIE, { redirect_uri: callback }),
+        csrf_token: 'wrong',
+        decision: 'deny',
+      })
+      expect(res.status).toHaveBeenCalledWith(403)
+
+      const requestId = await startAuthorization(SESSION_COOKIE, { redirect_uri: callback })
+      const { csrfToken } = (await readPending(requestId)).json.mock.calls[0][0]
+      const denied = await decide({ request: requestId, csrf_token: csrfToken, decision: 'deny' })
+      const to = denied.json.mock.calls[0][0].redirect_to as string
+      expect(to.startsWith('com.example.app:/oauth/callback?')).toBe(true)
+      expect(new URL(to).searchParams.get('error')).toBe('access_denied')
+    })
+
+    it('joins the site URL and its paths without doubling a slash', async () => {
+      siteUrl = 'https://app.example.com/'
+      const res = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith(SESSION_COOKIE), res)
+      expect(res.redirect.mock.calls[0][0]).toMatch(
+        /^https:\/\/app\.example\.com\/mcp-connect\?request=[\w-]+$/,
+      )
+
+      const login = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith(), login)
+      const location = new URL(login.redirect.mock.calls[0][0])
+      expect(`${location.origin}${location.pathname}`).toBe('https://app.example.com/login')
+      expect(new URL(location.searchParams.get('redirect') as string).pathname).toBe(
+        '/api/mcp/authorize',
+      )
     })
   })
 
