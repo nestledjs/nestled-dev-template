@@ -1,0 +1,155 @@
+import type { McpServer } from '@modelcontextprotocol/server'
+import type { FactoryProvider, ModuleMetadata } from '@nestjs/common'
+import type { Request } from 'express'
+import type { McpAuthContext } from './mcp-auth'
+
+/** Injection token for the resolved {@link McpModuleOptions}. */
+export const MCP_MODULE_OPTIONS = Symbol('MCP_MODULE_OPTIONS')
+
+/** The server identity reported by `initialize` and `server/discover`. */
+export interface McpServerInfo {
+  name: string
+  version: string
+}
+
+/**
+ * Adds tools (or prompts, or resources) to the server built for one request. The app creates its
+ * registrars in its options factory, so they can close over the app's services; `register` runs
+ * once per request, for that request's caller, and must not keep the server.
+ */
+export interface McpToolRegistrar<TAuth extends McpAuthContext = McpAuthContext> {
+  register(server: McpServer, auth: TAuth): void
+}
+
+/**
+ * The claims of a verified session token, as the app's session cookie carries them. Only these
+ * fields are read; an app's own claims type may carry more.
+ */
+export interface McpSessionClaims {
+  userId: string
+  /** The session the token belongs to, when the app tracks sessions. */
+  sessionId?: string
+  /** The user's auth generation when the token was issued. Missing or malformed reads as 0. */
+  authGeneration?: number
+  /** A token for an admin acting as another user. Such a session never authorizes a client. */
+  isEmulating?: boolean
+}
+
+/** A Dynamic Client Registration, as the store keeps it. */
+export interface McpOAuthClientRecord {
+  id: string
+  clientName: string
+  redirectUris: string[]
+}
+
+/**
+ * Where Dynamic Client Registrations are kept. Registrations must be shared by every API instance
+ * and survive a restart, so this is normally a database table with a nullable `lastUsedAt` and a
+ * `createdAt`.
+ */
+export interface McpOAuthClientStore {
+  /** Store a new registration and return it as stored. */
+  create(record: McpOAuthClientRecord): Promise<McpOAuthClientRecord>
+  /** The registration with this id, or null. */
+  find(id: string): Promise<McpOAuthClientRecord | null>
+  /** Record that the registration was used (its `lastUsedAt`). Unknown ids are ignored. */
+  touch(id: string, usedAt: Date): Promise<void>
+  /**
+   * Delete registrations that were never used and were created before `neverUsedCreatedBefore`,
+   * and those last used before `lastUsedBefore`. Returns how many were deleted.
+   */
+  prune(criteria: { neverUsedCreatedBefore: Date; lastUsedBefore: Date }): Promise<number>
+}
+
+/** An organization a user can grant a client access to, as the consent page lists it. */
+export interface McpConsentOrganization {
+  id: string
+  name: string
+}
+
+/**
+ * Everything the OAuth authorization server needs from the app: who is signed in, what they may
+ * grant, how a token is minted, and where registrations are stored.
+ */
+export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaims> {
+  /**
+   * The session tokens the request carries (normally every value of the session cookie), in the
+   * order they should be tried: newest first. Unverified; each is passed to
+   * {@link verifySessionToken}, and the first that verifies and is current wins.
+   */
+  sessionTokens(req: Request): string[] | Promise<string[]>
+  /** The token's claims when its signature and expiry verify; null (or a throw) when not. */
+  verifySessionToken(token: string): TClaims | null | Promise<TClaims | null>
+  /** Whether verified claims still hold: not revoked, not superseded, the account active. */
+  isSessionCurrent(claims: TClaims): Promise<boolean>
+  /** Whether the account exists and is not deactivated. Checked before a token is issued. */
+  isUserActive(userId: string): Promise<boolean>
+  /** The organizations the user can grant a client access to, oldest membership first. */
+  listUserOrganizations(userId: string): Promise<McpConsentOrganization[]>
+  /** Who is signed in, for the consent page. */
+  getAccountSummary(userId: string): Promise<{ name: string | null; email: string | null }>
+  /** Whether the user belongs to the organization (an `org=` on /authorize). */
+  validateOrgMembership(userId: string, organizationId: string): Promise<boolean>
+  /**
+   * Mint the bearer credential the token endpoint returns. It must be accepted at the MCP endpoint
+   * (and, being bound to `resource`, should be refused everywhere else).
+   */
+  createAccessToken(params: {
+    userId: string
+    organizationId: string | null
+    authGeneration: number
+    resource: string
+  }): Promise<string>
+  /** Where Dynamic Client Registrations are stored. */
+  clients: McpOAuthClientStore
+  /**
+   * The API origin, without a path or trailing `/api` (default `http://localhost:3000`). Used for
+   * the MCP base URL only when no request is at hand.
+   */
+  apiUrl(): string | undefined
+  /** The web app's origin, which serves `/login` and `/mcp-connect` (default `http://localhost:4200`). */
+  siteUrl(): string | undefined
+}
+
+/** The options the MCP module runs with. */
+export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext> {
+  /** Reported by `initialize` and `server/discover`. */
+  serverInfo: McpServerInfo
+  /** The `realm` of the endpoint's `401` challenge. Default `MCP`. */
+  realm?: string
+  /** Registered, in order, on the server built for each request. */
+  tools: McpToolRegistrar<TAuth>[]
+  /**
+   * Who a request is served for, or null for nobody (a `401` challenge). The default,
+   * {@link resolveMcpCaller}, reads `req.user` and `req.apiTokenOrganizationId` as the app's
+   * bearer-token middleware leaves them.
+   */
+  resolveCaller?: (req: Request) => TAuth | null | Promise<TAuth | null>
+  /** The app side of the OAuth authorization server. */
+  oauth: McpOAuthHost
+}
+
+/**
+ * Set when the module is defined, not by the options factory: they decide which controllers exist
+ * and what metadata they carry, which Nest reads before any provider is created.
+ */
+export interface McpModuleDefinitionOptions {
+  /**
+   * Decorators applied to the package's controllers (the MCP endpoint and the OAuth routes), for
+   * metadata the app's guards read. An app with a fail-closed global guard passes its "public"
+   * marker here: the endpoint authenticates bearer tokens itself, and the OAuth routes are
+   * pre-authentication by definition.
+   */
+  classDecorators?: ClassDecorator[]
+}
+
+export interface McpModuleAsyncOptions<
+  TAuth extends McpAuthContext = McpAuthContext,
+> extends McpModuleDefinitionOptions {
+  /** Modules whose providers `inject` names. */
+  imports?: ModuleMetadata['imports']
+  /** Providers passed to `useFactory`, in order. */
+  inject?: FactoryProvider['inject']
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Nest's own factory signature
+  useFactory: (...args: any[]) => McpModuleOptions<TAuth> | Promise<McpModuleOptions<TAuth>>
+}

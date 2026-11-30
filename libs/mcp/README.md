@@ -1,0 +1,163 @@
+# @nestledjs/mcp
+
+A remote [Model Context Protocol](https://modelcontextprotocol.io) server for NestJS, built on the
+v2 SDK (`@modelcontextprotocol/server`). It gives an API:
+
+- **The MCP endpoint** at `/api/mcp`: stateless Streamable HTTP, one server per request and no
+  sessions, so any instance answers any request. It serves both protocol eras on one URL:
+  2026-07-28 requests through the SDK's `createMcpHandler` (`server/discover`, per-request version
+  negotiation, header checks, `subscriptions/listen` refused in-band), and 2025-era clients
+  (`initialize`, plain JSON-RPC, batches) with a plain JSON body and no SSE.
+- **An OAuth authorization server** for remote connectors: RFC 8414 / OIDC discovery, RFC 9728
+  protected-resource metadata, Dynamic Client Registration (RFC 7591, rate limited and pruned),
+  Client ID Metadata Documents (fetched with an SSRF-safe, address-pinned resolver), S256-only PKCE,
+  RFC 8707 resource binding, RFC 9207 `iss`, and a consent step bound to the signed-in session with
+  a CSRF token.
+
+The app supplies what only it knows: its tools, who a request is from, and its accounts.
+
+## Install
+
+```bash
+pnpm add @nestledjs/mcp
+```
+
+Peer dependencies: `@nestjs/common` and `@nestjs/core` 11, `@nestjs/throttler` 6,
+`@modelcontextprotocol/server` 2.4+, `express` 5 (the package uses Express request types).
+
+## Use
+
+```ts
+import { Module } from '@nestjs/common'
+import { McpModule } from '@nestledjs/mcp'
+
+@Module({
+  imports: [
+    McpModule.forRootAsync({
+      imports: [DataModule, TokensModule],
+      inject: [DataService, TokensService],
+      useFactory: (data: DataService, tokens: TokensService) => ({
+        serverInfo: { name: 'my-api', version: '1.0.0' },
+        tools: [profileTools(data), projectTools(data)],
+        oauth: new MyMcpOAuthHost(data, tokens),
+      }),
+      // Your fail-closed global guard's "public" marker, if you have one.
+      classDecorators: [Public()],
+    }),
+  ],
+})
+export class AppMcpModule {}
+```
+
+`McpModule.forRoot(options)` takes the same options (including `classDecorators`) directly.
+
+Then, in the app:
+
+- **Authenticate bearer tokens in front of the endpoint.** Bind your token middleware to
+  `McpController` (`consumer.apply(TokenMiddleware).forRoutes(McpController)`). By default the
+  endpoint reads the caller from `req.user` (`{ id, isSuperAdmin? }`) and the token's organization
+  from `req.apiTokenOrganizationId`; with no `req.user` it answers `401` with a
+  `WWW-Authenticate` challenge naming the protected-resource metadata. Pass `resolveCaller` to read
+  the caller some other way.
+- **Mount the root discovery rewrite** before routing: `app.use(mcpRootWellKnownRewrite)`. It
+  serves `/.well-known/oauth-protected-resource/api/mcp`,
+  `/.well-known/oauth-authorization-server/api/mcp` and `/.well-known/openid-configuration/api/mcp`
+  from the routes under `/api/mcp/.well-known/`.
+- **Parse JSON bodies** before the controller (Nest's body parser, or `express.json()`).
+- **Configure a `signup` throttler** with `ThrottlerModule`: `/register` is rate limited per client
+  IP with `@Throttle({ signup: … })` (`MCP_REGISTER_LIMIT` per `MCP_REGISTER_WINDOW_MS`). Behind a
+  proxy, set Express's `trust proxy` so `req.ip` is the client's.
+- **Serve the consent page** at `<siteUrl>/mcp-connect?request=<id>`. It reads
+  `GET /api/mcp/authorize/pending?request=<id>` with the browser's session cookie, shows the client,
+  redirect host, account and organizations, and posts the decision to
+  `POST /api/mcp/authorize/decision` (`request`, `csrf_token`, `decision`: `approve` or `deny`,
+  `organization_id`), then sends the browser to the returned `redirect_to`. A signed-out user is
+  sent to `<siteUrl>/login?redirect=<the authorize URL>` first.
+
+The endpoint lives at `/mcp` below the app's global prefix and assumes that prefix is `api`
+(`MCP_RESOURCE_PATH`), which the discovery documents and the `401` challenge name.
+
+## Options
+
+### `McpModuleOptions<TAuth>`
+
+| Option          | Type                                               | Notes                                                                               |
+| --------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `serverInfo`    | `{ name: string; version: string }`                | Reported by `initialize` and `server/discover`.                                     |
+| `realm`         | `string`                                           | The `401` challenge's realm. Default `MCP`.                                         |
+| `tools`         | `McpToolRegistrar<TAuth>[]`                        | Registered in order on the server built for each request.                           |
+| `resolveCaller` | `(req) => TAuth \| null \| Promise<TAuth \| null>` | Who the request is for; null answers `401`. Default `resolveMcpCaller` (see above). |
+| `oauth`         | `McpOAuthHost`                                     | The app side of the authorization server.                                           |
+
+`McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
+Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and
+`McpOAuthController` when the module is defined (before Nest reads their metadata). Use it for the
+marker your global guard reads: the endpoint authenticates bearer tokens itself and the OAuth routes
+are pre-authentication.
+
+### `McpToolRegistrar<TAuth>`
+
+```ts
+interface McpToolRegistrar<TAuth extends McpAuthContext = McpAuthContext> {
+  register(server: McpServer, auth: TAuth): void
+}
+```
+
+Called once per request with that request's caller. Create registrars in your options factory so
+they close over your services. Scope every query by `auth`: a registrar is the authorization
+boundary for the data its tools reach.
+
+### `McpAuthContext`
+
+```ts
+interface McpAuthContext {
+  userId: string
+  organizationId: string | null // the organization the credential is scoped to
+  isSuperAdmin: boolean
+}
+```
+
+Extend it with your own fields and return the extended value from `resolveCaller`; every registrar
+receives it.
+
+### `McpOAuthHost`
+
+| Member                                                                    | Used for                                                                                                           |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `sessionTokens(req)`                                                      | The request's session tokens (all values of the session cookie), newest first, unverified.                         |
+| `verifySessionToken(token)`                                               | The claims (`McpSessionClaims`) when the token verifies; null or a throw when it does not.                         |
+| `isSessionCurrent(claims)`                                                | Whether verified claims still hold (not revoked, account active). The first current one wins.                      |
+| `isUserActive(userId)`                                                    | Checked again by `/token` before it issues a credential.                                                           |
+| `listUserOrganizations(userId)`                                           | The consent page's organization choice, oldest membership first.                                                   |
+| `getAccountSummary(userId)`                                               | The consent page's `{ name, email }`.                                                                              |
+| `validateOrgMembership(userId, organizationId)`                           | An `org=` parameter on `/authorize`.                                                                               |
+| `createAccessToken({ userId, organizationId, authGeneration, resource })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint).                                  |
+| `clients`                                                                 | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`. |
+| `apiUrl()`                                                                | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                 |
+| `siteUrl()`                                                               | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                          |
+
+`McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. An emulation
+session never authorizes a client. Authorization codes and pending consent requests are held in
+memory for minutes; registrations go to `clients`, which must be shared by every instance.
+
+## Exports
+
+`McpModule`, `McpController`, `McpOAuthController`, `McpOAuthService`, `McpServerFactory`,
+`MCP_MODULE_OPTIONS`, `resolveMcpCaller`, `mcpRootWellKnownRewrite`, `MCP_ROOT_WELL_KNOWN_ROUTES`,
+the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
+`requestMcpResource`, `isSameResource`, `firstForwardedValue`) for the app's token middleware, the
+redirect and client-metadata helpers, the OAuth limits and errors, and every option type.
+
+## Planned
+
+Not in 0.1.0; the option types are shaped so these can be added without breaking changes:
+
+- `oauth: false`, for an endpoint that accepts only the app's own tokens (no OAuth routes or
+  `resource_metadata`).
+- Per-tool authorization and handler wrappers (audit, error mapping, budgets) around registrars.
+- Standard Schema input helpers and a shared tool catalog.
+- A configurable endpoint path and throttler name.
+
+## License
+
+MIT

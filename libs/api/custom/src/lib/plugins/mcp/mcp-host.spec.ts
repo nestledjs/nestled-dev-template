@@ -1,0 +1,252 @@
+import { TemplateMcpHost } from './mcp-host'
+import { createMcpModuleOptions, MCP_SERVER_INFO, templateMcpTools } from './mcp.module'
+
+function createData() {
+  return {
+    user: { findUnique: jest.fn() },
+    userSession: { findUnique: jest.fn() },
+    organizationMember: { findMany: jest.fn(), findFirst: jest.fn() },
+    organization: { findFirst: jest.fn() },
+    mcpOAuthClient: {
+      create: jest.fn(async ({ data }: any) => data),
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+      deleteMany: jest.fn(async () => ({ count: 2 })),
+    },
+  }
+}
+
+describe('TemplateMcpHost', () => {
+  let data: ReturnType<typeof createData>
+  let apiTokens: { generateApiToken: jest.Mock }
+  let jwtService: { verify: jest.Mock }
+  let config: { get: jest.Mock }
+  let host: TemplateMcpHost
+
+  beforeEach(() => {
+    data = createData()
+    apiTokens = { generateApiToken: jest.fn().mockResolvedValue({ token: 'fake-api-token' }) }
+    jwtService = { verify: jest.fn() }
+    config = { get: jest.fn() }
+    host = new TemplateMcpHost(data as any, apiTokens, jwtService as any, config)
+  })
+
+  describe('sessions', () => {
+    it('reads every session cookie, newest first, from the raw header', () => {
+      const req = { headers: { cookie: '__session=first; other=x; __session=second' } } as any
+      // Neither placeholder is a JWT, so the later value comes first.
+      expect(host.sessionTokens(req)).toEqual(['second', 'first'])
+    })
+
+    it('falls back to the parsed cookie when there is no header', () => {
+      expect(host.sessionTokens({ headers: {}, cookies: { __session: 'only' } } as any)).toEqual([
+        'only',
+      ])
+      expect(host.sessionTokens({ headers: {} } as any)).toEqual([])
+    })
+
+    it('verifies a token with the JwtService, and lets a bad one throw', () => {
+      jwtService.verify.mockReturnValueOnce({ userId: 'user-1' })
+      expect(host.verifySessionToken('good')).toEqual({ userId: 'user-1' })
+      jwtService.verify.mockImplementationOnce(() => {
+        throw new Error('invalid token')
+      })
+      expect(() => host.verifySessionToken('bad')).toThrow('invalid token')
+    })
+
+    it('treats a session as current only for an active user at the same generation', async () => {
+      data.user.findUnique.mockResolvedValueOnce({
+        id: 'user-1',
+        authGeneration: 2,
+        isActive: true,
+      })
+      await expect(host.isSessionCurrent({ userId: 'user-1', authGeneration: 2 })).resolves.toBe(
+        true,
+      )
+      expect(data.user.findUnique).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        select: { id: true, authGeneration: true, isActive: true },
+      })
+
+      data.user.findUnique.mockResolvedValueOnce({
+        id: 'user-1',
+        authGeneration: 3,
+        isActive: true,
+      })
+      await expect(host.isSessionCurrent({ userId: 'user-1', authGeneration: 2 })).resolves.toBe(
+        false,
+      )
+
+      data.user.findUnique.mockResolvedValueOnce({
+        id: 'user-1',
+        authGeneration: 2,
+        isActive: false,
+      })
+      await expect(host.isSessionCurrent({ userId: 'user-1', authGeneration: 2 })).resolves.toBe(
+        false,
+      )
+
+      data.user.findUnique.mockResolvedValueOnce(null)
+      await expect(host.isSessionCurrent({ userId: 'user-1' })).resolves.toBe(false)
+    })
+
+    it('refuses a revoked session row', async () => {
+      data.user.findUnique.mockResolvedValue({ id: 'user-1', authGeneration: 0, isActive: true })
+      data.userSession.findUnique.mockResolvedValue({ isValid: false, userId: 'user-1' })
+      await expect(host.isSessionCurrent({ userId: 'user-1', sessionId: 's-1' })).resolves.toBe(
+        false,
+      )
+    })
+  })
+
+  describe('accounts', () => {
+    it('reports whether the user exists and is active', async () => {
+      data.user.findUnique.mockResolvedValueOnce({ isActive: true })
+      await expect(host.isUserActive('user-1')).resolves.toBe(true)
+      expect(data.user.findUnique).toHaveBeenCalledWith({
+        where: { id: 'user-1' },
+        select: { isActive: true },
+      })
+      data.user.findUnique.mockResolvedValueOnce({ isActive: false })
+      await expect(host.isUserActive('user-1')).resolves.toBe(false)
+      data.user.findUnique.mockResolvedValueOnce(null)
+      await expect(host.isUserActive('user-1')).resolves.toBe(false)
+    })
+
+    it('lists the user organizations, oldest membership first', async () => {
+      data.organizationMember.findMany.mockResolvedValue([
+        { organization: { id: 'org-1', name: 'One' } },
+        { organization: { id: 'org-2', name: 'Two' } },
+      ])
+      await expect(host.listUserOrganizations('user-1')).resolves.toEqual([
+        { id: 'org-1', name: 'One' },
+        { id: 'org-2', name: 'Two' },
+      ])
+      expect(data.organizationMember.findMany).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        orderBy: { createdAt: 'asc' },
+        select: { organization: { select: { id: true, name: true } } },
+      })
+    })
+
+    it('summarises the account with its display name and primary email', async () => {
+      data.user.findUnique.mockResolvedValueOnce({
+        firstName: 'Ada',
+        lastName: 'Lovelace',
+        emails: [{ email: 'ada@example.com' }],
+      })
+      await expect(host.getAccountSummary('user-1')).resolves.toEqual({
+        name: 'Ada Lovelace',
+        email: 'ada@example.com',
+      })
+      data.user.findUnique.mockResolvedValueOnce(null)
+      await expect(host.getAccountSummary('user-1')).resolves.toEqual({ name: null, email: null })
+    })
+
+    it('checks organization membership', async () => {
+      data.organizationMember.findFirst.mockResolvedValueOnce({ id: 'm-1' })
+      await expect(host.validateOrgMembership('user-1', 'org-1')).resolves.toBe(true)
+      expect(data.organizationMember.findFirst).toHaveBeenCalledWith({
+        where: { userId: 'user-1', organizationId: 'org-1' },
+        select: { id: true },
+      })
+      data.organizationMember.findFirst.mockResolvedValueOnce(null)
+      await expect(host.validateOrgMembership('user-1', 'org-2')).resolves.toBe(false)
+    })
+  })
+
+  it('issues an API token bound to the MCP resource', async () => {
+    await expect(
+      host.createAccessToken({
+        userId: 'user-1',
+        organizationId: null,
+        authGeneration: 4,
+        resource: 'https://api.example.com/api/mcp',
+      }),
+    ).resolves.toBe('fake-api-token')
+    expect(apiTokens.generateApiToken).toHaveBeenCalledWith(
+      'user-1',
+      { name: expect.stringMatching(/^MCP \(.+\)$/), organizationId: undefined },
+      4,
+      { resource: 'https://api.example.com/api/mcp' },
+    )
+  })
+
+  describe('client store', () => {
+    it('creates and finds registrations', async () => {
+      const record = { id: 'a'.repeat(32), clientName: 'Client', redirectUris: ['https://c/cb'] }
+      await expect(host.clients.create(record)).resolves.toEqual(record)
+      expect(data.mcpOAuthClient.create).toHaveBeenCalledWith({
+        data: record,
+        select: { id: true, clientName: true, redirectUris: true },
+      })
+
+      data.mcpOAuthClient.findUnique.mockResolvedValueOnce(record)
+      await expect(host.clients.find(record.id)).resolves.toEqual(record)
+      expect(data.mcpOAuthClient.findUnique).toHaveBeenCalledWith({
+        where: { id: record.id },
+        select: { id: true, clientName: true, redirectUris: true },
+      })
+    })
+
+    it('records use', async () => {
+      const usedAt = new Date('2026-01-01T00:00:00Z')
+      await host.clients.touch('client-1', usedAt)
+      expect(data.mcpOAuthClient.updateMany).toHaveBeenCalledWith({
+        where: { id: 'client-1' },
+        data: { lastUsedAt: usedAt },
+      })
+    })
+
+    it('prunes never-used and idle registrations', async () => {
+      const neverUsedCreatedBefore = new Date('2026-01-01T00:00:00Z')
+      const lastUsedBefore = new Date('2025-12-01T00:00:00Z')
+      await expect(host.clients.prune({ neverUsedCreatedBefore, lastUsedBefore })).resolves.toBe(2)
+      expect(data.mcpOAuthClient.deleteMany).toHaveBeenCalledWith({
+        where: {
+          OR: [
+            { lastUsedAt: null, createdAt: { lt: neverUsedCreatedBefore } },
+            { lastUsedAt: { lt: lastUsedBefore } },
+          ],
+        },
+      })
+    })
+  })
+
+  it('reads the API and site URLs from config', () => {
+    config.get.mockImplementation((key: string) =>
+      key === 'apiUrl' ? 'https://api.example.com' : 'https://app.example.com',
+    )
+    expect(host.apiUrl()).toBe('https://api.example.com')
+    expect(host.siteUrl()).toBe('https://app.example.com')
+  })
+})
+
+describe('createMcpModuleOptions', () => {
+  it('serves the template identity, its tools in order, and the template host', () => {
+    const data = createData()
+    const options = createMcpModuleOptions(
+      data as any,
+      { generateApiToken: jest.fn() } as any,
+      { verify: jest.fn() } as any,
+      { get: jest.fn() } as any,
+    )
+
+    expect(options.serverInfo).toBe(MCP_SERVER_INFO)
+    expect(options.oauth).toBeInstanceOf(TemplateMcpHost)
+
+    const registerTool = jest.fn()
+    for (const registrar of options.tools) {
+      registrar.register({ registerTool } as any, {
+        userId: 'user-1',
+        organizationId: 'org-1',
+        isSuperAdmin: false,
+      })
+    }
+    expect(registerTool.mock.calls.map(([name]) => name)).toEqual([
+      'get_organization',
+      'get_profile',
+    ])
+    expect(templateMcpTools(data as any)).toHaveLength(2)
+  })
+})

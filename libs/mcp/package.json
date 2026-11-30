@@ -1,0 +1,48 @@
+{
+  "name": "@nestledjs/mcp",
+  "version": "0.1.0",
+  "description": "Remote MCP server for NestJS: stateless Streamable HTTP endpoint for both protocol eras, plus an OAuth authorization server, with the app supplying tools and accounts",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "lib/**/*",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "nestled",
+    "nestjs",
+    "mcp",
+    "model-context-protocol",
+    "oauth"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nestledjs/nestled-dev-template.git",
+    "directory": "libs/mcp"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/throttler": "^6.0.0",
+    "express": "^5.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}
