@@ -24,6 +24,8 @@ import {
 import {
   InMemoryMcpOAuthRecordStore,
   mcpOAuthKey,
+  type McpOAuthPruneCriteria,
+  type McpOAuthRecord,
   type McpOAuthRecordStore,
 } from './mcp-oauth-store'
 
@@ -98,9 +100,19 @@ export interface PendingAuthorization extends McpStoredPendingAuthorization {
   id: string
 }
 
-/** Authorization codes held at once; past it, the oldest are dropped. */
+/**
+ * Unredeemed authorization codes one user may hold; past it, that user's oldest are dropped. A
+ * code lives for minutes and a client redeems it at once, so a handful is plenty.
+ */
+export const MAX_PENDING_AUTH_CODES_PER_USER = 20
+/** Open consent requests one user may hold; past it, that user's oldest are dropped. */
+export const MAX_PENDING_AUTHORIZATIONS_PER_USER = 20
+/**
+ * Authorization codes held at once across all users, a last-resort backstop behind the per-user
+ * cap (it is only reached by many accounts at once); past it, the oldest are dropped.
+ */
 export const MAX_PENDING_AUTH_CODES = 10_000
-/** Consent requests held at once; past it, the oldest are dropped. */
+/** Consent requests held at once across all users, the backstop behind the per-user cap. */
 export const MAX_PENDING_AUTHORIZATIONS = 10_000
 
 export type ConsentOrganization = McpConsentOrganization
@@ -399,7 +411,10 @@ export class McpOAuthService {
       ...params,
       expiresAt: new Date(Date.now() + this.CODE_TTL_MS),
     })
-    await this.pruneStore(this.codes, MAX_PENDING_AUTH_CODES, 'authorization codes')
+    await this.pruneStore(this.codes, 'authorization codes', {
+      keepNewest: MAX_PENDING_AUTH_CODES,
+      user: { userId: params.userId, keepNewest: MAX_PENDING_AUTH_CODES_PER_USER },
+    })
     return code
   }
 
@@ -444,7 +459,10 @@ export class McpOAuthService {
       expiresAt: new Date(Date.now() + this.PENDING_TTL_MS),
     }
     await this.pending.create(mcpOAuthKey(id), record)
-    await this.pruneStore(this.pending, MAX_PENDING_AUTHORIZATIONS, 'consent requests')
+    await this.pruneStore(this.pending, 'consent requests', {
+      keepNewest: MAX_PENDING_AUTHORIZATIONS,
+      user: { userId: params.userId, keepNewest: MAX_PENDING_AUTHORIZATIONS_PER_USER },
+    })
     return { ...record, id }
   }
 
@@ -483,17 +501,17 @@ export class McpOAuthService {
   }
 
   /**
-   * Sweep expired records, and the oldest past `keepNewest`, after each write: there is no
-   * scheduler, and every abandoned authorization would otherwise leave a row behind. A failed
-   * sweep is logged, never failing the request that triggered it.
+   * Sweep expired records, the writing user's oldest past its own cap, and the oldest of all past
+   * the backstop, after each write: there is no scheduler, and every abandoned authorization would
+   * otherwise leave a row behind. A failed sweep is logged, never failing the request.
    */
-  private async pruneStore<T extends { expiresAt: Date }>(
+  private async pruneStore<T extends McpOAuthRecord>(
     store: McpOAuthRecordStore<T>,
-    keepNewest: number,
     what: string,
+    caps: Omit<McpOAuthPruneCriteria, 'expiredBefore'>,
   ): Promise<void> {
     try {
-      await store.prune({ expiredBefore: new Date(Date.now()), keepNewest })
+      await store.prune({ expiredBefore: new Date(Date.now()), ...caps })
     } catch (err) {
       this.logger.error(`Pruning MCP OAuth ${what} failed`, err)
     }

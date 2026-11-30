@@ -48,6 +48,13 @@ const OTHER_SESSION = {
 /** Dynamic client registrations allowed per client IP per window. */
 export const MCP_REGISTER_LIMIT = 10
 export const MCP_REGISTER_WINDOW_MS = 60 * 60 * 1000
+/**
+ * GET /authorize and POST /authorize/decision, each, per client IP per window (the `signup`
+ * throttler, its own bucket per route). Every /authorize call by a signed-in user stores a consent
+ * request and every approval a code, so both are bounded; a person connecting a client makes a few.
+ */
+export const MCP_AUTHORIZE_LIMIT = 30
+export const MCP_AUTHORIZE_WINDOW_MS = 60 * 1000
 
 const INVALID_TARGET = {
   error: 'invalid_target',
@@ -202,7 +209,11 @@ export class McpOAuthController {
    * ID Metadata Document, fetched only once the caller has signed in. Either way `redirect_uri`
    * must be one the client registered, checked before the pending authorization is created.
    */
+  // Stores a consent request per call for a signed-in user: rate limited per client IP like
+  // registration (the `signup` throttler), on top of the per-user cap on stored requests.
   @Get('authorize')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   async authorize(@Query() query: AuthorizeQuery, @Req() req: Request, @Res() res: Response) {
     const siteUrl = this.oauth.getSiteUrl()
     const mcpBase = this.oauth.getMcpBaseUrl(req)
@@ -391,7 +402,10 @@ export class McpOAuthController {
    * Returns the URL to send the browser to rather than redirecting, because the web app's consent
    * page calls it server-side.
    */
+  // Issues a code per approval: rate limited per client IP, like GET /authorize.
   @Post('authorize/decision')
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   @HttpCode(200)
   async decideAuthorization(
     @Body() body: Record<string, unknown>,

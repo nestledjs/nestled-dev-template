@@ -50,7 +50,13 @@ CREATE INDEX "McpOAuthCode_expiresAt_idx" ON "McpOAuthCode"("expiresAt");
 CREATE INDEX "McpOAuthCode_createdAt_idx" ON "McpOAuthCode"("createdAt");
 
 -- CreateIndex
+CREATE INDEX "McpOAuthCode_userId_createdAt_idx" ON "McpOAuthCode"("userId", "createdAt");
+
+-- CreateIndex
 CREATE INDEX "McpOAuthPendingAuthorization_expiresAt_idx" ON "McpOAuthPendingAuthorization"("expiresAt");
 
 -- CreateIndex
 CREATE INDEX "McpOAuthPendingAuthorization_createdAt_idx" ON "McpOAuthPendingAuthorization"("createdAt");
+
+-- CreateIndex
+CREATE INDEX "McpOAuthPendingAuthorization_userId_createdAt_idx" ON "McpOAuthPendingAuthorization"("userId", "createdAt");

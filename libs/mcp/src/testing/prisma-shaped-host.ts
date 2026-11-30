@@ -126,7 +126,7 @@ function isRecordNotFound(err: unknown): boolean {
 }
 
 /** The template's PrismaMcpOAuthRecordStore, over a Prisma-shaped delegate. */
-function prismaRecordStore<T extends { expiresAt: Date }>(
+function prismaRecordStore<T extends { expiresAt: Date; userId: string }>(
   table: any,
   keyField: string,
 ): McpOAuthRecordStore<T> {
@@ -149,18 +149,34 @@ function prismaRecordStore<T extends { expiresAt: Date }>(
       }
       return row.expiresAt.getTime() > now.getTime() ? row : null
     },
-    async prune({ expiredBefore, keepNewest }) {
+    async prune({ expiredBefore, keepNewest, user }) {
       const expired = await table.deleteMany({ where: { expiresAt: { lte: expiredBefore } } })
+      let userCapped = 0
+      if (user) {
+        const owned = await table.findMany({
+          where: { userId: user.userId },
+          orderBy: [{ createdAt: 'desc' }, { [keyField]: 'desc' }],
+          skip: user.keepNewest,
+          select: { [keyField]: true },
+        })
+        if (owned.length > 0) {
+          userCapped = (
+            await table.deleteMany({
+              where: { [keyField]: { in: owned.map((row: any) => row[keyField]) } },
+            })
+          ).count
+        }
+      }
       const overflow = await table.findMany({
         orderBy: [{ createdAt: 'desc' }, { [keyField]: 'desc' }],
         skip: keepNewest,
         select: { [keyField]: true },
       })
-      if (overflow.length === 0) return expired.count
+      if (overflow.length === 0) return expired.count + userCapped
       const capped = await table.deleteMany({
         where: { [keyField]: { in: overflow.map((row: any) => row[keyField]) } },
       })
-      return expired.count + capped.count
+      return expired.count + userCapped + capped.count
     },
   }
 }
@@ -205,8 +221,9 @@ export function fakeRecordTable(keyField: string) {
       }
       return { count }
     }),
-    findMany: jest.fn(async ({ skip }: any) =>
+    findMany: jest.fn(async ({ skip, where }: any) =>
       [...rows.values()]
+        .filter(row => !where?.userId || row.userId === where.userId)
         .sort((a, b) => b.sequence - a.sequence)
         .slice(skip)
         .map(row => ({ [keyField]: row[keyField] })),

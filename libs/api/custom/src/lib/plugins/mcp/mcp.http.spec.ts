@@ -3,7 +3,12 @@ import { APP_GUARD } from '@nestjs/core'
 import { Test } from '@nestjs/testing'
 import { ThrottlerModule } from '@nestjs/throttler'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { MCP_REGISTER_LIMIT, McpModule, mcpRootWellKnownRewrite } from '@nestledjs/mcp'
+import {
+  MCP_AUTHORIZE_LIMIT,
+  MCP_REGISTER_LIMIT,
+  McpModule,
+  mcpRootWellKnownRewrite,
+} from '@nestledjs/mcp'
 import { GlobalAuthGuard, Public } from '@nestled-template/api/utils'
 import * as express from 'express'
 import { ApiTokenAuthMiddleware } from '../../middleware/api-token-auth.middleware'
@@ -156,6 +161,15 @@ describe('MCP over HTTP', () => {
 
     expect(refused.status).toBe(429)
     expect(data.mcpOAuthClient.create).toHaveBeenCalledTimes(MCP_REGISTER_LIMIT)
+  })
+
+  it('rate limits GET /authorize per client IP', async () => {
+    const authorize = () => fetch(`${origin}/api/mcp/authorize?client_id=x`, { redirect: 'manual' })
+
+    for (let i = 0; i < MCP_AUTHORIZE_LIMIT; i += 1) {
+      expect((await authorize()).status).not.toBe(429)
+    }
+    expect((await authorize()).status).toBe(429)
   })
 
   it('answers a request whose forwarded host cannot form a URL with 400, not a 500', async () => {

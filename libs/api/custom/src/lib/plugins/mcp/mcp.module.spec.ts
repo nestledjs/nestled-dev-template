@@ -81,11 +81,23 @@ describe('McpModule (the API wiring of @nestledjs/mcp)', () => {
             'THROTTLER:TTLsignup': 60 * 60 * 1000,
           },
         },
-        authorize: { route: 'GET authorize', metadata: {} },
+        authorize: {
+          route: 'GET authorize',
+          metadata: {
+            [GUARDS_METADATA]: [ThrottlerGuard],
+            'THROTTLER:LIMITsignup': 30,
+            'THROTTLER:TTLsignup': 60 * 1000,
+          },
+        },
         getPendingAuthorization: { route: 'GET authorize/pending', metadata: {} },
         decideAuthorization: {
           route: 'POST authorize/decision',
-          metadata: { [HTTP_CODE_METADATA]: 200 },
+          metadata: {
+            [GUARDS_METADATA]: [ThrottlerGuard],
+            [HTTP_CODE_METADATA]: 200,
+            'THROTTLER:LIMITsignup': 30,
+            'THROTTLER:TTLsignup': 60 * 1000,
+          },
         },
         token: { route: 'POST token', metadata: { [HTTP_CODE_METADATA]: 200 } },
       })

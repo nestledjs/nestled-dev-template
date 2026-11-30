@@ -32,8 +32,10 @@ pnpm add @nestledjs/mcp
   optional peers because nothing from them is loaded at runtime.
 - **`ThrottlerModule` with a throttler named `signup`.** `POST /api/mcp/register` is
   `@UseGuards(ThrottlerGuard)` with `@Throttle({ signup: { limit: MCP_REGISTER_LIMIT, ttl:
-MCP_REGISTER_WINDOW_MS } })`. Without `ThrottlerModule.forRoot(...)` in the app, the guard cannot
-  be resolved. Without a `signup` throttler, registration is not rate limited by that rule.
+MCP_REGISTER_WINDOW_MS } })`, and `GET /api/mcp/authorize` and `POST /api/mcp/authorize/decision`
+  each with `MCP_AUTHORIZE_LIMIT` per `MCP_AUTHORIZE_WINDOW_MS` (30 a minute) on the same throttler,
+  each route in its own bucket per client IP. Without `ThrottlerModule.forRoot(...)` in the app, the
+  guard cannot be resolved. Without a `signup` throttler, those routes are not rate limited by it.
   Behind a proxy, set Express's `trust proxy` so that `req.ip` is the client's address.
 - **An Express app with the global prefix `api`**, a JSON body parser, and bearer-token middleware
   bound to `McpController` (see Use).
@@ -188,7 +190,8 @@ client. Registrations go to `clients`, which must be shared by every instance.
 ### Code and consent stores
 
 `codes` and `pending` are `McpOAuthRecordStore<T>`s: `create(key, record)`, `find(key, now)`,
-`take(key, now)` and `prune({ expiredBefore, keepNewest })`. The consent page, the decision and
+`take(key, now)` and `prune({ expiredBefore, keepNewest, user })`. Every record carries the
+`userId` it belongs to. The consent page, the decision and
 the token exchange can each reach a different API instance, so an app that runs more than one
 backs both with a table (nestled-template's adapter uses `McpOAuthCode` and
 `McpOAuthPendingAuthorization`). Left out, each instance keeps its own in memory
@@ -198,9 +201,12 @@ backs both with a table (nestled-template's adapter uses `McpOAuthCode` and
   handed to the store.
 - `take` must be atomic: of concurrent takes of one key, on any instance, at most one gets the
   record (a `DELETE ... RETURNING` does this). An expired record is removed and not returned.
-- After every write the package calls `prune` with the current time and a cap
-  (`MAX_PENDING_AUTH_CODES`, `MAX_PENDING_AUTHORIZATIONS`: 10,000 each), so expired rows are swept
-  and a flood of abandoned authorizations cannot grow the table without bound. A failed prune is
+- After every write the package calls `prune` with the current time, the writing user's cap
+  (`user: { userId, keepNewest }`; `MAX_PENDING_AUTH_CODES_PER_USER` and
+  `MAX_PENDING_AUTHORIZATIONS_PER_USER`, 20 each) and a global backstop (`MAX_PENDING_AUTH_CODES`,
+  `MAX_PENDING_AUTHORIZATIONS`, 10,000 each). A store deletes expired records, then that user's
+  oldest past its cap (never another user's), then the oldest of all past the backstop, so one
+  account cannot crowd out others and the table cannot grow without bound. A failed prune is
   logged and does not fail the request.
 
 ## Exports

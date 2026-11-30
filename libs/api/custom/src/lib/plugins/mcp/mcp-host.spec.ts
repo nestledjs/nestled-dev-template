@@ -403,6 +403,47 @@ describe('TemplateMcpHost', () => {
       await expect(host.codes.prune({ expiredBefore: now, keepNewest: 100 })).resolves.toBe(1)
       expect(data.mcpOAuthCode.deleteMany).toHaveBeenCalledTimes(1)
     })
+
+    it("drops the writing user's own oldest rows past its cap, by userId, before the global cap", async () => {
+      const now = new Date()
+      data.mcpOAuthCode.deleteMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 })
+      data.mcpOAuthCode.findMany
+        .mockResolvedValueOnce([{ codeHash: 'a-oldest' }])
+        .mockResolvedValueOnce([])
+
+      await expect(
+        host.codes.prune({
+          expiredBefore: now,
+          keepNewest: 10_000,
+          user: { userId: 'user-a', keepNewest: 20 },
+        }),
+      ).resolves.toBe(1)
+      expect(data.mcpOAuthCode.findMany).toHaveBeenNthCalledWith(1, {
+        where: { userId: 'user-a' },
+        orderBy: [{ createdAt: 'desc' }, { codeHash: 'desc' }],
+        skip: 20,
+        select: { codeHash: true },
+      })
+      expect(data.mcpOAuthCode.deleteMany).toHaveBeenNthCalledWith(2, {
+        where: { codeHash: { in: ['a-oldest'] } },
+      })
+      expect(data.mcpOAuthCode.findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ skip: 10_000, where: undefined }),
+      )
+
+      data.mcpOAuthPendingAuthorization.findMany.mockResolvedValue([])
+      await host.pending.prune({
+        expiredBefore: now,
+        keepNewest: 10_000,
+        user: { userId: 'user-a', keepNewest: 20 },
+      })
+      expect(data.mcpOAuthPendingAuthorization.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: 'user-a' }, skip: 20 }),
+      )
+    })
   })
 
   it('reads the API and site URLs from config', () => {

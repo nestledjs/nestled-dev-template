@@ -2,7 +2,9 @@ import { Test, TestingModule } from '@nestjs/testing'
 import { createHash } from 'node:crypto'
 import {
   MAX_PENDING_AUTH_CODES,
+  MAX_PENDING_AUTH_CODES_PER_USER,
   MAX_PENDING_AUTHORIZATIONS,
+  MAX_PENDING_AUTHORIZATIONS_PER_USER,
   McpOAuthService,
   OAuthClientError,
   sanitizeClientName,
@@ -521,19 +523,61 @@ describe('McpOAuthService', () => {
       expect(codes.prune).toHaveBeenCalledWith({
         expiredBefore: expect.any(Date),
         keepNewest: MAX_PENDING_AUTH_CODES,
+        user: { userId: 'user-1', keepNewest: MAX_PENDING_AUTH_CODES_PER_USER },
       })
       expect(pending.prune).toHaveBeenCalledWith({
         expiredBefore: expect.any(Date),
         keepNewest: MAX_PENDING_AUTHORIZATIONS,
+        user: { userId: 'user-1', keepNewest: MAX_PENDING_AUTHORIZATIONS_PER_USER },
       })
     })
+
+    it.each([
+      ['the in-memory store', () => twoInstances().a],
+      ['the Prisma-shaped store', () => service],
+    ])(
+      "with %s, a user filling its quota drops only its own oldest, never another user's",
+      async (_label, make) => {
+        const svc = make()
+        const userB = await svc.createPendingAuthorization({ ...pendingParams, userId: 'user-b' })
+        const codeB = await svc.createAuthCode({ ...codeParams, userId: 'user-b' })
+
+        const pendingA: string[] = []
+        const codesA: string[] = []
+        for (let i = 0; i < MAX_PENDING_AUTHORIZATIONS_PER_USER + 5; i++) {
+          pendingA.push((await svc.createPendingAuthorization(pendingParams)).id)
+          codesA.push(await svc.createAuthCode(codeParams))
+        }
+
+        // B's consent request and code survive A's flood.
+        await expect(svc.getPendingAuthorization(userB.id)).resolves.toMatchObject({
+          userId: 'user-b',
+        })
+        // A keeps exactly its newest MAX_*_PER_USER of each.
+        const live = async (ids: string[]) =>
+          (await Promise.all(ids.map(id => svc.getPendingAuthorization(id)))).filter(Boolean).length
+        expect(await live(pendingA)).toBe(MAX_PENDING_AUTHORIZATIONS_PER_USER)
+        await expect(svc.getPendingAuthorization(pendingA[0])).resolves.toBeNull()
+        await expect(
+          svc.getPendingAuthorization(pendingA[pendingA.length - 1]),
+        ).resolves.not.toBeNull()
+
+        await expect(svc.consumeAuthCode(codesA[0])).resolves.toBeNull()
+        await expect(svc.consumeAuthCode(codesA[codesA.length - 1])).resolves.not.toBeNull()
+        await expect(svc.consumeAuthCode(codeB)).resolves.toMatchObject({ userId: 'user-b' })
+      },
+    )
   })
 
   describe('InMemoryMcpOAuthRecordStore', () => {
-    const record = (expiresInMs: number) => ({ expiresAt: new Date(Date.now() + expiresInMs) })
+    type Row = { expiresAt: Date; userId: string }
+    const record = (expiresInMs: number, userId = 'user-1'): Row => ({
+      expiresAt: new Date(Date.now() + expiresInMs),
+      userId,
+    })
 
     it('takes a record at most once, and never an expired one', async () => {
-      const store = new InMemoryMcpOAuthRecordStore<{ expiresAt: Date }>()
+      const store = new InMemoryMcpOAuthRecordStore<Row>()
       await store.create('live', record(60_000))
       await store.create('dead', record(-1))
       await expect(store.create('live', record(60_000))).rejects.toThrow()
@@ -546,7 +590,7 @@ describe('McpOAuthService', () => {
     })
 
     it('prunes expired records, then the oldest past the cap', async () => {
-      const store = new InMemoryMcpOAuthRecordStore<{ expiresAt: Date }>()
+      const store = new InMemoryMcpOAuthRecordStore<Row>()
       await store.create('expired', record(-1))
       await store.create('oldest', record(60_000))
       await store.create('middle', record(60_000))
@@ -556,6 +600,25 @@ describe('McpOAuthService', () => {
       expect(store.size).toBe(2)
       await expect(store.find('oldest', new Date())).resolves.toBeNull()
       await expect(store.find('newest', new Date())).resolves.not.toBeNull()
+    })
+
+    it("caps one user's records before the global cap, leaving other users' alone", async () => {
+      const store = new InMemoryMcpOAuthRecordStore<Row>()
+      await store.create('b-old', record(60_000, 'user-b'))
+      await store.create('a-1', record(60_000, 'user-a'))
+      await store.create('a-2', record(60_000, 'user-a'))
+      await store.create('a-3', record(60_000, 'user-a'))
+
+      await expect(
+        store.prune({
+          expiredBefore: new Date(),
+          keepNewest: 100,
+          user: { userId: 'user-a', keepNewest: 2 },
+        }),
+      ).resolves.toBe(1)
+      await expect(store.find('a-1', new Date())).resolves.toBeNull()
+      await expect(store.find('b-old', new Date())).resolves.not.toBeNull()
+      await expect(store.find('a-3', new Date())).resolves.not.toBeNull()
     })
   })
 
