@@ -4,6 +4,7 @@ import type { Request } from 'express'
 import {
   ClientMetadataError,
   ClientMetadataResolver,
+  ClientMetadataUnavailableError,
   isAcceptableRedirectUri,
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,
@@ -39,10 +40,14 @@ export interface OAuthClient {
   redirectUris: string[]
 }
 
-/** A client_id that cannot be used, with the OAuth error to answer it with. */
+/**
+ * A client_id that cannot be used, with the OAuth error to answer it with. `temporarily_unavailable`
+ * means it could not be checked right now (its metadata document's host is down), not that it is
+ * wrong.
+ */
 export class OAuthClientError extends Error {
   constructor(
-    readonly error: 'invalid_client' | 'invalid_request',
+    readonly error: 'invalid_client' | 'invalid_request' | 'temporarily_unavailable',
     message: string,
   ) {
     super(message)
@@ -327,9 +332,7 @@ export class McpOAuthService {
         const resolved = await this.clientMetadata.resolve(clientId)
         client = { ...resolved, clientName: sanitizeClientName(resolved.clientName) }
       } catch (err) {
-        const reason = err instanceof ClientMetadataError ? err.message : 'lookup failed'
-        this.logger.warn(`MCP client metadata document rejected (${clientId}): ${reason}`)
-        throw new OAuthClientError('invalid_client', reason)
+        throw this.clientMetadataFailure(clientId, err)
       }
     } else {
       client = await this.getClient(clientId)
@@ -345,6 +348,28 @@ export class McpOAuthService {
     // a client id and its redirect URI could otherwise keep the client from ever being pruned.
     // Use is recorded when /token redeems a code issued to the client.
     return client
+  }
+
+  /**
+   * The OAuth error for a metadata document that could not be resolved: `invalid_client` when the
+   * document was fetched and refused (or its host answered 4xx, or does not exist), and
+   * `temporarily_unavailable` when it could not be had (network, timeout, 5xx) or our own lookup
+   * failed in a way that says nothing about the client.
+   */
+  private clientMetadataFailure(clientId: string, err: unknown): OAuthClientError {
+    if (err instanceof ClientMetadataUnavailableError) {
+      this.logger.warn(`MCP client metadata document unavailable (${clientId}): ${err.message}`)
+      return new OAuthClientError('temporarily_unavailable', err.message)
+    }
+    if (err instanceof ClientMetadataError) {
+      this.logger.warn(`MCP client metadata document rejected (${clientId}): ${err.message}`)
+      return new OAuthClientError('invalid_client', err.message)
+    }
+    this.logger.error(`MCP client metadata lookup failed (${clientId})`, err)
+    return new OAuthClientError(
+      'temporarily_unavailable',
+      'Client metadata lookup failed; try again later',
+    )
   }
 
   /** The redirect URIs a DCR request may register, or null when any of them is unacceptable. */

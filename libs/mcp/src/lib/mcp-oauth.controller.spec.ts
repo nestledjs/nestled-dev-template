@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { McpOAuthController } from './mcp-oauth.controller'
 import { McpOAuthService } from './mcp-oauth.service'
 import { BadRequestException } from '@nestjs/common'
-import { ClientMetadataError } from './mcp-client-metadata'
+import { ClientMetadataError, ClientMetadataUnavailableError } from './mcp-client-metadata'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 
 // Obviously fake placeholders: the session "cookie" is never a real token, the JWT service is
@@ -1023,6 +1023,23 @@ describe('McpOAuthController', () => {
       expect(res.json).toHaveBeenCalledWith({
         error: 'invalid_client',
         error_description: 'Client metadata document client_id does not match its URL',
+      })
+      expect(res.redirect).not.toHaveBeenCalled()
+    })
+
+    it('answers a metadata document outage with 503 and Retry-After, not a client error', async () => {
+      resolveMetadata.mockRejectedValue(
+        new ClientMetadataUnavailableError('Client metadata document could not be fetched'),
+      )
+      const res = createResponse()
+
+      await controller.authorize(authorizeQuery(), requestWith(SESSION_COOKIE), res)
+
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '30')
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'temporarily_unavailable',
+        error_description: 'Client metadata document could not be fetched',
       })
       expect(res.redirect).not.toHaveBeenCalled()
     })
