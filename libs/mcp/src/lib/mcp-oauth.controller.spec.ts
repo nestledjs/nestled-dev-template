@@ -713,6 +713,42 @@ describe('McpOAuthController', () => {
       expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
     })
 
+    it('issues no token when the user left the organization after the code was issued', async () => {
+      const requestId = await startAuthorization()
+      const { csrfToken } = (await readPending(requestId)).json.mock.calls[0][0]
+      const decision = await decide({
+        request: requestId,
+        csrf_token: csrfToken,
+        decision: 'approve',
+        organization_id: 'org-123',
+      })
+      const code = new URL(decision.json.mock.calls[0][0].redirect_to).searchParams.get('code')
+
+      memberships = []
+      const tokenRes = createResponse()
+      await controller.token(
+        {
+          grant_type: 'authorization_code',
+          code: code as string,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        },
+        tokenRes,
+      )
+
+      expect(tokenRes.status).toHaveBeenCalledWith(400)
+      expect(tokenRes.json).toHaveBeenCalledWith({
+        error: 'invalid_grant',
+        error_description: 'Organization access has been revoked',
+      })
+      expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
+      expect(data.organizationMember.findFirst).toHaveBeenLastCalledWith({
+        where: { userId: 'user-123', organizationId: 'org-123' },
+        select: { id: true },
+      })
+    })
+
     it('lets a multi-organization user choose the organization', async () => {
       memberships = [
         { organization: { id: 'org-123', name: 'Acme' } },

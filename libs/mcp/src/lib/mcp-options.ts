@@ -143,7 +143,10 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   listUserOrganizations(userId: string): Promise<McpConsentOrganization[]>
   /** Who is signed in, for the consent page. */
   getAccountSummary(userId: string): Promise<{ name: string | null; email: string | null }>
-  /** Whether the user belongs to the organization (an `org=` on /authorize). */
+  /**
+   * Whether the user belongs to the organization: an `org=` on /authorize, and again at /token
+   * for the organization the code was approved for.
+   */
   validateOrgMembership(userId: string, organizationId: string): Promise<boolean>
   /**
    * Mint the bearer credential the token endpoint returns. It must be accepted at the MCP endpoint

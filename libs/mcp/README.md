@@ -146,7 +146,7 @@ receives it.
 | `isUserActive(userId)`                                                    | Checked again by `/token` before it issues a credential.                                                           |
 | `listUserOrganizations(userId)`                                           | The consent page's organization choice, oldest membership first.                                                   |
 | `getAccountSummary(userId)`                                               | The consent page's `{ name, email }`.                                                                              |
-| `validateOrgMembership(userId, organizationId)`                           | An `org=` parameter on `/authorize`.                                                                               |
+| `validateOrgMembership(userId, organizationId)`                           | An `org=` on `/authorize`, and again at `/token` for the code's organization.                                      |
 | `createAccessToken({ userId, organizationId, authGeneration, resource })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint).                                  |
 | `clients`                                                                 | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`. |
 | `codes?`                                                                  | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).      |
