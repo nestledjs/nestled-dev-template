@@ -4,6 +4,26 @@ The API serves a remote MCP endpoint at `/api/mcp`, with its own OAuth authoriza
 remote connectors (for example a custom connector added in claude.ai) can connect with the user's
 consent. Personal and organization API tokens created in settings also work as bearer tokens.
 
+## Where the code is
+
+The endpoint, the OAuth authorization server and the discovery rewrite are the `@nestledjs/mcp`
+package (libs/mcp in nestled-dev-template; an npm dependency everywhere else). Its README
+(`node_modules/@nestledjs/mcp/README.md`) documents the options. This folder holds what is the
+API's own:
+
+| File            | Purpose                                                                                       |
+| --------------- | --------------------------------------------------------------------------------------------- |
+| `mcp.module.ts` | `McpModule`: `McpModule.forRootAsync(...)` from the package, with this API's options.         |
+| `mcp-host.ts`   | `TemplateMcpHost`: sessions (cookie + JWT), accounts, organizations, API tokens, DCR storage. |
+| `tools/*.ts`    | The tools. Add an app's own tools as registrars in `templateMcpTools` (mcp.module.ts).        |
+
+nestled-doctor scans this API's own source, so the guard baseline and public-operations list no
+longer cover the MCP routes. `mcp.module.spec.ts` covers them instead: it pins every MCP route, its
+guards and throttle, and the `Public()` marker. Update it on purpose whenever a route changes.
+
+`McpController` (bound to `ApiTokenAuthMiddleware` in apps/api/src/app.module.ts) and
+`mcpRootWellKnownRewrite` (mounted in apps/api/src/main.ts) are re-exported from here.
+
 ## Routes a remote connector reaches
 
 All on the API origin (`VITE_API_URL`), not the web app:
@@ -21,7 +41,7 @@ All on the API origin (`VITE_API_URL`), not the web app:
 | `/api/mcp/jwks`                                   | Signing keys.                                                         |
 
 The root `/.well-known/...` paths are rewritten to the `/api/mcp/.well-known/...` routes by
-`mcpRootWellKnownRewrite` (mcp-well-known.ts), mounted in apps/api/src/main.ts.
+`mcpRootWellKnownRewrite` (from `@nestledjs/mcp`), mounted in apps/api/src/main.ts.
 
 ## Behind Cloudflare: let MCP clients through bot protection
 

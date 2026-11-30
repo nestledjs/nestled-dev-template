@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // Built on its own with `tsc` into the published package: the output must not reach outside
+    // src (rootDir), must not need tslib at runtime (importHelpers off), and keeps the decorator
+    // metadata Nest injects by (emitDecoratorMetadata, from tsconfig.base.json).
+    "rootDir": "src",
+    "outDir": "../../dist/libs/mcp",
+    "declaration": true,
+    "sourceMap": false,
+    "importHelpers": false,
+    "types": ["node"],
+    "target": "es2021",
+    "strictNullChecks": true,
+    "noImplicitAny": true,
+    "strictBindCallApply": true
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["jest.config.ts", "src/**/*.spec.ts", "src/**/*.test.ts", "src/testing/**"]
+}

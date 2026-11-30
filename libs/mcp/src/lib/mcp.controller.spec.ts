@@ -1,6 +1,8 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { McpController } from './mcp.controller'
 import { McpServerFactory } from './mcp-server.factory'
+import { createSpecOptions } from '../testing/prisma-shaped-host'
+import { specTools } from '../testing/spec-tools'
 
 const MODERN = '2026-07-28'
 const ENVELOPE = {
@@ -153,8 +155,9 @@ describe('McpController', () => {
 
   beforeEach(() => {
     data = createData()
-    factory = new McpServerFactory(data as any)
-    controller = new McpController(factory)
+    const options = createSpecOptions({ data }, { tools: specTools(data) })
+    factory = new McpServerFactory(options)
+    controller = new McpController(factory, options)
   })
 
   afterEach(async () => {

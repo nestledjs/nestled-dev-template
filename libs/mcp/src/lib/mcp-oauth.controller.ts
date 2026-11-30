@@ -12,17 +12,14 @@ import {
   UseGuards,
 } from '@nestjs/common'
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler'
-import { JwtService } from '@nestjs/jwt'
 import { Request, Response } from 'express'
-import { ConfigService } from '@nestjs/config'
-import { McpOAuthService, OAuthClientError, PKCE_METHOD } from './mcp-oauth.service'
-import { sessionCookieName } from '@nestled-template/api/config'
 import {
-  orderSessionTokensNewestFirst,
-  Public,
-  requestCookieValues,
-} from '@nestled-template/api/utils'
-import { AuthTokenClaims, claimedAuthGeneration } from '../auth/auth-token-claims'
+  claimedAuthGeneration,
+  McpOAuthService,
+  OAuthClientError,
+  PKCE_METHOD,
+} from './mcp-oauth.service'
+import type { McpSessionClaims } from './mcp-options'
 
 interface AuthorizeQuery {
   client_id: string
@@ -89,17 +86,13 @@ function withParams(
 
 // OAuth discovery, authorization and token exchange, by definition pre-auth. The consent
 // endpoints (authorize/pending, authorize/decision) authenticate the session cookie themselves
-// and bind every decision to the session that made the request.
-@Public()
+// and bind every decision to the session that made the request. The app marks it public for its
+// own guards through `classDecorators` (see McpModule).
 @Controller('mcp')
 export class McpOAuthController {
   private readonly logger = new Logger(McpOAuthController.name)
 
-  constructor(
-    private readonly oauth: McpOAuthService,
-    private readonly config: ConfigService,
-    private readonly jwtService: JwtService,
-  ) {}
+  constructor(private readonly oauth: McpOAuthService) {}
 
   /** OIDC / OAuth 2.0 Authorization Server Metadata */
   @Get('.well-known/openid-configuration')
@@ -173,7 +166,7 @@ export class McpOAuthController {
    */
   @Get('authorize')
   async authorize(@Query() query: AuthorizeQuery, @Req() req: Request, @Res() res: Response) {
-    const siteUrl = this.config.get<string>('siteUrl') || 'http://localhost:4200'
+    const siteUrl = this.oauth.getSiteUrl()
     const mcpBase = this.oauth.getMcpBaseUrl(req)
 
     const checked = await this.checkAuthorizeRequest(query, mcpBase)
@@ -512,26 +505,12 @@ export class McpOAuthController {
   }
 
   /**
-   * The verified, still-current session token from the cookie, or null. With several same-name
-   * session cookies (host-only and parent-domain, say) they are tried newest first and the first
-   * that verifies and is still current wins, so neither a stale cookie that comes first nor a
-   * forged one with a far-future `iat` can shadow the valid session.
+   * The verified, still-current session from the session cookie, or null. With several same-name
+   * session cookies (host-only and parent-domain, say) the host orders them newest first and the
+   * first that verifies and is still current wins (McpOAuthService.getSession).
    */
-  private async getSessionFromCookie(req: Request): Promise<AuthTokenClaims | null> {
-    const candidates = orderSessionTokensNewestFirst(requestCookieValues(req, sessionCookieName()))
-    for (const cookieToken of candidates) {
-      let payload: AuthTokenClaims
-      try {
-        payload = this.jwtService.verify<AuthTokenClaims>(cookieToken)
-      } catch {
-        continue
-      }
-      if (!payload?.userId) continue
-      // A genuine but revoked session must not authorize a new client, any more than it can make
-      // an API request.
-      if (await this.oauth.isSessionTokenCurrent(payload)) return payload
-    }
-    return null
+  private async getSessionFromCookie(req: Request): Promise<McpSessionClaims | null> {
+    return this.oauth.getSession(req)
   }
 
   private buildMetadata(req: Request) {
