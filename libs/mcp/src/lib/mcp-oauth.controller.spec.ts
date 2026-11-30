@@ -675,8 +675,14 @@ describe('McpOAuthController', () => {
       expect(tokenRes.json).toHaveBeenCalledWith({
         access_token: 'fake-api-token',
         token_type: 'bearer',
+        // 90 days, the default lifetime, give or take the second the exchange took.
+        expires_in: expect.any(Number),
         scope: 'openid',
       })
+      const { expires_in: expiresIn } = tokenRes.json.mock.calls[0][0]
+      expect(Math.abs(expiresIn - 90 * 24 * 60 * 60)).toBeLessThanOrEqual(1)
+      const { expiresAt } = apiTokens.generateApiToken.mock.calls[0][1]
+      expect(Math.abs(expiresAt.getTime() - Date.now() - expiresIn * 1000)).toBeLessThan(2000)
     })
 
     it('issues no token when the user was deactivated after the code was issued', async () => {

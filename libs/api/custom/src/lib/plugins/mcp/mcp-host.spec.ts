@@ -255,18 +255,20 @@ describe('TemplateMcpHost', () => {
     })
   })
 
-  it('issues an API token bound to the MCP resource', async () => {
+  it('issues an API token bound to the MCP resource, expiring when the package says', async () => {
+    const expiresAt = new Date('2030-01-01T00:00:00Z')
     await expect(
       host.createAccessToken({
         userId: 'user-1',
         organizationId: null,
         authGeneration: 4,
         resource: 'https://api.example.com/api/mcp',
+        expiresAt,
       }),
     ).resolves.toBe('fake-api-token')
     expect(apiTokens.generateApiToken).toHaveBeenCalledWith(
       'user-1',
-      { name: expect.stringMatching(/^MCP \(.+\)$/), organizationId: undefined },
+      { name: expect.stringMatching(/^MCP \(.+\)$/), organizationId: undefined, expiresAt },
       4,
       { resource: 'https://api.example.com/api/mcp' },
     )
@@ -438,5 +440,19 @@ describe('createMcpModuleOptions', () => {
       'get_profile',
     ])
     expect(templateMcpTools(data as any)).toHaveLength(2)
+  })
+
+  it('reads the token lifetime from MCP_TOKEN_TTL_DAYS (mcp.tokenTtlDays) for each token', async () => {
+    const get = jest.fn().mockReturnValueOnce(30).mockReturnValueOnce(undefined)
+    const options = createMcpModuleOptions(
+      createData() as any,
+      { generateApiToken: jest.fn() } as any,
+      { verify: jest.fn() } as any,
+      { get } as any,
+    )
+    const ttl = options.accessTokenTtlDays as () => number
+    expect(ttl()).toBe(30)
+    expect(ttl()).toBe(90)
+    expect(get).toHaveBeenCalledWith('mcp.tokenTtlDays')
   })
 })

@@ -53,6 +53,20 @@ describe('validationSchema', () => {
     })
   })
 
+  describe('MCP_TOKEN_TTL_DAYS', () => {
+    const validate = (MCP_TOKEN_TTL_DAYS: string) =>
+      validationSchema.validate({ MCP_TOKEN_TTL_DAYS }, { allowUnknown: true })
+
+    it('accepts a whole number of days and refuses anything that is not a usable lifetime', () => {
+      expect(validate('30').error).toBeUndefined()
+      expect(validate('3650').error).toBeUndefined()
+      for (const bad of ['0', '-1', '1.5', 'ninety', '3651']) {
+        expect(validate(bad).error).toBeDefined()
+      }
+      expect(validationSchema.validate({}, { allowUnknown: true }).error).toBeUndefined()
+    })
+  })
+
   describe('defaults', () => {
     it('never renders a :undefined port', () => {
       // Regression: WEB_URL interpolated process.env['WEB_PORT'] directly and could not

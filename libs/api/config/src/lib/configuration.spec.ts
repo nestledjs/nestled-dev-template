@@ -167,3 +167,22 @@ describe('configuration() CORS origins', () => {
     })
   })
 })
+
+describe('configuration() MCP', () => {
+  const ENV = { ...process.env }
+
+  afterEach(() => {
+    for (const key of Object.keys(process.env)) {
+      if (!(key in ENV)) delete process.env[key]
+    }
+    Object.assign(process.env, ENV)
+  })
+
+  it('gives MCP OAuth tokens a 90 day lifetime unless MCP_TOKEN_TTL_DAYS sets one', async () => {
+    const { configuration } = await import('./configuration')
+    delete process.env['MCP_TOKEN_TTL_DAYS']
+    expect(configuration().mcp.tokenTtlDays).toBe(90)
+    process.env['MCP_TOKEN_TTL_DAYS'] = '30'
+    expect(configuration().mcp.tokenTtlDays).toBe(30)
+  })
+})

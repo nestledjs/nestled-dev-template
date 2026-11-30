@@ -272,19 +272,22 @@ export class TemplateMcpHost implements McpOAuthHost<AuthTokenClaims> {
 
   /**
    * An API token for the MCP client, bound to `resource` (the MCP endpoint): it is accepted at
-   * `/api/mcp` and nowhere else.
+   * `/api/mcp` and nowhere else, until `expiresAt` (MCP_TOKEN_TTL_DAYS from now).
    */
   async createAccessToken(params: {
     userId: string
     organizationId: string | null
     authGeneration: number
     resource: string
+    expiresAt: Date
   }): Promise<string> {
     const result = await this.apiTokensService.generateApiToken(
       params.userId,
       {
         name: `MCP (${new Date().toISOString()})`,
         organizationId: params.organizationId ?? undefined,
+        // ApiTokensService.validateApiToken refuses the token after this.
+        expiresAt: params.expiresAt,
       },
       params.authGeneration,
       { resource: params.resource },

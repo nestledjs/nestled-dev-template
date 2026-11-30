@@ -97,13 +97,14 @@ The endpoint lives at `/mcp` below the app's global prefix and assumes that pref
 
 ### `McpModuleOptions<TAuth>`
 
-| Option          | Type                                               | Notes                                                                               |
-| --------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `serverInfo`    | `{ name: string; version: string }`                | Reported by `initialize` and `server/discover`.                                     |
-| `realm`         | `string`                                           | The `401` challenge's realm. Default `MCP`.                                         |
-| `tools`         | `McpToolRegistrar<TAuth>[]`                        | Registered in order on the server built for each request.                           |
-| `resolveCaller` | `(req) => TAuth \| null \| Promise<TAuth \| null>` | Who the request is for; null answers `401`. Default `resolveMcpCaller` (see above). |
-| `oauth`         | `McpOAuthHost`                                     | The app side of the authorization server.                                           |
+| Option               | Type                                               | Notes                                                                                      |
+| -------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `serverInfo`         | `{ name: string; version: string }`                | Reported by `initialize` and `server/discover`.                                            |
+| `realm`              | `string`                                           | The `401` challenge's realm. Default `MCP`.                                                |
+| `tools`              | `McpToolRegistrar<TAuth>[]`                        | Registered in order on the server built for each request.                                  |
+| `resolveCaller`      | `(req) => TAuth \| null \| Promise<TAuth \| null>` | Who the request is for; null answers `401`. Default `resolveMcpCaller` (see above).        |
+| `oauth`              | `McpOAuthHost`                                     | The app side of the authorization server.                                                  |
+| `accessTokenTtlDays` | `number \| (() => number \| Promise<number>)`      | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token. |
 
 `McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
 Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and
@@ -138,21 +139,21 @@ receives it.
 
 ### `McpOAuthHost`
 
-| Member                                                                    | Used for                                                                                                           |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `sessionTokens(req)`                                                      | The request's session tokens (all values of the session cookie), newest first, unverified.                         |
-| `verifySessionToken(token)`                                               | The claims (`McpSessionClaims`) when the token verifies; null or a throw when it does not.                         |
-| `isSessionCurrent(claims)`                                                | Whether verified claims still hold (not revoked, account active). The first current one wins.                      |
-| `isUserActive(userId)`                                                    | Checked again by `/token` before it issues a credential.                                                           |
-| `listUserOrganizations(userId)`                                           | The consent page's organization choice, oldest membership first.                                                   |
-| `getAccountSummary(userId)`                                               | The consent page's `{ name, email }`.                                                                              |
-| `validateOrgMembership(userId, organizationId)`                           | An `org=` on `/authorize`, and again at `/token` for the code's organization.                                      |
-| `createAccessToken({ userId, organizationId, authGeneration, resource })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint).                                  |
-| `clients`                                                                 | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`. |
-| `codes?`                                                                  | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).      |
-| `pending?`                                                                | `McpOAuthPendingStore`: `/authorize` requests waiting for consent. Default in memory (one instance only).          |
-| `apiUrl()`                                                                | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                 |
-| `siteUrl()`                                                               | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                          |
+| Member                                                                               | Used for                                                                                                                                                                                     |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionTokens(req)`                                                                 | The request's session tokens (all values of the session cookie), newest first, unverified.                                                                                                   |
+| `verifySessionToken(token)`                                                          | The claims (`McpSessionClaims`) when the token verifies; null or a throw when it does not.                                                                                                   |
+| `isSessionCurrent(claims)`                                                           | Whether verified claims still hold (not revoked, account active). The first current one wins.                                                                                                |
+| `isUserActive(userId)`                                                               | Checked again by `/token` before it issues a credential.                                                                                                                                     |
+| `listUserOrganizations(userId)`                                                      | The consent page's organization choice, oldest membership first.                                                                                                                             |
+| `getAccountSummary(userId)`                                                          | The consent page's `{ name, email }`.                                                                                                                                                        |
+| `validateOrgMembership(userId, organizationId)`                                      | An `org=` on `/authorize`, and again at `/token` for the code's organization.                                                                                                                |
+| `createAccessToken({ userId, organizationId, authGeneration, resource, expiresAt })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint) and expire it at `expiresAt`; return the token, or `{ token, expiresAt }` when the host set another expiry. |
+| `clients`                                                                            | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`.                                                                           |
+| `codes?`                                                                             | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).                                                                                |
+| `pending?`                                                                           | `McpOAuthPendingStore`: `/authorize` requests waiting for consent. Default in memory (one instance only).                                                                                    |
+| `apiUrl()`                                                                           | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                                                                                           |
+| `siteUrl()`                                                                          | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                                                                                                    |
 
 `McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. Only a
 session-bound token authorizes a client: claims without a `sessionId` are treated as no session
