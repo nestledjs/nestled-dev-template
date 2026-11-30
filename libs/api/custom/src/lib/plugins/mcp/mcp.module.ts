@@ -42,7 +42,7 @@ export function createMcpModuleOptions(
     oauth: new TemplateMcpHost(data, apiTokens, jwtService, config),
     // MCP_TOKEN_TTL_DAYS (default 90), read for each token issued.
     accessTokenTtlDays: () => config.get<number>('mcp.tokenTtlDays') ?? 90,
-    // MCP_RATE_LIMIT_PER_MINUTE: per user, per API instance; unset means no limit.
+    // MCP_RATE_LIMIT_PER_MINUTE: per user, per API instance; unset or 0 means no limit.
     rateLimitPerMinute: config.get<number>('mcp.rateLimitPerMinute'),
   }
 }

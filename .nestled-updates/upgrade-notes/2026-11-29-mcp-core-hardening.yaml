@@ -49,7 +49,7 @@ intent: >
   is set, answers a user over that many requests a minute with 429 and `Retry-After`. mcp.module.ts
   passes `rateLimitPerMinute: config.get<number>('mcp.rateLimitPerMinute')`; libs/api/config adds
   `mcp.rateLimitPerMinute` (unset or 0 means no limit) and a validation rule (whole number, at least
-  1); .env.example documents it. The count is per API instance.
+  0); .env.example documents it. The count is per API instance.
 
 
   5. Package behaviour, no project change needed. The package now also: authorizes a client only

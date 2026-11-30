@@ -68,11 +68,12 @@ describe('validationSchema', () => {
   })
 
   describe('MCP_RATE_LIMIT_PER_MINUTE', () => {
-    it('is optional, and a whole number of at least 1 when set', () => {
+    it('is optional, and a whole number of at least 0 (0 turns it off) when set', () => {
       const validate = (MCP_RATE_LIMIT_PER_MINUTE: string) =>
         validationSchema.validate({ MCP_RATE_LIMIT_PER_MINUTE }, { allowUnknown: true })
       expect(validate('120').error).toBeUndefined()
-      for (const bad of ['0', '-5', '2.5', 'lots']) expect(validate(bad).error).toBeDefined()
+      expect(validate('0').error).toBeUndefined()
+      for (const bad of ['-5', '2.5', 'lots']) expect(validate(bad).error).toBeDefined()
     })
   })
 
