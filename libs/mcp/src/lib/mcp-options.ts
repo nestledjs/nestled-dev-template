@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import type { FactoryProvider, ModuleMetadata } from '@nestjs/common'
 import type { Request } from 'express'
-import type { McpAuthContext } from './mcp-auth'
+import type { McpAuthContext, McpCallerResolution } from './mcp-auth'
 import type { McpOAuthRecordStore } from './mcp-oauth-store'
 
 /** Injection token for the resolved {@link McpModuleOptions}. */
@@ -200,11 +200,12 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   /** Registered, in order, on the server built for each request. */
   tools: McpToolRegistrar<TAuth>[]
   /**
-   * Who a request is served for, or null for nobody (a `401` challenge). The default,
-   * {@link resolveMcpCaller}, reads `req.user` and `req.apiTokenOrganizationId` as the app's
-   * bearer-token middleware leaves them.
+   * Who a request is served for; null for nobody (a `401` challenge); or a denial,
+   * `{ denied: 'forbidden', reason? }`, for a valid credential whose owner may not use MCP (a `403`
+   * with `error="insufficient_scope"`). The default, {@link resolveMcpCaller}, reads `req.user` and
+   * `req.apiTokenOrganizationId` as the app's bearer-token middleware leaves them, and never denies.
    */
-  resolveCaller?: (req: Request) => TAuth | null | Promise<TAuth | null>
+  resolveCaller?: (req: Request) => McpCallerResolution<TAuth> | Promise<McpCallerResolution<TAuth>>
   /** The app side of the OAuth authorization server. */
   oauth: McpOAuthHost
   /**

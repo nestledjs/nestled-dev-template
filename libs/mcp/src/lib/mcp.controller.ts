@@ -9,7 +9,7 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server'
 import { McpServerFactory } from './mcp-server.factory'
-import { McpAuthContext, resolveMcpCaller } from './mcp-auth'
+import { isMcpCallerDenial, McpAuthContext, resolveMcpCaller } from './mcp-auth'
 import {
   InvalidJsonRpcBodyError,
   JsonRequestTransport,
@@ -84,9 +84,27 @@ export class McpController implements OnModuleDestroy {
     }
 
     const resolveCaller = this.options.resolveCaller ?? resolveMcpCaller
-    const auth: McpAuthContext | null = await resolveCaller(req)
+    const resolved = await resolveCaller(req)
+    const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    if (isMcpCallerDenial(resolved)) {
+      // RFC 6750 section 3.1: a valid token without the access the request needs is
+      // `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
+      // throw away a good token and authorize again, only to be refused again.
+      res
+        .status(403)
+        .header(
+          'WWW-Authenticate',
+          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
+        )
+        .json({
+          error: 'Forbidden',
+          message: resolved.reason ?? 'This credential cannot use the MCP endpoint.',
+        })
+      return
+    }
+    const auth: McpAuthContext | null = resolved
     if (!auth) {
-      const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
       // A bearer token was sent but authenticated no one (unknown, revoked or expired): say so, so
       // the client re-authorizes instead of retrying the same token (RFC 6750 section 3.1).
       const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
@@ -94,7 +112,7 @@ export class McpController implements OnModuleDestroy {
         .status(401)
         .header(
           'WWW-Authenticate',
-          `Bearer realm="${this.options.realm ?? DEFAULT_MCP_REALM}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
+          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
         )
         .json({
           error: 'Unauthorized',

@@ -6,6 +6,7 @@ import {
   McpResponseTimeoutError,
 } from './mcp-transport'
 import { McpServerFactory } from './mcp-server.factory'
+import { isMcpCallerDenial } from './mcp-auth'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 import { specTools } from '../testing/spec-tools'
 
@@ -220,6 +221,59 @@ describe('McpController', () => {
         'WWW-Authenticate',
         'Bearer realm="MCP", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/api/mcp", error="invalid_token"',
       )
+    })
+
+    it('answers a valid token whose owner may not use MCP with 403 insufficient_scope', async () => {
+      const resolveCaller = jest.fn(() => ({
+        denied: 'forbidden' as const,
+        reason: 'This account holds no MCP tools.',
+      }))
+      const options = createSpecOptions({ data }, { tools: specTools(data), resolveCaller })
+      const denying = new McpController(new McpServerFactory(options), options)
+      const create = jest.spyOn(factory, 'create')
+      const { res, captured } = createResponse()
+
+      await denying.handle(
+        createRequest({
+          headers: { authorization: `Bearer ${'a'.repeat(64)}` },
+          body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        }),
+        res,
+      )
+      await denying.onModuleDestroy()
+
+      expect(captured.status).toBe(403)
+      expect(captured.headers['www-authenticate']).toBe(
+        'Bearer realm="MCP", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/api/mcp", error="insufficient_scope"',
+      )
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Forbidden',
+        message: 'This account holds no MCP tools.',
+      })
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    it('gives a denial without a reason a generic message, and an async resolver works too', async () => {
+      const options = createSpecOptions(
+        { data },
+        { tools: [], resolveCaller: async () => ({ denied: 'forbidden' as const }) },
+      )
+      const denying = new McpController(new McpServerFactory(options), options)
+      const { res, captured } = createResponse()
+
+      await denying.handle(createRequest({ body: {} }), res)
+      await denying.onModuleDestroy()
+
+      expect(captured.status).toBe(403)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Forbidden',
+        message: 'This credential cannot use the MCP endpoint.',
+      })
+      expect(isMcpCallerDenial({ denied: 'forbidden' })).toBe(true)
+      expect(isMcpCallerDenial({ userId: 'u', organizationId: null, isSuperAdmin: false })).toBe(
+        false,
+      )
+      expect(isMcpCallerDenial(null)).toBe(false)
     })
 
     it('refuses a 2026-07-28 request without a caller before any server is built', async () => {
