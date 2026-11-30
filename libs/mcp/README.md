@@ -129,6 +129,18 @@ Called once per request with that request's caller. Create registrars in your op
 they close over your services. Scope every query by `auth`: a registrar is the authorization
 boundary for the data its tools reach.
 
+### Strict tool input
+
+Schema libraries strip object keys a schema does not declare, so a misspelled or unsupported
+argument is dropped and the tool reports success for something it never did. Register tools with
+`registerStrictTool(server, name, config, handler)` (the same arguments as `server.registerTool`)
+to refuse such arguments by name instead: the call fails with a tool error such as
+`Unknown argument "subprojectId"; it takes: taskId, title`, and the tool does not run.
+`strictInput(schema)` wraps a single schema the same way. Both read the argument names from the
+JSON Schema the tool publishes and advertise `additionalProperties: false`; `_`-prefixed keys
+(protocol metadata), unions and passthrough or catchall objects are left alone. Tools registered
+with `server.registerTool` directly keep the library's behaviour.
+
 ### `McpAuthContext`
 
 ```ts
