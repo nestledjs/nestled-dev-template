@@ -1,5 +1,10 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { McpController } from './mcp.controller'
+import {
+  JsonRequestTransport,
+  MCP_RESPONSE_TIMEOUT_MS,
+  McpResponseTimeoutError,
+} from './mcp-transport'
 import { McpServerFactory } from './mcp-server.factory'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 import { specTools } from '../testing/spec-tools'
@@ -272,6 +277,32 @@ describe('McpController', () => {
     })
   })
 
+  describe('request bodies', () => {
+    const caller = { user: { id: 'user-123' }, apiTokenOrganizationId: 'org-123' }
+
+    it.each([
+      ['no body (not JSON, so the parser left none)', undefined],
+      ['a string', 'tools/list'],
+      ['a number', 42],
+      ['null', null],
+    ])('answers %s with 400 before building a server', async (_label, body) => {
+      const create = jest.spyOn(factory, 'create')
+      const { res, captured } = createResponse()
+
+      await controller.handle(
+        createRequest({ ...caller, headers: { 'content-type': 'text/plain' }, body }),
+        res,
+      )
+
+      expect(captured.status).toBe(400)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Bad Request',
+        message: 'Invalid JSON-RPC request body',
+      })
+      expect(create).not.toHaveBeenCalled()
+    })
+  })
+
   describe('MCP 2026-07-28 (modern) transport', () => {
     const caller = { user: { id: 'user-123' }, apiTokenOrganizationId: 'org-123' }
 
@@ -478,6 +509,38 @@ describe('McpController', () => {
       expect(res.send).toHaveBeenCalled()
     })
 
+    it('answers a request no server answers in time with JSON-RPC errors and HTTP 504', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+      try {
+        // A server that accepts the messages and never answers them.
+        const server = { connect: jest.fn(async () => undefined), close: jest.fn(async () => {}) }
+        jest.spyOn(factory, 'create').mockReturnValue(server as any)
+        const { res, captured } = createResponse()
+
+        const handled = controller.handle(
+          createRequest({
+            ...caller,
+            body: [
+              { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+              { jsonrpc: '2.0', id: 'b', method: 'ping' },
+            ],
+          }),
+          res,
+        )
+        await jest.advanceTimersByTimeAsync(MCP_RESPONSE_TIMEOUT_MS)
+        await handled
+
+        expect(captured.status).toBe(504)
+        expect(JSON.parse(captured.body)).toEqual([
+          { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP response timeout' } },
+          { jsonrpc: '2.0', id: 'b', error: { code: -32000, message: 'MCP response timeout' } },
+        ])
+        expect(server.close).toHaveBeenCalled()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
     it('returns an internal error when request handling fails before headers are sent', async () => {
       const server = {
         connect: jest.fn().mockRejectedValue(new Error('connect failed')),
@@ -495,5 +558,41 @@ describe('McpController', () => {
       expect(res.json).toHaveBeenCalledWith({ error: 'Internal server error' })
       expect(server.close).toHaveBeenCalled()
     })
+  })
+})
+
+describe('JsonRequestTransport', () => {
+  it('rejects with a JSON-RPC error for every request, and forgets them, when none is answered', async () => {
+    jest.useFakeTimers()
+    try {
+      const transport = new JsonRequestTransport()
+      const answered = transport.handleBody({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
+      const outcome = answered.catch((err: unknown) => err)
+      jest.advanceTimersByTime(MCP_RESPONSE_TIMEOUT_MS)
+
+      const err = await outcome
+      expect(err).toBeInstanceOf(McpResponseTimeoutError)
+      expect((err as McpResponseTimeoutError).responseBody).toEqual({
+        jsonrpc: '2.0',
+        id: 7,
+        error: { code: -32000, message: 'MCP response timeout' },
+      })
+      expect((transport as any).pending.size).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('forgets answered requests too', async () => {
+    const transport = new JsonRequestTransport()
+    transport.onmessage = message => {
+      void transport.send({ jsonrpc: '2.0', id: (message as any).id, result: {} })
+    }
+    await expect(transport.handleBody({ jsonrpc: '2.0', id: 1, method: 'ping' })).resolves.toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {},
+    })
+    expect((transport as any).pending.size).toBe(0)
   })
 })

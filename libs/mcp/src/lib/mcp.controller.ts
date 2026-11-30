@@ -10,7 +10,13 @@ import {
 } from '@modelcontextprotocol/server'
 import { McpServerFactory } from './mcp-server.factory'
 import { McpAuthContext, resolveMcpCaller } from './mcp-auth'
-import { JsonRequestTransport, sendWebResponse, toWebRequest } from './mcp-transport'
+import {
+  InvalidJsonRpcBodyError,
+  JsonRequestTransport,
+  McpResponseTimeoutError,
+  sendWebResponse,
+  toWebRequest,
+} from './mcp-transport'
 import { requestOrigin } from './mcp-resource'
 import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
 
@@ -97,6 +103,13 @@ export class McpController implements OnModuleDestroy {
       return
     }
 
+    // Neither era can serve a body that is not a JSON-RPC message or batch (a non-JSON body leaves
+    // the parser's `req.body` unset): answer it as a bad request rather than building a server.
+    if (!req.body || typeof req.body !== 'object') {
+      this.handleRequestError(new InvalidJsonRpcBodyError(), res)
+      return
+    }
+
     let webRequest: globalThis.Request
     try {
       webRequest = toWebRequest(req, requestOrigin(req))
@@ -124,8 +137,7 @@ export class McpController implements OnModuleDestroy {
       })
       await sendWebResponse(webResponse, res)
     } catch (err) {
-      this.logger.error('MCP request handling error', err)
-      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
+      this.handleRequestError(err, res)
     }
   }
 
@@ -151,10 +163,28 @@ export class McpController implements OnModuleDestroy {
         res.status(200).header('Content-Type', 'application/json').json(response)
       }
     } catch (err) {
-      this.logger.error('MCP request handling error', err)
-      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
+      this.handleRequestError(err, res)
     } finally {
       server?.close().catch(err => this.logger.error('MCP close error', err))
     }
+  }
+
+  /**
+   * A malformed body is a 400, a server that did not answer in time a 504 carrying a JSON-RPC error
+   * for each request (so the client sees which calls failed), anything else a 500.
+   */
+  private handleRequestError(err: unknown, res: Response): void {
+    if (res.headersSent) return
+    if (err instanceof InvalidJsonRpcBodyError) {
+      res.status(400).json({ error: 'Bad Request', message: err.message })
+      return
+    }
+    if (err instanceof McpResponseTimeoutError) {
+      this.logger.warn(err.message)
+      res.status(504).header('Content-Type', 'application/json').json(err.responseBody)
+      return
+    }
+    this.logger.error('MCP request handling error', err)
+    res.status(500).json({ error: 'Internal server error' })
   }
 }
