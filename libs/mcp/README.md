@@ -154,8 +154,11 @@ receives it.
 | `apiUrl()`                                                                | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                 |
 | `siteUrl()`                                                               | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                          |
 
-`McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. An emulation
-session never authorizes a client. Registrations go to `clients`, which must be shared by every instance.
+`McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. Only a
+session-bound token authorizes a client: claims without a `sessionId` are treated as no session
+(the consent routes answer as signed out), since a session is what the user can revoke; have
+`isSessionCurrent` check that the session is live. An emulation session never authorizes a
+client. Registrations go to `clients`, which must be shared by every instance.
 
 ### Code and consent stores
 

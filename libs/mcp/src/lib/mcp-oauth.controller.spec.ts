@@ -308,6 +308,25 @@ describe('McpOAuthController', () => {
       )
     })
 
+    it('accepts only a session-bound token: one without a sessionId is sent to login', async () => {
+      // Verifies and is current (right user, right generation), but names no session: not a
+      // revocable sign-in, so it cannot authorize a client.
+      sessions['fake-sessionless'] = { userId: 'user-123', authGeneration: 3 }
+      const res = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith('fake-sessionless'), res)
+      expect(res.redirect).toHaveBeenCalledWith(
+        expect.stringContaining('https://app.example.com/login?redirect='),
+      )
+
+      const requestId = await startAuthorization()
+      expect((await readPending(requestId, 'fake-sessionless')).status).toHaveBeenCalledWith(401)
+      const decided = await decide(
+        { request: requestId, csrf_token: 'x', decision: 'approve' },
+        'fake-sessionless',
+      )
+      expect(decided.status).toHaveBeenCalledWith(401)
+    })
+
     it('sends a deactivated user to login rather than authorizing from their session', async () => {
       data.user.findUnique.mockImplementation(({ select }: any) =>
         select.emails ? null : { id: 'user-123', authGeneration: 3, isActive: false },
