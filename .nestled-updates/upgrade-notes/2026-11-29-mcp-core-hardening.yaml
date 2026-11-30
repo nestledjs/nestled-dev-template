@@ -22,7 +22,11 @@ intent: >
   mcp-host.ts, `TemplateMcpHost` gains `codes` and `pending`: a `PrismaMcpOAuthRecordStore` over
   each table (`create`, `find`, `take` as a single `delete` that treats Prisma's `P2025` as "already
   taken", and `prune`, which deletes expired rows and then the oldest past the cap). Only the
-  SHA-256 of a code or request id is stored. The package sweeps expired rows after every write.
+  SHA-256 of a code or request id is stored. Both models also index `[userId, createdAt]`:
+  after every write the package sweeps expired rows, then the writing user's oldest past 20 (the
+  store's `prune` receives `user: { userId, keepNewest }` and `keepNewest` filters by `userId`),
+  then the oldest of all past 10,000. GET /api/mcp/authorize and POST /api/mcp/authorize/decision
+  are now rate limited per client IP on the existing `signup` throttler (30 a minute each).
 
 
   2. Token lifetime. Tokens from /api/mcp/token now expire, 90 days after issue by default, and

@@ -8,6 +8,8 @@ import type {
   McpOAuthCodeStore,
   McpOAuthHost,
   McpOAuthPendingStore,
+  McpOAuthPruneCriteria,
+  McpOAuthRecord,
   McpOAuthRecordStore,
   McpStoredAuthCode,
   McpStoredPendingAuthorization,
@@ -86,8 +88,8 @@ interface RecordTable<T> {
   /** Deletes the row and returns it; Prisma's `P2025` when there is none. */
   delete(key: string): Promise<T>
   deleteExpired(before: Date): Promise<{ count: number }>
-  /** The keys of the rows past the newest `skip`. */
-  keysAfterNewest(skip: number): Promise<string[]>
+  /** The keys of the rows past the newest `skip`, of one user's rows when `userId` is given. */
+  keysAfterNewest(skip: number, userId?: string): Promise<string[]>
   deleteKeys(keys: string[]): Promise<{ count: number }>
 }
 
@@ -100,7 +102,7 @@ function isRecordNotFound(err: unknown): boolean {
  * Short-lived, single-use OAuth records in a table keyed by the hash of their secret: codes in
  * McpOAuthCode, consent requests in McpOAuthPendingAuthorization. Shared by every API instance.
  */
-class PrismaMcpOAuthRecordStore<T extends { expiresAt: Date }> implements McpOAuthRecordStore<T> {
+class PrismaMcpOAuthRecordStore<T extends McpOAuthRecord> implements McpOAuthRecordStore<T> {
   constructor(private readonly table: RecordTable<T>) {}
 
   async create(key: string, record: T): Promise<void> {
@@ -127,12 +129,16 @@ class PrismaMcpOAuthRecordStore<T extends { expiresAt: Date }> implements McpOAu
     return row.expiresAt.getTime() > now.getTime() ? row : null
   }
 
-  async prune(criteria: { expiredBefore: Date; keepNewest: number }): Promise<number> {
-    const expired = await this.table.deleteExpired(criteria.expiredBefore)
+  async prune(criteria: McpOAuthPruneCriteria): Promise<number> {
+    let deleted = (await this.table.deleteExpired(criteria.expiredBefore)).count
+    // The writing user's own oldest first, so one account never crowds out another's.
+    if (criteria.user) {
+      const owned = await this.table.keysAfterNewest(criteria.user.keepNewest, criteria.user.userId)
+      if (owned.length > 0) deleted += (await this.table.deleteKeys(owned)).count
+    }
     const overflow = await this.table.keysAfterNewest(criteria.keepNewest)
-    if (overflow.length === 0) return expired.count
-    const capped = await this.table.deleteKeys(overflow)
-    return expired.count + capped.count
+    if (overflow.length > 0) deleted += (await this.table.deleteKeys(overflow)).count
+    return deleted
   }
 }
 
@@ -144,9 +150,10 @@ function codeTable(data: ApiCoreDataAccessService): RecordTable<McpStoredAuthCod
     findUnique: codeHash => table.findUnique({ where: { codeHash }, select: CODE_SELECT }),
     delete: codeHash => table.delete({ where: { codeHash }, select: CODE_SELECT }),
     deleteExpired: before => table.deleteMany({ where: { expiresAt: { lte: before } } }),
-    keysAfterNewest: async skip =>
+    keysAfterNewest: async (skip, userId) =>
       (
         await table.findMany({
+          where: userId ? { userId } : undefined,
           orderBy: [{ createdAt: 'desc' }, { codeHash: 'desc' }],
           skip,
           select: { codeHash: true },
@@ -164,9 +171,10 @@ function pendingTable(data: ApiCoreDataAccessService): RecordTable<McpStoredPend
     findUnique: idHash => table.findUnique({ where: { idHash }, select: PENDING_SELECT }),
     delete: idHash => table.delete({ where: { idHash }, select: PENDING_SELECT }),
     deleteExpired: before => table.deleteMany({ where: { expiresAt: { lte: before } } }),
-    keysAfterNewest: async skip =>
+    keysAfterNewest: async (skip, userId) =>
       (
         await table.findMany({
+          where: userId ? { userId } : undefined,
           orderBy: [{ createdAt: 'desc' }, { idHash: 'desc' }],
           skip,
           select: { idHash: true },

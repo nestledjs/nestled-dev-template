@@ -95,6 +95,7 @@ model McpOAuthCode {
 
   @@index([expiresAt])
   @@index([createdAt])
+  @@index([userId, createdAt])
 }
 
 /// @skipCrud
@@ -122,6 +123,7 @@ model McpOAuthPendingAuthorization {
 
   @@index([expiresAt])
   @@index([createdAt])
+  @@index([userId, createdAt])
 }
 
 model AuditLog {
