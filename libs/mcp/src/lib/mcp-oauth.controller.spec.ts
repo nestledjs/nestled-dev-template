@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { McpOAuthController } from './mcp-oauth.controller'
 import { McpOAuthService } from './mcp-oauth.service'
 import { BadRequestException } from '@nestjs/common'
-import { ClientMetadataError } from './mcp-client-metadata'
+import { ClientMetadataError, ClientMetadataUnavailableError } from './mcp-client-metadata'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 
 // Obviously fake placeholders: the session "cookie" is never a real token, the JWT service is
@@ -55,6 +55,7 @@ describe('McpOAuthController', () => {
   let sessions: Record<string, Claims>
   let memberships: Array<{ organization: { id: string; name: string } }>
   let clientId: string
+  let siteUrl: string
 
   const createResponse = () => {
     const res: any = {
@@ -105,6 +106,7 @@ describe('McpOAuthController', () => {
   }
 
   beforeEach(async () => {
+    siteUrl = 'https://app.example.com'
     sessions = {
       [SESSION_COOKIE]: { userId: 'user-123', sessionId: 'session-1', authGeneration: 3 },
       [OTHER_SESSION_COOKIE]: { userId: 'user-123', sessionId: 'session-2', authGeneration: 3 },
@@ -131,7 +133,7 @@ describe('McpOAuthController', () => {
     }
     apiTokens = { generateApiToken: jest.fn().mockResolvedValue({ token: 'fake-api-token' }) }
     const config = {
-      get: jest.fn((key: string) => (key === 'siteUrl' ? 'https://app.example.com' : undefined)),
+      get: jest.fn((key: string) => (key === 'siteUrl' ? siteUrl : undefined)),
     }
     jwtService = {
       verify: jest.fn((token: string) => {
@@ -306,6 +308,25 @@ describe('McpOAuthController', () => {
       expect(res.redirect).toHaveBeenCalledWith(
         expect.stringContaining('https://app.example.com/login?redirect='),
       )
+    })
+
+    it('accepts only a session-bound token: one without a sessionId is sent to login', async () => {
+      // Verifies and is current (right user, right generation), but names no session: not a
+      // revocable sign-in, so it cannot authorize a client.
+      sessions['fake-sessionless'] = { userId: 'user-123', authGeneration: 3 }
+      const res = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith('fake-sessionless'), res)
+      expect(res.redirect).toHaveBeenCalledWith(
+        expect.stringContaining('https://app.example.com/login?redirect='),
+      )
+
+      const requestId = await startAuthorization()
+      expect((await readPending(requestId, 'fake-sessionless')).status).toHaveBeenCalledWith(401)
+      const decided = await decide(
+        { request: requestId, csrf_token: 'x', decision: 'approve' },
+        'fake-sessionless',
+      )
+      expect(decided.status).toHaveBeenCalledWith(401)
     })
 
     it('sends a deactivated user to login rather than authorizing from their session', async () => {
@@ -656,8 +677,14 @@ describe('McpOAuthController', () => {
       expect(tokenRes.json).toHaveBeenCalledWith({
         access_token: 'fake-api-token',
         token_type: 'bearer',
+        // 90 days, the default lifetime, give or take the second the exchange took.
+        expires_in: expect.any(Number),
         scope: 'openid',
       })
+      const { expires_in: expiresIn } = tokenRes.json.mock.calls[0][0]
+      expect(Math.abs(expiresIn - 90 * 24 * 60 * 60)).toBeLessThanOrEqual(1)
+      const { expiresAt } = apiTokens.generateApiToken.mock.calls[0][1]
+      expect(Math.abs(expiresAt.getTime() - Date.now() - expiresIn * 1000)).toBeLessThan(2000)
     })
 
     it('issues no token when the user was deactivated after the code was issued', async () => {
@@ -692,6 +719,42 @@ describe('McpOAuthController', () => {
         expect.objectContaining({ error: 'invalid_grant' }),
       )
       expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
+    })
+
+    it('issues no token when the user left the organization after the code was issued', async () => {
+      const requestId = await startAuthorization()
+      const { csrfToken } = (await readPending(requestId)).json.mock.calls[0][0]
+      const decision = await decide({
+        request: requestId,
+        csrf_token: csrfToken,
+        decision: 'approve',
+        organization_id: 'org-123',
+      })
+      const code = new URL(decision.json.mock.calls[0][0].redirect_to).searchParams.get('code')
+
+      memberships = []
+      const tokenRes = createResponse()
+      await controller.token(
+        {
+          grant_type: 'authorization_code',
+          code: code as string,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        },
+        tokenRes,
+      )
+
+      expect(tokenRes.status).toHaveBeenCalledWith(400)
+      expect(tokenRes.json).toHaveBeenCalledWith({
+        error: 'invalid_grant',
+        error_description: 'Organization access has been revoked',
+      })
+      expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
+      expect(data.organizationMember.findFirst).toHaveBeenLastCalledWith({
+        where: { userId: 'user-123', organizationId: 'org-123' },
+        select: { id: true },
+      })
     })
 
     it('lets a multi-organization user choose the organization', async () => {
@@ -867,6 +930,57 @@ describe('McpOAuthController', () => {
     })
   })
 
+  describe('redirect URLs are built as URLs', () => {
+    it("sets code, state and iss once, keeping the redirect URI's own query", async () => {
+      const callback = 'https://client.example.com/callback?tenant=a&state=stale&iss=other'
+      const registered = await oauth.registerClient('Query Client', [callback])
+      clientId = registered.clientId
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: callback }),
+      )
+
+      expect(redirect.searchParams.get('tenant')).toBe('a')
+      expect(redirect.searchParams.getAll('state')).toEqual(['state-123'])
+      expect(redirect.searchParams.getAll('iss')).toEqual([MCP_BASE])
+      expect(redirect.searchParams.getAll('code')).toHaveLength(1)
+    })
+
+    it('keeps a private-use scheme redirect intact', async () => {
+      const callback = 'com.example.app:/oauth/callback'
+      clientId = (await oauth.registerClient('Native Client', [callback])).clientId
+      const res = await decide({
+        request: await startAuthorization(SESSION_COOKIE, { redirect_uri: callback }),
+        csrf_token: 'wrong',
+        decision: 'deny',
+      })
+      expect(res.status).toHaveBeenCalledWith(403)
+
+      const requestId = await startAuthorization(SESSION_COOKIE, { redirect_uri: callback })
+      const { csrfToken } = (await readPending(requestId)).json.mock.calls[0][0]
+      const denied = await decide({ request: requestId, csrf_token: csrfToken, decision: 'deny' })
+      const to = denied.json.mock.calls[0][0].redirect_to as string
+      expect(to.startsWith('com.example.app:/oauth/callback?')).toBe(true)
+      expect(new URL(to).searchParams.get('error')).toBe('access_denied')
+    })
+
+    it('joins the site URL and its paths without doubling a slash', async () => {
+      siteUrl = 'https://app.example.com/'
+      const res = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith(SESSION_COOKIE), res)
+      expect(res.redirect.mock.calls[0][0]).toMatch(
+        /^https:\/\/app\.example\.com\/mcp-connect\?request=[\w-]+$/,
+      )
+
+      const login = createResponse()
+      await controller.authorize(authorizeQuery(), requestWith(), login)
+      const location = new URL(login.redirect.mock.calls[0][0])
+      expect(`${location.origin}${location.pathname}`).toBe('https://app.example.com/login')
+      expect(new URL(location.searchParams.get('redirect') as string).pathname).toBe(
+        '/api/mcp/authorize',
+      )
+    })
+  })
+
   describe('RFC 9207 iss (#64)', () => {
     it('names the issuer on an approval redirect', async () => {
       const redirect = await approve(await startAuthorization())
@@ -962,6 +1076,23 @@ describe('McpOAuthController', () => {
       expect(res.json).toHaveBeenCalledWith({
         error: 'invalid_client',
         error_description: 'Client metadata document client_id does not match its URL',
+      })
+      expect(res.redirect).not.toHaveBeenCalled()
+    })
+
+    it('answers a metadata document outage with 503 and Retry-After, not a client error', async () => {
+      resolveMetadata.mockRejectedValue(
+        new ClientMetadataUnavailableError('Client metadata document could not be fetched'),
+      )
+      const res = createResponse()
+
+      await controller.authorize(authorizeQuery(), requestWith(SESSION_COOKIE), res)
+
+      expect(res.status).toHaveBeenCalledWith(503)
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', '30')
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'temporarily_unavailable',
+        error_description: 'Client metadata document could not be fetched',
       })
       expect(res.redirect).not.toHaveBeenCalled()
     })

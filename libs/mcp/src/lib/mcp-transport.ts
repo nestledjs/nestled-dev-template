@@ -1,7 +1,41 @@
 import type { Request, Response } from 'express'
-import { isJSONRPCRequest, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/server'
+import {
+  isJSONRPCRequest,
+  type JSONRPCMessage,
+  type JSONRPCRequest,
+  type Transport,
+} from '@modelcontextprotocol/server'
 
-const RESPONSE_TIMEOUT_MS = 30_000
+/** How long a 2025-era request waits for the server to answer before it is answered with 504. */
+export const MCP_RESPONSE_TIMEOUT_MS = 30_000
+/** JSON-RPC's implementation-defined server error, used for a request that timed out. */
+const TIMEOUT_ERROR_CODE = -32000
+
+/** The body is not a JSON-RPC message or batch (not JSON, or not an object). Answered with 400. */
+export class InvalidJsonRpcBodyError extends Error {
+  constructor() {
+    super('Invalid JSON-RPC request body')
+  }
+}
+
+/**
+ * The server did not answer every request in time. `responseBody` is a JSON-RPC error for each
+ * request, shaped like the answer would have been (one object, or an array for a batch).
+ */
+export class McpResponseTimeoutError extends Error {
+  constructor(readonly responseBody: JSONRPCMessage | JSONRPCMessage[]) {
+    super('MCP response timeout')
+  }
+}
+
+function timeoutResponse(requests: JSONRPCRequest[]): JSONRPCMessage | JSONRPCMessage[] {
+  const responses: JSONRPCMessage[] = requests.map(request => ({
+    jsonrpc: '2.0' as const,
+    id: request.id,
+    error: { code: TIMEOUT_ERROR_CODE, message: 'MCP response timeout' },
+  }))
+  return responses.length === 1 ? responses[0] : responses
+}
 const BODY_FRAMING_HEADERS = new Set(['content-length', 'transfer-encoding', 'connection'])
 
 interface UnrefableTimer {
@@ -54,7 +88,7 @@ export class JsonRequestTransport implements Transport {
   }
 
   async handleBody(body: unknown): Promise<JSONRPCMessage | JSONRPCMessage[] | null> {
-    if (!body || typeof body !== 'object') throw new Error('Invalid request body')
+    if (!body || typeof body !== 'object') throw new InvalidJsonRpcBodyError()
 
     const messages: JSONRPCMessage[] = Array.isArray(body)
       ? (body as JSONRPCMessage[])
@@ -78,10 +112,11 @@ export class JsonRequestTransport implements Transport {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined
     try {
       const timeout = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(
-          () => reject(new Error('MCP response timeout')),
-          RESPONSE_TIMEOUT_MS,
-        )
+        timeoutHandle = setTimeout(() => {
+          // A late answer has nowhere to go: drop the waiting requests with the response.
+          this.pending.clear()
+          reject(new McpResponseTimeoutError(timeoutResponse(requestMessages)))
+        }, MCP_RESPONSE_TIMEOUT_MS)
         unrefTimer(timeoutHandle)
       })
       const responses = await Promise.race([Promise.all(responsePromises), timeout])
@@ -90,6 +125,7 @@ export class JsonRequestTransport implements Transport {
       return responses.length === 1 ? firstResponse : responses
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle)
+      this.pending.clear()
     }
   }
 }

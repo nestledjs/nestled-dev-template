@@ -4,6 +4,7 @@ import type { Request } from 'express'
 import {
   ClientMetadataError,
   ClientMetadataResolver,
+  ClientMetadataUnavailableError,
   isAcceptableRedirectUri,
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,
@@ -13,29 +14,27 @@ import {
   MCP_MODULE_OPTIONS,
   type McpConsentOrganization,
   type McpModuleOptions,
+  type McpOAuthCodeStore,
   type McpOAuthHost,
+  type McpOAuthPendingStore,
   type McpSessionClaims,
+  type McpStoredAuthCode,
+  type McpStoredPendingAuthorization,
 } from './mcp-options'
+import {
+  InMemoryMcpOAuthRecordStore,
+  mcpOAuthKey,
+  type McpOAuthPruneCriteria,
+  type McpOAuthRecord,
+  type McpOAuthRecordStore,
+} from './mcp-oauth-store'
 
 /** The generation a token was issued under. Missing or malformed reads as 0. */
 export function claimedAuthGeneration(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) ? value : 0
 }
 
-export interface StoredAuthCode {
-  userId: string
-  /** The user's auth generation from the session that authorized the code. */
-  authGeneration: number
-  organizationId: string | null
-  clientId: string
-  redirectUri: string
-  codeChallenge: string
-  codeChallengeMethod: string
-  scope: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
-  resource: string
-  expiresAt: Date
-}
+export type StoredAuthCode = McpStoredAuthCode
 
 export interface OAuthClient {
   clientId: string
@@ -43,10 +42,14 @@ export interface OAuthClient {
   redirectUris: string[]
 }
 
-/** A client_id that cannot be used, with the OAuth error to answer it with. */
+/**
+ * A client_id that cannot be used, with the OAuth error to answer it with. `temporarily_unavailable`
+ * means it could not be checked right now (its metadata document's host is down), not that it is
+ * wrong.
+ */
 export class OAuthClientError extends Error {
   constructor(
-    readonly error: 'invalid_client' | 'invalid_request',
+    readonly error: 'invalid_client' | 'invalid_request' | 'temporarily_unavailable',
     message: string,
   ) {
     super(message)
@@ -59,6 +62,24 @@ const MAX_REDIRECT_URI_LENGTH = 2048
 /** All of a registration's redirect URIs together, in UTF-8 bytes. */
 export const MAX_REDIRECT_URI_BYTES = 4096
 const MAX_CLIENT_NAME_LENGTH = 200
+/** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
+export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
+/** The name a client is shown under when it gave none that survives {@link sanitizeClientName}. */
+export const DEFAULT_CLIENT_NAME = 'MCP Client'
+// C0 and C1 controls (newlines, tabs, escape sequences) and the bidirectional embedding, override
+// and isolate characters, which can make a name read differently from what it is.
+// eslint-disable-next-line no-control-regex -- control characters, matched on purpose
+const UNSAFE_NAME_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
+
+/**
+ * A client's self-asserted name made safe to store and show on the consent page: control and
+ * bidi-override characters become spaces, runs of whitespace collapse, and the result is trimmed
+ * and capped at 200 characters. An empty result is {@link DEFAULT_CLIENT_NAME}.
+ */
+export function sanitizeClientName(name: string): string {
+  const cleaned = name.replace(UNSAFE_NAME_CHARACTERS, ' ').replace(/\s+/g, ' ').trim()
+  return cleaned.slice(0, MAX_CLIENT_NAME_LENGTH).trim() || DEFAULT_CLIENT_NAME
+}
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -74,47 +95,41 @@ const DCR_CLIENT_ID_PATTERN = /^[a-f0-9]{32}$/
  * An /authorize request waiting for the signed-in user to approve or deny it on the consent page.
  * Bound to the session that made the request; single use; short-lived.
  */
-export interface PendingAuthorization {
-  /** Opaque, unguessable id carried in the consent page URL. */
+export interface PendingAuthorization extends McpStoredPendingAuthorization {
+  /** Opaque, unguessable id carried in the consent page URL. Stored only as its hash. */
   id: string
-  /** Second secret, only handed to the session the record is bound to, and required to decide. */
-  csrfToken: string
-  userId: string
-  /** The session that made the request, when the session token names one. */
-  sessionId: string | null
-  authGeneration: number
-  clientId: string
-  clientName: string
-  redirectUri: string
-  state: string | null
-  codeChallenge: string
-  scope: string
-  /** An organization the client asked for with `org=`, already checked for membership. */
-  requestedOrganizationId: string | null
-  /**
-   * The issuer the client saw when it started (RFC 9207 `iss`). Recorded here because the decision
-   * arrives from the web app's server, possibly through another host name.
-   */
-  issuer: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
-  resource: string
-  expiresAt: Date
 }
+
+/**
+ * Unredeemed authorization codes one user may hold; past it, that user's oldest are dropped. A
+ * code lives for minutes and a client redeems it at once, so a handful is plenty.
+ */
+export const MAX_PENDING_AUTH_CODES_PER_USER = 20
+/** Open consent requests one user may hold; past it, that user's oldest are dropped. */
+export const MAX_PENDING_AUTHORIZATIONS_PER_USER = 20
+/**
+ * Authorization codes held at once across all users, a last-resort backstop behind the per-user
+ * cap (it is only reached by many accounts at once); past it, the oldest are dropped.
+ */
+export const MAX_PENDING_AUTH_CODES = 10_000
+/** Consent requests held at once across all users, the backstop behind the per-user cap. */
+export const MAX_PENDING_AUTHORIZATIONS = 10_000
 
 export type ConsentOrganization = McpConsentOrganization
 
 /** The only PKCE method accepted: RFC 7636 S256. `plain` and a missing method are refused. */
 export const PKCE_METHOD = 'S256'
 
-// RFC 7636 section 4.2: a code challenge is 43-128 characters of the unreserved set; an S256
-// challenge is the 43-character base64url SHA-256 of the verifier.
-const PKCE_CHALLENGE_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
+// RFC 7636 section 4.2: an S256 challenge is the unpadded base64url SHA-256 of the verifier, so
+// exactly 43 characters of the base64url alphabet. (43-128 unreserved characters is the shape of
+// a `plain` challenge, which is refused.)
+const PKCE_S256_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
+// RFC 7636 section 4.1: a code verifier is 43-128 characters of the unreserved set.
+const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
 
 @Injectable()
 export class McpOAuthService {
   private readonly logger = new Logger(McpOAuthService.name)
-  private readonly authCodes = new Map<string, StoredAuthCode>()
-  private readonly pendingAuthorizations = new Map<string, PendingAuthorization>()
   private readonly CODE_TTL_MS = 5 * 60 * 1000 // 5 minutes
   private readonly clientMetadata = new ClientMetadataResolver()
   private lastClientPruneAt = 0
@@ -122,9 +137,21 @@ export class McpOAuthService {
   readonly PENDING_TTL_MS = 10 * 60 * 1000 // 10 minutes
 
   private readonly host: McpOAuthHost
+  private readonly accessTokenTtlDays: McpModuleOptions['accessTokenTtlDays']
+  private readonly codes: McpOAuthCodeStore
+  private readonly pending: McpOAuthPendingStore
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
     this.host = options.oauth
+    this.accessTokenTtlDays = options.accessTokenTtlDays
+    this.codes = this.host.codes ?? new InMemoryMcpOAuthRecordStore()
+    this.pending = this.host.pending ?? new InMemoryMcpOAuthRecordStore()
+    if (!this.host.codes || !this.host.pending) {
+      this.logger.warn(
+        'MCP OAuth codes and consent requests are held in memory: correct for one API instance ' +
+          'only. Give the OAuth host `codes` and `pending` stores to run more than one.',
+      )
+    }
   }
 
   /**
@@ -137,7 +164,8 @@ export class McpOAuthService {
   }
 
   /**
-   * The verified, still-current session from the request's session tokens, or null. The tokens
+   * The verified, still-current session from the request's session tokens, or null. Only a token
+   * that names its session (`sessionId`) counts. The tokens
    * are tried in the order the host gives them (newest first) and the first that verifies and is
    * still current wins, so neither a stale token that comes first nor a forged one with a
    * far-future `iat` can shadow the valid session.
@@ -151,7 +179,10 @@ export class McpOAuthService {
       } catch {
         continue
       }
-      if (!payload?.userId) continue
+      if (typeof payload?.userId !== 'string' || !payload.userId) continue
+      // Only a session-bound token can authorize a client: a session is what the user can see and
+      // revoke, so a token naming none must not mint a long-lived credential.
+      if (typeof payload.sessionId !== 'string' || !payload.sessionId) continue
       // A genuine but revoked session must not authorize a new client, any more than it can make
       // an API request.
       if (await this.isSessionTokenCurrent(payload)) return payload
@@ -243,7 +274,7 @@ export class McpOAuthService {
    */
   async registerClient(clientName: string, redirectUris: string[]): Promise<OAuthClient> {
     const clientId = randomBytes(16).toString('hex')
-    const name = clientName.trim().slice(0, MAX_CLIENT_NAME_LENGTH) || 'MCP Client'
+    const name = sanitizeClientName(clientName)
     const row = await this.host.clients.create({ id: clientId, clientName: name, redirectUris })
     this.logger.log(`Registered MCP OAuth client: ${row.clientName} (${row.id})`)
     // There is no scheduler: registration, the only way rows are added, also clears out stale
@@ -310,11 +341,10 @@ export class McpOAuthService {
     let client: OAuthClient | undefined
     if (isClientMetadataDocumentUrl(clientId)) {
       try {
-        client = await this.clientMetadata.resolve(clientId)
+        const resolved = await this.clientMetadata.resolve(clientId)
+        client = { ...resolved, clientName: sanitizeClientName(resolved.clientName) }
       } catch (err) {
-        const reason = err instanceof ClientMetadataError ? err.message : 'lookup failed'
-        this.logger.warn(`MCP client metadata document rejected (${clientId}): ${reason}`)
-        throw new OAuthClientError('invalid_client', reason)
+        throw this.clientMetadataFailure(clientId, err)
       }
     } else {
       client = await this.getClient(clientId)
@@ -330,6 +360,28 @@ export class McpOAuthService {
     // a client id and its redirect URI could otherwise keep the client from ever being pruned.
     // Use is recorded when /token redeems a code issued to the client.
     return client
+  }
+
+  /**
+   * The OAuth error for a metadata document that could not be resolved: `invalid_client` when the
+   * document was fetched and refused (or its host answered 4xx, or does not exist), and
+   * `temporarily_unavailable` when it could not be had (network, timeout, 5xx) or our own lookup
+   * failed in a way that says nothing about the client.
+   */
+  private clientMetadataFailure(clientId: string, err: unknown): OAuthClientError {
+    if (err instanceof ClientMetadataUnavailableError) {
+      this.logger.warn(`MCP client metadata document unavailable (${clientId}): ${err.message}`)
+      return new OAuthClientError('temporarily_unavailable', err.message)
+    }
+    if (err instanceof ClientMetadataError) {
+      this.logger.warn(`MCP client metadata document rejected (${clientId}): ${err.message}`)
+      return new OAuthClientError('invalid_client', err.message)
+    }
+    this.logger.error(`MCP client metadata lookup failed (${clientId})`, err)
+    return new OAuthClientError(
+      'temporarily_unavailable',
+      'Client metadata lookup failed; try again later',
+    )
   }
 
   /** The redirect URIs a DCR request may register, or null when any of them is unacceptable. */
@@ -349,24 +401,30 @@ export class McpOAuthService {
     return redirectUris as string[]
   }
 
-  createAuthCode(params: Omit<StoredAuthCode, 'expiresAt'>): string {
+  /**
+   * Issue a single-use authorization code. Only its hash is stored, with everything /token needs,
+   * so any API instance can redeem it.
+   */
+  async createAuthCode(params: Omit<StoredAuthCode, 'expiresAt'>): Promise<string> {
     const code = randomBytes(32).toString('hex')
-    this.authCodes.set(code, {
+    await this.codes.create(mcpOAuthKey(code), {
       ...params,
       expiresAt: new Date(Date.now() + this.CODE_TTL_MS),
+    })
+    await this.pruneStore(this.codes, 'authorization codes', {
+      keepNewest: MAX_PENDING_AUTH_CODES,
+      user: { userId: params.userId, keepNewest: MAX_PENDING_AUTH_CODES_PER_USER },
     })
     return code
   }
 
-  consumeAuthCode(code: string): StoredAuthCode | null {
-    const authCode = this.authCodes.get(code)
-    if (!authCode) return null
-    this.authCodes.delete(code)
-    if (authCode.expiresAt < new Date()) {
-      this.logger.warn('Auth code expired')
-      return null
-    }
-    return authCode
+  /**
+   * Use up the code and return what it was issued for, or null when it is unknown, expired or
+   * already used. Of concurrent redemptions of one code, on any instance, at most one succeeds.
+   */
+  async consumeAuthCode(code: string): Promise<StoredAuthCode | null> {
+    if (typeof code !== 'string' || code.length === 0) return null
+    return this.codes.take(mcpOAuthKey(code), new Date(Date.now()))
   }
 
   /** Whether `method` and `challenge` are an acceptable PKCE request: S256 only. */
@@ -374,53 +432,55 @@ export class McpOAuthService {
     return (
       method === PKCE_METHOD &&
       typeof challenge === 'string' &&
-      PKCE_CHALLENGE_PATTERN.test(challenge)
+      PKCE_S256_CHALLENGE_PATTERN.test(challenge)
     )
   }
 
   verifyPkce(codeVerifier: string, codeChallenge: string, method: string): boolean {
     if (method !== PKCE_METHOD || typeof codeVerifier !== 'string') return false
+    // A verifier outside RFC 7636 is refused before hashing: a client sending one is broken, and
+    // a short one would make the challenge guessable.
+    if (!PKCE_VERIFIER_PATTERN.test(codeVerifier)) return false
     const hash = createHash('sha256').update(codeVerifier).digest('base64url')
     return hash === codeChallenge
   }
 
   /**
    * Store a request for the consent page. Nothing is issued until the bound session approves it
-   * through {@link takePendingAuthorization}.
+   * through {@link takePendingAuthorization}. Only the id's hash is stored.
    */
-  createPendingAuthorization(
+  async createPendingAuthorization(
     params: Omit<PendingAuthorization, 'id' | 'csrfToken' | 'expiresAt'>,
-  ): PendingAuthorization {
-    this.sweepExpiredPendingAuthorizations()
-    const pending: PendingAuthorization = {
+  ): Promise<PendingAuthorization> {
+    const id = randomBytes(32).toString('base64url')
+    const record: McpStoredPendingAuthorization = {
       ...params,
-      id: randomBytes(32).toString('base64url'),
       csrfToken: randomBytes(32).toString('base64url'),
       expiresAt: new Date(Date.now() + this.PENDING_TTL_MS),
     }
-    this.pendingAuthorizations.set(pending.id, pending)
-    return pending
+    await this.pending.create(mcpOAuthKey(id), record)
+    await this.pruneStore(this.pending, 'consent requests', {
+      keepNewest: MAX_PENDING_AUTHORIZATIONS,
+      user: { userId: params.userId, keepNewest: MAX_PENDING_AUTHORIZATIONS_PER_USER },
+    })
+    return { ...record, id }
   }
 
   /** The pending request, without using it up, or null when it is unknown or expired. */
-  getPendingAuthorization(id: string): PendingAuthorization | null {
-    const pending = this.pendingAuthorizations.get(id)
-    if (!pending) return null
-    if (pending.expiresAt.getTime() <= Date.now()) {
-      this.pendingAuthorizations.delete(id)
-      return null
-    }
-    return pending
+  async getPendingAuthorization(id: string): Promise<PendingAuthorization | null> {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const record = await this.pending.find(mcpOAuthKey(id), new Date(Date.now()))
+    return record ? { ...record, id } : null
   }
 
   /**
    * Remove and return the pending request. Every decision attempt uses the record up, whether or
-   * not it then succeeds, so a record can be decided at most once.
+   * not it then succeeds, so a record can be decided at most once, even across API instances.
    */
-  takePendingAuthorization(id: string): PendingAuthorization | null {
-    const pending = this.getPendingAuthorization(id)
-    if (pending) this.pendingAuthorizations.delete(id)
-    return pending
+  async takePendingAuthorization(id: string): Promise<PendingAuthorization | null> {
+    if (typeof id !== 'string' || id.length === 0) return null
+    const record = await this.pending.take(mcpOAuthKey(id), new Date(Date.now()))
+    return record ? { ...record, id } : null
   }
 
   /** Whether the verified session `claims` are the session the pending request is bound to. */
@@ -440,10 +500,20 @@ export class McpOAuthService {
     return expected.length === actual.length && timingSafeEqual(expected, actual)
   }
 
-  private sweepExpiredPendingAuthorizations(): void {
-    const now = Date.now()
-    for (const [id, pending] of this.pendingAuthorizations) {
-      if (pending.expiresAt.getTime() <= now) this.pendingAuthorizations.delete(id)
+  /**
+   * Sweep expired records, the writing user's oldest past its own cap, and the oldest of all past
+   * the backstop, after each write: there is no scheduler, and every abandoned authorization would
+   * otherwise leave a row behind. A failed sweep is logged, never failing the request.
+   */
+  private async pruneStore<T extends McpOAuthRecord>(
+    store: McpOAuthRecordStore<T>,
+    what: string,
+    caps: Omit<McpOAuthPruneCriteria, 'expiredBefore'>,
+  ): Promise<void> {
+    try {
+      await store.prune({ expiredBefore: new Date(Date.now()), ...caps })
+    } catch (err) {
+      this.logger.error(`Pruning MCP OAuth ${what} failed`, err)
     }
   }
 
@@ -461,16 +531,39 @@ export class McpOAuthService {
     return this.host.validateOrgMembership(userId, organizationId)
   }
 
+  /** The lifetime of a token issued now, in milliseconds. */
+  private async accessTokenTtlMs(): Promise<number> {
+    const configured = this.accessTokenTtlDays
+    const days = typeof configured === 'function' ? await configured() : configured
+    if (days === undefined) return DEFAULT_ACCESS_TOKEN_TTL_DAYS * DAY_MS
+    if (typeof days !== 'number' || !Number.isFinite(days) || days <= 0) {
+      this.logger.warn(
+        `MCP accessTokenTtlDays must be a positive number; using ${DEFAULT_ACCESS_TOKEN_TTL_DAYS}`,
+      )
+      return DEFAULT_ACCESS_TOKEN_TTL_DAYS * DAY_MS
+    }
+    return days * DAY_MS
+  }
+
   /**
    * A bearer credential for the MCP client, bound to `resource` (the MCP endpoint): it is accepted
-   * at `/api/mcp` and nowhere else.
+   * at `/api/mcp` and nowhere else. It expires {@link McpModuleOptions.accessTokenTtlDays} from now.
    */
   async createAccessToken(
     userId: string,
     organizationId: string | null,
     authGeneration: number,
     resource: string,
-  ): Promise<string> {
-    return this.host.createAccessToken({ userId, organizationId, authGeneration, resource })
+  ): Promise<{ token: string; expiresAt: Date }> {
+    const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
+    const issued = await this.host.createAccessToken({
+      userId,
+      organizationId,
+      authGeneration,
+      resource,
+      expiresAt,
+    })
+    if (typeof issued === 'string') return { token: issued, expiresAt }
+    return { token: issued.token, expiresAt: issued.expiresAt ?? expiresAt }
   }
 }

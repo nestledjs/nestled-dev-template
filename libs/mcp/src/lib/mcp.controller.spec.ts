@@ -1,6 +1,13 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { McpController } from './mcp.controller'
+import { DEFAULT_MCP_MAX_BODY_BYTES, McpController } from './mcp.controller'
+import { McpRateLimiter } from './mcp-rate-limit'
+import {
+  JsonRequestTransport,
+  MCP_RESPONSE_TIMEOUT_MS,
+  McpResponseTimeoutError,
+} from './mcp-transport'
 import { McpServerFactory } from './mcp-server.factory'
+import { isMcpCallerDenial } from './mcp-auth'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 import { specTools } from '../testing/spec-tools'
 
@@ -217,6 +224,59 @@ describe('McpController', () => {
       )
     })
 
+    it('answers a valid token whose owner may not use MCP with 403 insufficient_scope', async () => {
+      const resolveCaller = jest.fn(() => ({
+        denied: 'forbidden' as const,
+        reason: 'This account holds no MCP tools.',
+      }))
+      const options = createSpecOptions({ data }, { tools: specTools(data), resolveCaller })
+      const denying = new McpController(new McpServerFactory(options), options)
+      const create = jest.spyOn(factory, 'create')
+      const { res, captured } = createResponse()
+
+      await denying.handle(
+        createRequest({
+          headers: { authorization: `Bearer ${'a'.repeat(64)}` },
+          body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        }),
+        res,
+      )
+      await denying.onModuleDestroy()
+
+      expect(captured.status).toBe(403)
+      expect(captured.headers['www-authenticate']).toBe(
+        'Bearer realm="MCP", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/api/mcp", error="insufficient_scope"',
+      )
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Forbidden',
+        message: 'This account holds no MCP tools.',
+      })
+      expect(create).not.toHaveBeenCalled()
+    })
+
+    it('gives a denial without a reason a generic message, and an async resolver works too', async () => {
+      const options = createSpecOptions(
+        { data },
+        { tools: [], resolveCaller: async () => ({ denied: 'forbidden' as const }) },
+      )
+      const denying = new McpController(new McpServerFactory(options), options)
+      const { res, captured } = createResponse()
+
+      await denying.handle(createRequest({ body: {} }), res)
+      await denying.onModuleDestroy()
+
+      expect(captured.status).toBe(403)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Forbidden',
+        message: 'This credential cannot use the MCP endpoint.',
+      })
+      expect(isMcpCallerDenial({ denied: 'forbidden' })).toBe(true)
+      expect(isMcpCallerDenial({ userId: 'u', organizationId: null, isSuperAdmin: false })).toBe(
+        false,
+      )
+      expect(isMcpCallerDenial(null)).toBe(false)
+    })
+
     it('refuses a 2026-07-28 request without a caller before any server is built', async () => {
       const create = jest.spyOn(factory, 'create')
       const { res } = createResponse()
@@ -269,6 +329,136 @@ describe('McpController', () => {
         organizationId: null,
         isSuperAdmin: false,
       })
+    })
+  })
+
+  describe('request bodies', () => {
+    const caller = { user: { id: 'user-123' }, apiTokenOrganizationId: 'org-123' }
+
+    it.each([
+      ['no body (not JSON, so the parser left none)', undefined],
+      ['a string', 'tools/list'],
+      ['a number', 42],
+      ['null', null],
+    ])('answers %s with 400 before building a server', async (_label, body) => {
+      const create = jest.spyOn(factory, 'create')
+      const { res, captured } = createResponse()
+
+      await controller.handle(
+        createRequest({ ...caller, headers: { 'content-type': 'text/plain' }, body }),
+        res,
+      )
+
+      expect(captured.status).toBe(400)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Bad Request',
+        message: 'Invalid JSON-RPC request body',
+      })
+      expect(create).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('request size and rate', () => {
+    const caller = { user: { id: 'user-123' }, apiTokenOrganizationId: 'org-123' }
+    const tools = (n = 1) =>
+      Array.from({ length: n }, (_, i) => ({
+        jsonrpc: '2.0',
+        id: i + 1,
+        method: 'tools/list',
+      }))
+
+    function controllerWith(overrides: Record<string, unknown>) {
+      const options = createSpecOptions({ data }, { tools: specTools(data), ...overrides })
+      const created = new McpController(new McpServerFactory(options), options)
+      controllers.push(created)
+      return created
+    }
+    const controllers: McpController[] = []
+    afterEach(async () => {
+      await Promise.all(controllers.splice(0).map(created => created.onModuleDestroy()))
+    })
+
+    it('refuses a body over 1 MB by default with 413, by its declared length', async () => {
+      expect(DEFAULT_MCP_MAX_BODY_BYTES).toBe(1024 * 1024)
+      const { res, captured } = createResponse()
+
+      await controller.handle(
+        createRequest({
+          ...caller,
+          headers: { 'content-length': String(DEFAULT_MCP_MAX_BODY_BYTES + 1) },
+          body: tools()[0],
+        }),
+        res,
+      )
+
+      expect(captured.status).toBe(413)
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Payload Too Large',
+        message: `The request body is over ${DEFAULT_MCP_MAX_BODY_BYTES} bytes`,
+      })
+    })
+
+    it('measures a body sent without a length, and takes maxBodyBytes', async () => {
+      const small = controllerWith({ maxBodyBytes: 200 })
+      const big = createResponse()
+      await small.handle(createRequest({ ...caller, body: tools(5) }), big.res)
+      expect(big.captured.status).toBe(413)
+
+      const fits = createResponse()
+      await small.handle(createRequest({ ...caller, body: tools(1) }), fits.res)
+      expect(fits.captured.status).toBe(200)
+    })
+
+    it('does not limit the request rate unless rateLimitPerMinute is set', async () => {
+      for (let i = 0; i < 30; i++) {
+        const { res, captured } = createResponse()
+        await controller.handle(createRequest({ ...caller, body: tools()[0] }), res)
+        expect(captured.status).toBe(200)
+      }
+    })
+
+    it('answers a caller over rateLimitPerMinute with 429 and Retry-After, per user', async () => {
+      const limited = controllerWith({ rateLimitPerMinute: 2 })
+      const send = async (user: string) => {
+        const { res, captured } = createResponse()
+        await limited.handle(createRequest({ user: { id: user }, body: tools()[0] }), res)
+        return captured
+      }
+
+      expect((await send('user-1')).status).toBe(200)
+      expect((await send('user-1')).status).toBe(200)
+      const refused = await send('user-1')
+      expect(refused.status).toBe(429)
+      expect(Number(refused.headers['retry-after'])).toBeGreaterThan(0)
+      expect(Number(refused.headers['retry-after'])).toBeLessThanOrEqual(60)
+      expect(JSON.parse(refused.body)).toEqual({
+        error: 'Too Many Requests',
+        message: 'Over 2 MCP requests a minute',
+      })
+      expect((await send('user-2')).status).toBe(200)
+    })
+  })
+
+  describe('McpRateLimiter', () => {
+    it('opens a new window a minute after the last one started', () => {
+      let now = 0
+      const limiter = new McpRateLimiter(1, () => now)
+      expect(limiter.take('a')).toBe(0)
+      now = 15_000
+      expect(limiter.take('a')).toBe(45)
+      now = 60_000
+      expect(limiter.take('a')).toBe(0)
+    })
+
+    it('keeps at most 10,000 callers, forgetting the oldest windows first', () => {
+      let now = 0
+      const limiter = new McpRateLimiter(1, () => now)
+      for (let i = 0; i < 10_001; i++) limiter.take(`user-${i}`)
+      expect(limiter.size).toBe(10_000)
+      expect(limiter.take('user-0')).toBe(0)
+      now = 60_000
+      limiter.take('user-new')
+      expect(limiter.size).toBeLessThanOrEqual(10_000)
     })
   })
 
@@ -478,6 +668,41 @@ describe('McpController', () => {
       expect(res.send).toHaveBeenCalled()
     })
 
+    it('answers a request no server answers in time with JSON-RPC errors and HTTP 504', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
+      try {
+        // A server that accepts the messages and never answers them.
+        const server = {
+          connect: jest.fn(async () => undefined),
+          close: jest.fn(async () => undefined),
+        }
+        jest.spyOn(factory, 'create').mockReturnValue(server as any)
+        const { res, captured } = createResponse()
+
+        const handled = controller.handle(
+          createRequest({
+            ...caller,
+            body: [
+              { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+              { jsonrpc: '2.0', id: 'b', method: 'ping' },
+            ],
+          }),
+          res,
+        )
+        await jest.advanceTimersByTimeAsync(MCP_RESPONSE_TIMEOUT_MS)
+        await handled
+
+        expect(captured.status).toBe(504)
+        expect(JSON.parse(captured.body)).toEqual([
+          { jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'MCP response timeout' } },
+          { jsonrpc: '2.0', id: 'b', error: { code: -32000, message: 'MCP response timeout' } },
+        ])
+        expect(server.close).toHaveBeenCalled()
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
     it('returns an internal error when request handling fails before headers are sent', async () => {
       const server = {
         connect: jest.fn().mockRejectedValue(new Error('connect failed')),
@@ -495,5 +720,41 @@ describe('McpController', () => {
       expect(res.json).toHaveBeenCalledWith({ error: 'Internal server error' })
       expect(server.close).toHaveBeenCalled()
     })
+  })
+})
+
+describe('JsonRequestTransport', () => {
+  it('rejects with a JSON-RPC error for every request, and forgets them, when none is answered', async () => {
+    jest.useFakeTimers()
+    try {
+      const transport = new JsonRequestTransport()
+      const answered = transport.handleBody({ jsonrpc: '2.0', id: 7, method: 'tools/list' })
+      const outcome = answered.catch((err: unknown) => err)
+      jest.advanceTimersByTime(MCP_RESPONSE_TIMEOUT_MS)
+
+      const err = await outcome
+      expect(err).toBeInstanceOf(McpResponseTimeoutError)
+      expect((err as McpResponseTimeoutError).responseBody).toEqual({
+        jsonrpc: '2.0',
+        id: 7,
+        error: { code: -32000, message: 'MCP response timeout' },
+      })
+      expect((transport as any).pending.size).toBe(0)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  it('forgets answered requests too', async () => {
+    const transport = new JsonRequestTransport()
+    transport.onmessage = message => {
+      void transport.send({ jsonrpc: '2.0', id: (message as any).id, result: {} })
+    }
+    await expect(transport.handleBody({ jsonrpc: '2.0', id: 1, method: 'ping' })).resolves.toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {},
+    })
+    expect((transport as any).pending.size).toBe(0)
   })
 })

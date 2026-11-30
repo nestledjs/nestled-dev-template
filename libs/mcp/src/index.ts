@@ -4,12 +4,15 @@ export * from './lib/mcp-auth'
 export * from './lib/mcp.controller'
 export * from './lib/mcp-oauth.controller'
 export * from './lib/mcp-oauth.service'
+export * from './lib/mcp-oauth-store'
 export * from './lib/mcp-server.factory'
 export * from './lib/mcp-well-known'
 export * from './lib/mcp-resource'
 export {
   ClientMetadataError,
+  ClientMetadataUnavailableError,
   isAcceptableRedirectUri,
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,
 } from './lib/mcp-client-metadata'
+export * from './lib/mcp-strict-tool'

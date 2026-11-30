@@ -9,13 +9,38 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server'
 import { McpServerFactory } from './mcp-server.factory'
-import { McpAuthContext, resolveMcpCaller } from './mcp-auth'
-import { JsonRequestTransport, sendWebResponse, toWebRequest } from './mcp-transport'
+import { isMcpCallerDenial, McpAuthContext, resolveMcpCaller } from './mcp-auth'
+import {
+  InvalidJsonRpcBodyError,
+  JsonRequestTransport,
+  McpResponseTimeoutError,
+  sendWebResponse,
+  toWebRequest,
+} from './mcp-transport'
 import { requestOrigin } from './mcp-resource'
+import { McpRateLimiter } from './mcp-rate-limit'
 import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
 
 /** The `realm` of the `401` challenge when the options name none. */
 export const DEFAULT_MCP_REALM = 'MCP'
+
+/** The largest request body served when the options name no `maxBodyBytes`: 1 MB. */
+export const DEFAULT_MCP_MAX_BODY_BYTES = 1024 * 1024
+
+/**
+ * The request body's size in bytes: its declared Content-Length, or, for a body sent without one
+ * (chunked), the size of the parsed body serialised again.
+ */
+function requestBodyBytes(req: Request): number {
+  const declared = Number(req.headers?.['content-length'])
+  if (Number.isFinite(declared) && declared >= 0) return declared
+  return req.body === undefined ? 0 : Buffer.byteLength(JSON.stringify(req.body) ?? '', 'utf8')
+}
+
+/** A positive whole number from the options, or undefined for unset or unusable. */
+function positiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined
+}
 
 /** Key under `AuthInfo.extra` that carries the caller into the per-request server factory. */
 const MCP_AUTH_EXTRA_KEY = 'nestledMcpAuth'
@@ -46,11 +71,16 @@ function bearerToken(req: Request): string {
 export class McpController implements OnModuleDestroy {
   private readonly logger = new Logger(McpController.name)
   private readonly modernHandler: McpHttpHandler
+  private readonly maxBodyBytes: number
+  private readonly rateLimiter: McpRateLimiter | null
 
   constructor(
     private readonly factory: McpServerFactory,
     @Inject(MCP_MODULE_OPTIONS) private readonly options: McpModuleOptions,
   ) {
+    this.maxBodyBytes = positiveInteger(options.maxBodyBytes) ?? DEFAULT_MCP_MAX_BODY_BYTES
+    const perMinute = positiveInteger(options.rateLimitPerMinute)
+    this.rateLimiter = perMinute ? new McpRateLimiter(perMinute) : null
     this.modernHandler = createMcpHandler((ctx: McpRequestContext) => this.buildModernServer(ctx), {
       legacy: 'reject',
       responseMode: 'json',
@@ -78,9 +108,27 @@ export class McpController implements OnModuleDestroy {
     }
 
     const resolveCaller = this.options.resolveCaller ?? resolveMcpCaller
-    const auth: McpAuthContext | null = await resolveCaller(req)
+    const resolved = await resolveCaller(req)
+    const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    if (isMcpCallerDenial(resolved)) {
+      // RFC 6750 section 3.1: a valid token without the access the request needs is
+      // `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
+      // throw away a good token and authorize again, only to be refused again.
+      res
+        .status(403)
+        .header(
+          'WWW-Authenticate',
+          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
+        )
+        .json({
+          error: 'Forbidden',
+          message: resolved.reason ?? 'This credential cannot use the MCP endpoint.',
+        })
+      return
+    }
+    const auth: McpAuthContext | null = resolved
     if (!auth) {
-      const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
       // A bearer token was sent but authenticated no one (unknown, revoked or expired): say so, so
       // the client re-authorizes instead of retrying the same token (RFC 6750 section 3.1).
       const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
@@ -88,12 +136,39 @@ export class McpController implements OnModuleDestroy {
         .status(401)
         .header(
           'WWW-Authenticate',
-          `Bearer realm="${this.options.realm ?? DEFAULT_MCP_REALM}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
+          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
         )
         .json({
           error: 'Unauthorized',
           message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
         })
+      return
+    }
+
+    if (requestBodyBytes(req) > this.maxBodyBytes) {
+      res.status(413).json({
+        error: 'Payload Too Large',
+        message: `The request body is over ${this.maxBodyBytes} bytes`,
+      })
+      return
+    }
+
+    const retryAfter = this.rateLimiter?.take(auth.userId) ?? 0
+    if (retryAfter > 0) {
+      res
+        .status(429)
+        .header('Retry-After', String(retryAfter))
+        .json({
+          error: 'Too Many Requests',
+          message: `Over ${this.options.rateLimitPerMinute} MCP requests a minute`,
+        })
+      return
+    }
+
+    // Neither era can serve a body that is not a JSON-RPC message or batch (a non-JSON body leaves
+    // the parser's `req.body` unset): answer it as a bad request rather than building a server.
+    if (!req.body || typeof req.body !== 'object') {
+      this.handleRequestError(new InvalidJsonRpcBodyError(), res)
       return
     }
 
@@ -124,8 +199,7 @@ export class McpController implements OnModuleDestroy {
       })
       await sendWebResponse(webResponse, res)
     } catch (err) {
-      this.logger.error('MCP request handling error', err)
-      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
+      this.handleRequestError(err, res)
     }
   }
 
@@ -151,10 +225,28 @@ export class McpController implements OnModuleDestroy {
         res.status(200).header('Content-Type', 'application/json').json(response)
       }
     } catch (err) {
-      this.logger.error('MCP request handling error', err)
-      if (!res.headersSent) res.status(500).json({ error: 'Internal server error' })
+      this.handleRequestError(err, res)
     } finally {
       server?.close().catch(err => this.logger.error('MCP close error', err))
     }
+  }
+
+  /**
+   * A malformed body is a 400, a server that did not answer in time a 504 carrying a JSON-RPC error
+   * for each request (so the client sees which calls failed), anything else a 500.
+   */
+  private handleRequestError(err: unknown, res: Response): void {
+    if (res.headersSent) return
+    if (err instanceof InvalidJsonRpcBodyError) {
+      res.status(400).json({ error: 'Bad Request', message: err.message })
+      return
+    }
+    if (err instanceof McpResponseTimeoutError) {
+      this.logger.warn(err.message)
+      res.status(504).header('Content-Type', 'application/json').json(err.responseBody)
+      return
+    }
+    this.logger.error('MCP request handling error', err)
+    res.status(500).json({ error: 'Internal server error' })
   }
 }

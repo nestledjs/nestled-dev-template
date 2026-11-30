@@ -13,8 +13,24 @@ function createData() {
       updateMany: jest.fn(),
       deleteMany: jest.fn(async () => ({ count: 2 })),
     },
+    mcpOAuthCode: createRecordTable(),
+    mcpOAuthPendingAuthorization: createRecordTable(),
   }
 }
+
+/** A Prisma delegate's record calls, with rows that come back from findUnique and delete. */
+function createRecordTable() {
+  return {
+    create: jest.fn(async () => ({})),
+    findUnique: jest.fn(),
+    delete: jest.fn(),
+    deleteMany: jest.fn(async () => ({ count: 0 })),
+    findMany: jest.fn(async () => [] as any[]),
+  }
+}
+
+const LATER = new Date(Date.now() + 60_000)
+const EARLIER = new Date(Date.now() - 60_000)
 
 describe('TemplateMcpHost', () => {
   let data: ReturnType<typeof createData>
@@ -239,18 +255,20 @@ describe('TemplateMcpHost', () => {
     })
   })
 
-  it('issues an API token bound to the MCP resource', async () => {
+  it('issues an API token bound to the MCP resource, expiring when the package says', async () => {
+    const expiresAt = new Date('2030-01-01T00:00:00Z')
     await expect(
       host.createAccessToken({
         userId: 'user-1',
         organizationId: null,
         authGeneration: 4,
         resource: 'https://api.example.com/api/mcp',
+        expiresAt,
       }),
     ).resolves.toBe('fake-api-token')
     expect(apiTokens.generateApiToken).toHaveBeenCalledWith(
       'user-1',
-      { name: expect.stringMatching(/^MCP \(.+\)$/), organizationId: undefined },
+      { name: expect.stringMatching(/^MCP \(.+\)$/), organizationId: undefined, expiresAt },
       4,
       { resource: 'https://api.example.com/api/mcp' },
     )
@@ -297,6 +315,137 @@ describe('TemplateMcpHost', () => {
     })
   })
 
+  describe('code and consent stores', () => {
+    it('keeps codes in McpOAuthCode, keyed by the code hash', async () => {
+      const record = {
+        userId: 'user-1',
+        authGeneration: 1,
+        organizationId: null,
+        clientId: 'client-1',
+        redirectUri: 'https://client.example.com/cb',
+        codeChallenge: 'challenge',
+        codeChallengeMethod: 'S256',
+        scope: 'openid',
+        resource: 'https://api.example.com/api/mcp',
+        expiresAt: LATER,
+      }
+      await host.codes.create('hash-1', record)
+      expect(data.mcpOAuthCode.create).toHaveBeenCalledWith({
+        data: { ...record, codeHash: 'hash-1' },
+      })
+
+      data.mcpOAuthCode.delete.mockResolvedValueOnce(record)
+      await expect(host.codes.take('hash-1', new Date())).resolves.toEqual(record)
+      expect(data.mcpOAuthCode.delete).toHaveBeenCalledWith({
+        where: { codeHash: 'hash-1' },
+        select: expect.objectContaining({ userId: true, resource: true, expiresAt: true }),
+      })
+    })
+
+    it('takes a row by deleting it, so a second (or concurrent) take gets nothing', async () => {
+      data.mcpOAuthCode.delete.mockRejectedValueOnce(
+        Object.assign(new Error('Record to delete does not exist.'), { code: 'P2025' }),
+      )
+      await expect(host.codes.take('hash-1', new Date())).resolves.toBeNull()
+
+      data.mcpOAuthCode.delete.mockRejectedValueOnce(new Error('connection lost'))
+      await expect(host.codes.take('hash-1', new Date())).rejects.toThrow('connection lost')
+    })
+
+    it('never returns an expired row, though taking it removes it', async () => {
+      data.mcpOAuthPendingAuthorization.delete.mockResolvedValueOnce({ expiresAt: EARLIER })
+      await expect(host.pending.take('hash-2', new Date())).resolves.toBeNull()
+
+      data.mcpOAuthPendingAuthorization.findUnique.mockResolvedValueOnce({ expiresAt: EARLIER })
+      await expect(host.pending.find('hash-2', new Date())).resolves.toBeNull()
+
+      data.mcpOAuthPendingAuthorization.findUnique.mockResolvedValueOnce(null)
+      await expect(host.pending.find('hash-2', new Date())).resolves.toBeNull()
+
+      data.mcpOAuthPendingAuthorization.findUnique.mockResolvedValueOnce({
+        expiresAt: LATER,
+        csrfToken: 'csrf',
+      })
+      await expect(host.pending.find('hash-2', new Date())).resolves.toEqual({
+        expiresAt: LATER,
+        csrfToken: 'csrf',
+      })
+      expect(data.mcpOAuthPendingAuthorization.findUnique).toHaveBeenLastCalledWith({
+        where: { idHash: 'hash-2' },
+        select: expect.objectContaining({ csrfToken: true, sessionId: true, clientName: true }),
+      })
+    })
+
+    it('prunes expired rows, then the oldest past the cap', async () => {
+      const now = new Date()
+      data.mcpOAuthPendingAuthorization.deleteMany
+        .mockResolvedValueOnce({ count: 3 })
+        .mockResolvedValueOnce({ count: 2 })
+      data.mcpOAuthPendingAuthorization.findMany.mockResolvedValueOnce([
+        { idHash: 'old-1' },
+        { idHash: 'old-2' },
+      ])
+
+      await expect(host.pending.prune({ expiredBefore: now, keepNewest: 100 })).resolves.toBe(5)
+      expect(data.mcpOAuthPendingAuthorization.deleteMany).toHaveBeenNthCalledWith(1, {
+        where: { expiresAt: { lte: now } },
+      })
+      expect(data.mcpOAuthPendingAuthorization.findMany).toHaveBeenCalledWith({
+        orderBy: [{ createdAt: 'desc' }, { idHash: 'desc' }],
+        skip: 100,
+        select: { idHash: true },
+      })
+      expect(data.mcpOAuthPendingAuthorization.deleteMany).toHaveBeenNthCalledWith(2, {
+        where: { idHash: { in: ['old-1', 'old-2'] } },
+      })
+
+      data.mcpOAuthCode.deleteMany.mockResolvedValueOnce({ count: 1 })
+      await expect(host.codes.prune({ expiredBefore: now, keepNewest: 100 })).resolves.toBe(1)
+      expect(data.mcpOAuthCode.deleteMany).toHaveBeenCalledTimes(1)
+    })
+
+    it("drops the writing user's own oldest rows past its cap, by userId, before the global cap", async () => {
+      const now = new Date()
+      data.mcpOAuthCode.deleteMany
+        .mockResolvedValueOnce({ count: 0 })
+        .mockResolvedValueOnce({ count: 1 })
+      data.mcpOAuthCode.findMany
+        .mockResolvedValueOnce([{ codeHash: 'a-oldest' }])
+        .mockResolvedValueOnce([])
+
+      await expect(
+        host.codes.prune({
+          expiredBefore: now,
+          keepNewest: 10_000,
+          user: { userId: 'user-a', keepNewest: 20 },
+        }),
+      ).resolves.toBe(1)
+      expect(data.mcpOAuthCode.findMany).toHaveBeenNthCalledWith(1, {
+        where: { userId: 'user-a' },
+        orderBy: [{ createdAt: 'desc' }, { codeHash: 'desc' }],
+        skip: 20,
+        select: { codeHash: true },
+      })
+      expect(data.mcpOAuthCode.deleteMany).toHaveBeenNthCalledWith(2, {
+        where: { codeHash: { in: ['a-oldest'] } },
+      })
+      expect(data.mcpOAuthCode.findMany).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ skip: 10_000, where: undefined }),
+      )
+
+      data.mcpOAuthPendingAuthorization.findMany.mockResolvedValue([])
+      await host.pending.prune({
+        expiredBefore: now,
+        keepNewest: 10_000,
+        user: { userId: 'user-a', keepNewest: 20 },
+      })
+      expect(data.mcpOAuthPendingAuthorization.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { userId: 'user-a' }, skip: 20 }),
+      )
+    })
+  })
+
   it('reads the API and site URLs from config', () => {
     config.get.mockImplementation((key: string) =>
       key === 'apiUrl' ? 'https://api.example.com' : 'https://app.example.com',
@@ -332,5 +481,33 @@ describe('createMcpModuleOptions', () => {
       'get_profile',
     ])
     expect(templateMcpTools(data as any)).toHaveLength(2)
+  })
+
+  it('reads the token lifetime from MCP_TOKEN_TTL_DAYS (mcp.tokenTtlDays) for each token', async () => {
+    const ttls = [30, undefined]
+    const get = jest.fn((key: string) => (key === 'mcp.tokenTtlDays' ? ttls.shift() : undefined))
+    const options = createMcpModuleOptions(
+      createData() as any,
+      { generateApiToken: jest.fn() } as any,
+      { verify: jest.fn() } as any,
+      { get } as any,
+    )
+    const ttl = options.accessTokenTtlDays as () => number
+    expect(ttl()).toBe(30)
+    expect(ttl()).toBe(90)
+    expect(get).toHaveBeenCalledWith('mcp.tokenTtlDays')
+  })
+
+  it('limits requests per user only when MCP_RATE_LIMIT_PER_MINUTE (mcp.rateLimitPerMinute) is set', () => {
+    const optionsWith = (values: Record<string, unknown>) =>
+      createMcpModuleOptions(
+        createData() as any,
+        { generateApiToken: jest.fn() } as any,
+        { verify: jest.fn() } as any,
+        { get: (key: string) => values[key] } as any,
+      )
+    expect(optionsWith({}).rateLimitPerMinute).toBeUndefined()
+    expect(optionsWith({ 'mcp.rateLimitPerMinute': 120 }).rateLimitPerMinute).toBe(120)
+    expect(optionsWith({}).maxBodyBytes).toBeUndefined()
   })
 })
