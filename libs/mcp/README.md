@@ -22,8 +22,26 @@ The app supplies what only it knows: its tools, who a request is from, and its a
 pnpm add @nestledjs/mcp
 ```
 
-Peer dependencies: `@nestjs/common` and `@nestjs/core` 11, `@nestjs/throttler` 6,
-`@modelcontextprotocol/server` 2.4+, `express` 5 (the package uses Express request types).
+## Requirements
+
+- **Peer dependencies:** `@nestjs/common` and `@nestjs/core` 11, `@nestjs/throttler` 6 and
+  `@modelcontextprotocol/server` 2.4+. The typings use Express request types, so a TypeScript app
+  also needs `@types/express` 5 (with Nest's Express platform, `express` 5 is already there). Both are
+  optional peers because nothing from them is loaded at runtime.
+- **`ThrottlerModule` with a throttler named `signup`.** `POST /api/mcp/register` is
+  `@UseGuards(ThrottlerGuard)` with `@Throttle({ signup: { limit: MCP_REGISTER_LIMIT, ttl:
+MCP_REGISTER_WINDOW_MS } })`. Without `ThrottlerModule.forRoot(...)` in the app, the guard cannot
+  be resolved. Without a `signup` throttler, registration is not rate limited by that rule.
+  Behind a proxy, set Express's `trust proxy` so that `req.ip` is the client's address.
+- **An Express app with the global prefix `api`**, a JSON body parser, and bearer-token middleware
+  bound to `McpController` (see Use).
+- **A test of the routes in your app.** The controllers are inside this package, so static checks
+  that scan your app's source (guard baselines, public-operation lists) do not see them. Keep a spec
+  that pins the routes as your app wires them: every method and path on `McpController` and
+  `McpOAuthController`, the guards and throttles on each, and the public marker your
+  `classDecorators` apply. It should fail when a route appears or disappears, when a guard is
+  dropped, or when the marker is removed. nestled-template's
+  `libs/api/custom/src/lib/plugins/mcp/mcp.module.spec.ts` is an example.
 
 ## Use
 
@@ -64,9 +82,7 @@ Then, in the app:
   `/.well-known/oauth-authorization-server/api/mcp` and `/.well-known/openid-configuration/api/mcp`
   from the routes under `/api/mcp/.well-known/`.
 - **Parse JSON bodies** before the controller (Nest's body parser, or `express.json()`).
-- **Configure a `signup` throttler** with `ThrottlerModule`: `/register` is rate limited per client
-  IP with `@Throttle({ signup: … })` (`MCP_REGISTER_LIMIT` per `MCP_REGISTER_WINDOW_MS`). Behind a
-  proxy, set Express's `trust proxy` so `req.ip` is the client's.
+- **Configure the `signup` throttler** (see Requirements).
 - **Serve the consent page** at `<siteUrl>/mcp-connect?request=<id>`. It reads
   `GET /api/mcp/authorize/pending?request=<id>` with the browser's session cookie, shows the client,
   redirect host, account and organizations, and posts the decision to

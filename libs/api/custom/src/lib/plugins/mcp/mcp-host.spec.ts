@@ -90,6 +90,90 @@ describe('TemplateMcpHost', () => {
       await expect(host.isSessionCurrent({ userId: 'user-1' })).resolves.toBe(false)
     })
 
+    describe('emulation sessions and session rows', () => {
+      const activeUser = { id: 'user-1', authGeneration: 0, isActive: true }
+      const emulation = {
+        userId: 'user-1',
+        isEmulating: true,
+        originalAdminId: 'admin-1',
+        sessionId: 'admin-session',
+        adminAuthGeneration: 5,
+      }
+
+      beforeEach(() => {
+        data.user.findUnique.mockImplementation(async ({ where }: any) =>
+          where.id === 'admin-1' ? { authGeneration: 5 } : activeUser,
+        )
+        data.userSession.findUnique.mockResolvedValue({ isValid: true, userId: 'admin-1' })
+      })
+
+      it('accepts an emulation session owned by the admin at the admin generation', async () => {
+        await expect(host.isSessionCurrent(emulation)).resolves.toBe(true)
+        expect(data.user.findUnique).toHaveBeenCalledWith({
+          where: { id: 'admin-1' },
+          select: { authGeneration: true },
+        })
+        expect(data.userSession.findUnique).toHaveBeenCalledWith({
+          where: { id: 'admin-session' },
+          select: { isValid: true, userId: true, expiresAt: true },
+        })
+      })
+
+      it('refuses an emulation token without an admin or a session', async () => {
+        await expect(
+          host.isSessionCurrent({ ...emulation, originalAdminId: undefined }),
+        ).resolves.toBe(false)
+        await expect(host.isSessionCurrent({ ...emulation, sessionId: undefined })).resolves.toBe(
+          false,
+        )
+      })
+
+      it('refuses an emulation token whose admin generation moved on or whose admin is gone', async () => {
+        await expect(host.isSessionCurrent({ ...emulation, adminAuthGeneration: 4 })).resolves.toBe(
+          false,
+        )
+        await expect(
+          host.isSessionCurrent({ ...emulation, adminAuthGeneration: undefined }),
+        ).resolves.toBe(false)
+        data.user.findUnique.mockImplementation(async ({ where }: any) =>
+          where.id === 'admin-1' ? null : activeUser,
+        )
+        await expect(host.isSessionCurrent(emulation)).resolves.toBe(false)
+      })
+
+      it('refuses an emulation session that belongs to the emulated user, not the admin', async () => {
+        data.userSession.findUnique.mockResolvedValue({ isValid: true, userId: 'user-1' })
+        await expect(host.isSessionCurrent(emulation)).resolves.toBe(false)
+      })
+
+      it('refuses a session row owned by someone else, missing, or expired', async () => {
+        const claims = { userId: 'user-1', sessionId: 's-1' }
+        data.userSession.findUnique.mockResolvedValueOnce({ isValid: true, userId: 'user-2' })
+        await expect(host.isSessionCurrent(claims)).resolves.toBe(false)
+        data.userSession.findUnique.mockResolvedValueOnce(null)
+        await expect(host.isSessionCurrent(claims)).resolves.toBe(false)
+        data.userSession.findUnique.mockResolvedValueOnce({
+          isValid: true,
+          userId: 'user-1',
+          expiresAt: new Date(Date.now() - 1000),
+        })
+        await expect(host.isSessionCurrent(claims)).resolves.toBe(false)
+        data.userSession.findUnique.mockResolvedValueOnce({
+          isValid: true,
+          userId: 'user-1',
+          expiresAt: new Date(Date.now() + 60_000),
+        })
+        await expect(host.isSessionCurrent(claims)).resolves.toBe(true)
+      })
+
+      it('reads a missing or malformed generation claim as 0', async () => {
+        await expect(host.isSessionCurrent({ userId: 'user-1' })).resolves.toBe(true)
+        await expect(
+          host.isSessionCurrent({ userId: 'user-1', authGeneration: 1.5 as number }),
+        ).resolves.toBe(true)
+      })
+    })
+
     it('refuses a revoked session row', async () => {
       data.user.findUnique.mockResolvedValue({ id: 'user-1', authGeneration: 0, isActive: true })
       data.userSession.findUnique.mockResolvedValue({ isValid: false, userId: 'user-1' })

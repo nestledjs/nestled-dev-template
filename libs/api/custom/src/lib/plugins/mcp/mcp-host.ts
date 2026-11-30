@@ -45,6 +45,9 @@ class PrismaMcpOAuthClientStore implements McpOAuthClientStore {
 }
 
 /**
+ * libs/mcp/src/testing/prisma-shaped-host.ts (nestled-dev-template only) mirrors this class for the
+ * package's specs: change it in the same commit as this one.
+ *
  * The template's side of the @nestledjs/mcp OAuth authorization server: sessions are the API's
  * session cookie and JWTs, accounts and organizations are Prisma rows, and the token a client gets
  * is an API token bound to the MCP endpoint.
