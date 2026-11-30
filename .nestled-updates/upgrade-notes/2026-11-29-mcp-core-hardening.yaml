@@ -33,6 +33,12 @@ intent: >
   number, 1-3650) to validation.ts; .env.example documents it. Tokens issued before this keep no
   expiry: nothing is backfilled.
 
+
+  3. Strict tool input. The template's tools (tools/organization.ts, tools/profile.ts) register
+  with `registerStrictTool(server, name, config, handler)` from `@nestledjs/mcp` instead of
+  `server.registerTool(name, config, handler)`, so an argument a tool does not declare is refused
+  by name rather than silently dropped. Do the same for the project's own tools.
+
 why: >
   An API that runs more than one instance could not complete an MCP OAuth authorization reliably,
   and a single instance accumulated every abandoned code and consent request until it restarted.

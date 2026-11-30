@@ -15,3 +15,4 @@ export {
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,
 } from './lib/mcp-client-metadata'
+export * from './lib/mcp-strict-tool'
