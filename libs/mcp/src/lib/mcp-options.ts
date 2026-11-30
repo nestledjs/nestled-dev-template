@@ -28,7 +28,10 @@ export interface McpToolRegistrar<TAuth extends McpAuthContext = McpAuthContext>
  */
 export interface McpSessionClaims {
   userId: string
-  /** The session the token belongs to, when the app tracks sessions. */
+  /**
+   * The session the token belongs to. Required to authorize a client: a token without one is
+   * treated as no session (the user is sent to sign in), because only a session can be revoked.
+   */
   sessionId?: string
   /** The user's auth generation when the token was issued. Missing or malformed reads as 0. */
   authGeneration?: number

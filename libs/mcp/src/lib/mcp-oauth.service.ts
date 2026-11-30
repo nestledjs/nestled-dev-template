@@ -127,7 +127,8 @@ export class McpOAuthService {
   }
 
   /**
-   * The verified, still-current session from the request's session tokens, or null. The tokens
+   * The verified, still-current session from the request's session tokens, or null. Only a token
+   * that names its session (`sessionId`) counts. The tokens
    * are tried in the order the host gives them (newest first) and the first that verifies and is
    * still current wins, so neither a stale token that comes first nor a forged one with a
    * far-future `iat` can shadow the valid session.
@@ -141,7 +142,10 @@ export class McpOAuthService {
       } catch {
         continue
       }
-      if (!payload?.userId) continue
+      if (typeof payload?.userId !== 'string' || !payload.userId) continue
+      // Only a session-bound token can authorize a client: a session is what the user can see and
+      // revoke, so a token naming none must not mint a long-lived credential.
+      if (typeof payload.sessionId !== 'string' || !payload.sessionId) continue
       // A genuine but revoked session must not authorize a new client, any more than it can make
       // an API request.
       if (await this.isSessionTokenCurrent(payload)) return payload
