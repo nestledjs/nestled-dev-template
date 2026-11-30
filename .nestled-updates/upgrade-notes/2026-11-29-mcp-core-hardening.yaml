@@ -1,0 +1,54 @@
+id: 2026-11-29-mcp-core-hardening
+title: >-
+  MCP OAuth codes and consent requests are stored in the database, so the OAuth flow works across
+  API instances
+priority: high
+area: api
+type: security
+delivery: hybrid
+
+intent: >
+  The @nestledjs/mcp package hardens its endpoint and OAuth authorization server, and the
+  template's host adapter supplies what the hardening needs. Apply after
+  2026-11-29-mcp-core-package (this note's changes sit on top of the package adoption).
+
+
+  1. Shared code and consent stores. Authorization codes and pending consent requests were held in
+  each API instance's memory, so a consent page, decision or token exchange that reached another
+  instance failed, and every abandoned authorization stayed in memory. Add two `/// @skipCrud`
+  models to libs/api/prisma/src/lib/schemas/schema.prisma, `McpOAuthCode` (keyed by `codeHash`) and
+  `McpOAuthPendingAuthorization` (keyed by `idHash`), with the template's migration
+  `20261129120000_mcp_oauth_codes_and_pending_authorizations` (two new tables, nothing else). In
+  mcp-host.ts, `TemplateMcpHost` gains `codes` and `pending`: a `PrismaMcpOAuthRecordStore` over
+  each table (`create`, `find`, `take` as a single `delete` that treats Prisma's `P2025` as "already
+  taken", and `prune`, which deletes expired rows and then the oldest past the cap). Only the
+  SHA-256 of a code or request id is stored. The package sweeps expired rows after every write.
+
+why: >
+  An API that runs more than one instance could not complete an MCP OAuth authorization reliably,
+  and a single instance accumulated every abandoned code and consent request until it restarted.
+
+affectedPaths:
+  - libs/api/prisma/src/lib/schemas/schema.prisma
+  - libs/api/prisma/src/lib/migrations/20261129120000_mcp_oauth_codes_and_pending_authorizations/**
+  - libs/api/custom/src/lib/plugins/mcp/**
+
+packageReleases:
+  - name: '@nestledjs/mcp'
+    sourcePath: libs/mcp
+
+skipIf:
+  - The project has no libs/api/custom/src/lib/plugins/mcp (it never adopted the MCP endpoint).
+
+verification:
+  - pnpm install
+  - pnpm exec nx test api-custom --skip-nx-cache
+  - pnpm exec nx typecheck api-custom
+  - pnpm build:api
+  - pnpm nestled-doctor
+
+agentHints:
+  - >-
+    A project that already stores MCP OAuth codes or consent requests in its own tables keeps them:
+    implement `codes` and `pending` over those tables instead of adding the template's, as long as
+    the stored key is a hash of the secret and `take` is atomic. Record the item as adapted.

@@ -15,6 +15,7 @@
  */
 import type { Request } from 'express'
 import type { McpModuleOptions, McpOAuthHost, McpSessionClaims } from '../lib/mcp-options'
+import type { McpOAuthRecordStore } from '../lib/mcp-oauth-store'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mocks of an app's Prisma client */
 
@@ -119,6 +120,100 @@ async function isAuthTokenCurrent(
 
 const CLIENT_SELECT = { id: true, clientName: true, redirectUris: true }
 
+/** Prisma's "record to delete does not exist". */
+function isRecordNotFound(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'P2025'
+}
+
+/** The template's PrismaMcpOAuthRecordStore, over a Prisma-shaped delegate. */
+function prismaRecordStore<T extends { expiresAt: Date }>(
+  table: any,
+  keyField: string,
+): McpOAuthRecordStore<T> {
+  const where = (key: string) => ({ [keyField]: key })
+  return {
+    async create(key, record) {
+      await table.create({ data: { ...record, ...where(key) } })
+    },
+    async find(key, now) {
+      const row = await table.findUnique({ where: where(key), select: {} })
+      return row && row.expiresAt.getTime() > now.getTime() ? row : null
+    },
+    async take(key, now) {
+      let row: T
+      try {
+        row = await table.delete({ where: where(key), select: {} })
+      } catch (err) {
+        if (isRecordNotFound(err)) return null
+        throw err
+      }
+      return row.expiresAt.getTime() > now.getTime() ? row : null
+    },
+    async prune({ expiredBefore, keepNewest }) {
+      const expired = await table.deleteMany({ where: { expiresAt: { lte: expiredBefore } } })
+      const overflow = await table.findMany({
+        orderBy: [{ createdAt: 'desc' }, { [keyField]: 'desc' }],
+        skip: keepNewest,
+        select: { [keyField]: true },
+      })
+      if (overflow.length === 0) return expired.count
+      const capped = await table.deleteMany({
+        where: { [keyField]: { in: overflow.map((row: any) => row[keyField]) } },
+      })
+      return expired.count + capped.count
+    },
+  }
+}
+
+/**
+ * An in-memory table answering the delegate calls {@link prismaRecordStore} makes, for specs whose
+ * mocks do not model the code and consent tables themselves.
+ */
+export function fakeRecordTable(keyField: string) {
+  const rows = new Map<string, any>()
+  let sequence = 0
+  // What a `select` of the record's own fields returns: not the key, nor the bookkeeping columns.
+  const selected = (row: any) => {
+    if (!row) return null
+    const { [keyField]: _key, createdAt: _createdAt, sequence: _sequence, ...fields } = row
+    return fields
+  }
+  return {
+    rows,
+    create: jest.fn(async ({ data }: any) => {
+      if (rows.has(data[keyField])) throw Object.assign(new Error('Unique'), { code: 'P2002' })
+      rows.set(data[keyField], { ...data, createdAt: new Date(), sequence: sequence++ })
+      return rows.get(data[keyField])
+    }),
+    findUnique: jest.fn(async ({ where }: any) => selected(rows.get(where[keyField]))),
+    delete: jest.fn(async ({ where }: any) => {
+      const row = rows.get(where[keyField])
+      if (!row)
+        throw Object.assign(new Error('Record to delete does not exist.'), { code: 'P2025' })
+      rows.delete(where[keyField])
+      return selected(row)
+    }),
+    deleteMany: jest.fn(async ({ where }: any) => {
+      let count = 0
+      for (const [key, row] of rows) {
+        const expired = where.expiresAt && row.expiresAt.getTime() <= where.expiresAt.lte.getTime()
+        const listed = where[keyField]?.in?.includes(key)
+        if (expired || listed) {
+          rows.delete(key)
+          count++
+        }
+      }
+      return { count }
+    }),
+    findMany: jest.fn(async ({ skip }: any) =>
+      [...rows.values()]
+        .sort((a, b) => b.sequence - a.sequence)
+        .slice(skip)
+        .map(row => ({ [keyField]: row[keyField] })),
+    ),
+  }
+}
+
 export function createSpecHost(deps: SpecHostDeps): McpOAuthHost<SpecClaims> {
   const { data } = deps
   const apiTokens = deps.apiTokens ?? { generateApiToken: async () => ({ token: '' }) }
@@ -184,6 +279,11 @@ export function createSpecHost(deps: SpecHostDeps): McpOAuthHost<SpecClaims> {
       )
       return result.token
     },
+    codes: prismaRecordStore(data.mcpOAuthCode ?? fakeRecordTable('codeHash'), 'codeHash'),
+    pending: prismaRecordStore(
+      data.mcpOAuthPendingAuthorization ?? fakeRecordTable('idHash'),
+      'idHash',
+    ),
     clients: {
       create: record => data.mcpOAuthClient.create({ data: record, select: CLIENT_SELECT }),
       find: id => data.mcpOAuthClient.findUnique({ where: { id }, select: CLIENT_SELECT }),
