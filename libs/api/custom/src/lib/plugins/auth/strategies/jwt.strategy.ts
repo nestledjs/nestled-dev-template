@@ -19,7 +19,7 @@ import {
 } from '@nestled-template/api/utils'
 import { AuthService } from '../auth.service'
 import { ApiTokensService } from '../../api-tokens/api-tokens.service'
-import type { AuthTokenClaims } from '../auth-token-claims'
+import { type AuthTokenClaims, isSessionCredential } from '../auth-token-claims'
 
 const API_TOKEN_USER_KEY = '__apiTokenUser' as const
 
@@ -99,7 +99,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       return apiTokenUser
     }
 
-    if (!payload?.userId) {
+    // Every token the API signs verifies against the same secret. The 2FA hand-off token, or one
+    // signed for another purpose, must not pass as a session, even before the user lookup.
+    if (!payload?.userId || !isSessionCredential(payload)) {
       throw new UnauthorizedException('Invalid JWT payload.')
     }
     const user = await this.auth.validateUser(payload.userId)
