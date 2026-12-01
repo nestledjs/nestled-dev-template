@@ -106,30 +106,69 @@ function isUnsafeRedirectUri(value: string): boolean {
 /** Which redirect URIs are acceptable beyond `https` and loopback `http`. */
 export interface RedirectUriPolicy {
   /**
-   * Also accept a native app's private-use scheme, in the reverse-domain form RFC 8252 section 7.1
-   * requires (the scheme contains a `.`, such as `com.example.app:/callback`). Default false.
+   * Also accept a native app's private-use scheme (RFC 8252 section 7.1): any scheme that is not
+   * on {@link REFUSED_PRIVATE_USE_SCHEMES} or the script and local-file floor. The reverse-domain
+   * form RFC 8252 recommends (`com.example.app:/callback`) is preferred, but a scheme without a `.`
+   * (`someapp://host/callback`), which some desktop clients use, is accepted too. Default false.
    */
   allowPrivateUseSchemes?: boolean
 }
 
-// RFC 3986 scheme characters, with at least one `.`: a reverse domain name such as
-// `com.example.app` (RFC 8252 section 7.1). URL lowercases the scheme it reports.
-const PRIVATE_USE_SCHEME = /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/
+// RFC 3986 scheme syntax. URL lowercases the scheme it reports.
+const URI_SCHEME = /^[a-z][a-z0-9+.-]*:$/
 
-/** Whether `url`'s scheme is a reverse-domain private-use scheme (RFC 8252 section 7.1). */
+/**
+ * Schemes that are never a native app's own, so never a private-use redirect even when private-use
+ * schemes are allowed: network protocols, browser-internal pages, and messaging handlers, on top of
+ * the script and local-file schemes refused everywhere.
+ */
+export const REFUSED_PRIVATE_USE_SCHEMES: ReadonlySet<string> = new Set([
+  'ftp:',
+  'ftps:',
+  'sftp:',
+  'ws:',
+  'wss:',
+  'gopher:',
+  'ssh:',
+  'telnet:',
+  'smb:',
+  'ldap:',
+  'view-source:',
+  'chrome:',
+  'chrome-extension:',
+  'moz-extension:',
+  'filesystem:',
+  'mailto:',
+  'tel:',
+  'sms:',
+])
+
+/**
+ * Whether `url`'s scheme can be a native app's private-use redirect (RFC 8252 section 7.1): a valid
+ * scheme other than `http`/`https`, not on {@link REFUSED_PRIVATE_USE_SCHEMES} and not a script or
+ * local-file scheme. Reverse-domain (`com.example.app:`) and undotted (`someapp:`) both qualify.
+ */
 export function isPrivateUseScheme(url: URL): boolean {
-  return PRIVATE_USE_SCHEME.test(url.protocol)
+  const scheme = url.protocol
+  return (
+    URI_SCHEME.test(scheme) &&
+    scheme !== 'http:' &&
+    scheme !== 'https:' &&
+    !FORBIDDEN_REDIRECT_SCHEMES.has(scheme) &&
+    !REFUSED_PRIVATE_USE_SCHEMES.has(scheme)
+  )
 }
 
 /**
  * A redirect URI a public client may use: an absolute `https` URI, plain `http` on the loopback
- * interface, or, when `policy.allowPrivateUseSchemes` is set, a reverse-domain private-use scheme
- * (RFC 8252 section 7.1). Everything else is refused: a fragment (any `#`), credentials
+ * interface, or, when `policy.allowPrivateUseSchemes` is set, a native app's private-use scheme
+ * ({@link isPrivateUseScheme}). Always refused: a fragment (any `#`), credentials
  * (`https://good.example@evil.example/`), plain `http` to another host, script and local-file
- * schemes, and any other scheme (`ftp:`, `ws:`, `view-source:`, a private-use scheme without a
- * `.`).
+ * schemes, and the network, browser and messaging schemes in {@link REFUSED_PRIVATE_USE_SCHEMES}
+ * (`ftp:`, `ws:`, `view-source:`, `mailto:`, ...). Without the policy, every scheme but `https` and
+ * loopback `http` is refused.
  *
- * 0.1.0 accepted any scheme but the script and local-file ones; 0.2.0 is an allowlist.
+ * 0.1.0 accepted any scheme but the script and local-file ones.
  */
 export function isAcceptableRedirectUri(value: string, policy: RedirectUriPolicy = {}): boolean {
   // Any `#`, a bare trailing one included (URL reports an empty hash for it): a redirect URI may

@@ -16,6 +16,7 @@ export {
   isClientMetadataDocumentUrl,
   isLoopbackHttp,
   isPrivateUseScheme,
+  REFUSED_PRIVATE_USE_SCHEMES,
   isRegisteredRedirectUri,
   type RedirectUriPolicy,
 } from './lib/mcp-client-metadata'

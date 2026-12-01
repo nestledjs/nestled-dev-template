@@ -232,14 +232,17 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
    */
   resolveBaseUrl?: (req: Request) => string
   /**
-   * Accept native apps' private-use redirect URIs, in the reverse-domain form RFC 8252 section 7.1
-   * requires (`com.example.app:/callback`: the scheme contains a `.`). Default false. It governs
+   * Accept native apps' private-use redirect URIs (RFC 8252 section 7.1): the recommended
+   * reverse-domain form (`com.example.app:/callback`) and undotted schemes some desktop clients use
+   * (`someapp://host/callback`). Default false. It governs
    * every path a redirect URI takes: the default Dynamic Client Registration policy (and the
    * `defaults` a `validateRegistration` hook is handed, and the floor its result is checked
    * against), the `redirect_uris` of a Client ID Metadata Document, and the re-check of the
    * requested `redirect_uri` at /authorize for every client, so a registration stored under 0.1.0
-   * with a private-use URI is refused too while this is false. Other schemes (`ftp:`, `ws:`,
-   * `view-source:`, a scheme without a `.`) are refused either way.
+   * with a private-use URI is refused too while this is false. Network, browser and messaging
+   * schemes (`REFUSED_PRIVATE_USE_SCHEMES`: `ftp:`, `ws:`, `wss:`, `view-source:`, `mailto:`,
+   * `tel:`, `sms:`, ...), script and local-file schemes, fragments and credentials are refused
+   * either way.
    */
   allowPrivateUseRedirectSchemes?: boolean
   /**
@@ -251,7 +254,7 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
    * returns is checked again against `assertRegistrationFloor`, which it cannot relax.
    *
    * Default: `validateMcpClientRegistration(body, { allowPrivateUseSchemes })`: https or loopback
-   * http redirect URIs only (plus reverse-domain private-use schemes when
+   * http redirect URIs only (plus private-use schemes when
    * `allowPrivateUseRedirectSchemes` is set), no fragment or credentials, 1-10 of them, `http(s)`
    * ones normalised, deduplicated, and a `client_name` of at most 100 characters. 0.1.0 also
    * accepted any other non-script scheme; see the README.

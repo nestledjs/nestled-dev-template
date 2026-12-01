@@ -72,21 +72,32 @@ describe('Client ID Metadata Documents', () => {
       expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(true)
     })
 
-    it.each(['com.example.app:/oauth/callback', 'com.example.app://oauth/callback'])(
-      'accepts the reverse-domain private-use scheme %s only when allowed',
-      uri => {
-        expect(isAcceptableRedirectUri(uri)).toBe(false)
-        expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(true)
-      },
-    )
+    it.each([
+      'com.example.app:/oauth/callback',
+      'com.example.app://oauth/callback',
+      'COM.EXAMPLE.APP:/oauth/callback',
+      'example-editor://oauth/callback', // a private-use scheme without a `.`
+      'someapp:/callback',
+    ])('accepts the private-use scheme %s only when allowed', uri => {
+      expect(isAcceptableRedirectUri(uri)).toBe(false)
+      expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(true)
+    })
 
     it.each([
-      'example-editor://oauth/callback', // a private-use scheme without a `.`
       'ftp://client.example.com/cb',
       'ws://127.0.0.1/cb',
       'wss://client.example.com/cb',
       'view-source:https://client.example.com/cb',
       'mailto:someone@example.com',
+      'tel:+15555550100',
+      'sms:+15555550100',
+      'file:///etc/passwd',
+      'data:text/html,x',
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'blob:https://client.example.com/x',
+      'about:blank',
+      'example-editor://oauth/callback#',
       'com.example.app:/oauth#',
       'https://good.example.com@evil.example.com/cb',
       'https://user:pw@client.example.com/cb',

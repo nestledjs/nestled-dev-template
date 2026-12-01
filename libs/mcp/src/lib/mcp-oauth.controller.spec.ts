@@ -1371,15 +1371,70 @@ describe('McpOAuthController', () => {
     })
 
     it.each([
-      'example-editor://oauth/callback',
       'ftp://client.example.com/cb',
       'ws://127.0.0.1/cb',
       'wss://client.example.com/cb',
       'view-source:https://client.example.com/cb',
+      'mailto:someone@example.com',
+      'tel:+15555550100',
+      'sms:+15555550100',
+      'example-editor://user:pw@host/cb',
+      'example-editor://host/cb#frag',
     ])('on: still refuses %s', async uri => {
       ;({ controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
       expect(await registerError(controller, { redirect_uris: [uri] })).toEqual(
         expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+    })
+
+    it('on: accepts an undotted private-use scheme on every path, refused when off', async () => {
+      const undotted = 'example-editor://host/oauth/callback'
+      expect(await registerError(controller, { redirect_uris: [undotted] })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      clientId = storeLegacyClient([undotted])
+      const refused = createResponse()
+      await controller.authorize(
+        authorizeQuery({ redirect_uri: undotted }),
+        requestWith(SESSION_COOKIE),
+        refused,
+      )
+      expect(refused.status).toHaveBeenCalledWith(400)
+
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      const registered = await controller.register({ redirect_uris: [undotted] })
+      expect(registered.redirect_uris).toEqual([undotted])
+      clientId = registered.client_id
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: undotted }),
+      )
+      expect(redirect.protocol).toBe('example-editor:')
+      const tokenRes = await exchange(redirect.searchParams.get('code') as string, {
+        redirect_uri: undotted,
+      })
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+
+      clientId = storeLegacyClient([undotted])
+      await startAuthorization(SESSION_COOKIE, { redirect_uri: undotted })
+    })
+
+    it('keeps a mixed-case scheme as registered, so the same string matches at /authorize and /token', async () => {
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      const sent = 'COM.EXAMPLE.APP:/oauth/callback'
+      const registered = await controller.register({ redirect_uris: [sent] })
+      expect(registered.redirect_uris).toEqual([sent])
+      clientId = registered.client_id
+
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: sent }),
+      )
+      const tokenRes = await exchange(redirect.searchParams.get('code') as string, {
+        redirect_uri: sent,
+      })
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
       )
     })
 

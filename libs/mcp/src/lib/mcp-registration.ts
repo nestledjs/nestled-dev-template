@@ -68,8 +68,8 @@ function utf8Bytes(values: string[]): number {
 
 function acceptedForms(policy: McpRegistrationPolicy): string {
   return policy.allowPrivateUseSchemes
-    ? 'an absolute https URI, http on localhost, 127.0.0.1 or [::1], or a reverse-domain ' +
-        'private-use scheme (com.example.app:/callback), with no fragment or credentials'
+    ? 'an absolute https URI, http on localhost, 127.0.0.1 or [::1], or a native app scheme ' +
+        '(com.example.app:/callback), with no fragment or credentials'
     : 'an absolute https URI, or http on localhost, 127.0.0.1 or [::1], with no fragment or ' +
         'credentials'
 }
@@ -102,7 +102,7 @@ function storedRedirectUri(value: unknown, policy: McpRegistrationPolicy): strin
  *   than {@link MAX_CLIENT_NAME_LENGTH} is refused (`invalid_client_metadata`).
  * - `redirect_uris`: 1 to {@link MAX_REGISTERED_REDIRECT_URIS} strings, each at most
  *   {@link MAX_REDIRECT_URI_LENGTH} characters that {@link isAcceptableRedirectUri} accepts under
- *   `policy` (`https`, loopback `http`, and reverse-domain private-use schemes only with
+ *   `policy` (`https`, loopback `http`, and private-use schemes only with
  *   `allowPrivateUseSchemes`; never a `#` or credentials); `http(s)` ones normalised
  *   (`new URL(uri).toString()`), others kept as given; duplicates dropped; at most
  *   {@link MAX_REDIRECT_URI_BYTES} UTF-8 bytes together. Anything else is `invalid_redirect_uri`.
