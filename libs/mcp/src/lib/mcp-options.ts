@@ -3,6 +3,7 @@ import type { FactoryProvider, ModuleMetadata } from '@nestjs/common'
 import type { Request } from 'express'
 import type { McpAuthContext, McpCallerResolution } from './mcp-auth'
 import type { McpOAuthRecordStore } from './mcp-oauth-store'
+import type { McpClientRegistration, McpDefaultRegistrationValidator } from './mcp-registration'
 
 /** Injection token for the resolved {@link McpModuleOptions}. */
 export const MCP_MODULE_OPTIONS = Symbol('MCP_MODULE_OPTIONS')
@@ -76,7 +77,11 @@ export interface McpStoredAuthCode {
   codeChallenge: string
   codeChallengeMethod: string
   scope: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  /**
+   * The canonical MCP resource URI the token will be bound to (RFC 8707). A row stored without one
+   * (before resource binding existed, or in a table that allows null) is still redeemed: the token
+   * is bound to this endpoint's resource for the request, never issued unbound.
+   */
   resource: string
   expiresAt: Date
 }
@@ -105,7 +110,11 @@ export interface McpStoredPendingAuthorization {
    * arrives from the web app's server, possibly through another host name.
    */
   issuer: string
-  /** The canonical MCP resource URI the token will be bound to (RFC 8707). */
+  /**
+   * The canonical MCP resource URI the token will be bound to (RFC 8707). For a row stored without
+   * `issuer` or `resource`, each falls back to the other (they are the same URI); a row with
+   * neither is answered as expired.
+   */
   resource: string
   expiresAt: Date
 }
@@ -208,6 +217,52 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   resolveCaller?: (req: Request) => McpCallerResolution<TAuth> | Promise<McpCallerResolution<TAuth>>
   /** The app side of the OAuth authorization server. */
   oauth: McpOAuthHost
+  /**
+   * The API's trusted public origin (`https://api.example.com`: scheme, host and port only, no
+   * path; a trailing `/` is allowed) for a request. When given, it is the only source of every URL
+   * the package emits or compares: the discovery documents and issuer, the `resource` a token is
+   * bound to, the `401`/`403` challenge's `resource_metadata`, the login and consent redirects, and
+   * the URL the SDK handler sees. A forged `Host` or `X-Forwarded-Host` then changes none of them.
+   * A value that is not an origin throws (the request fails with 500) rather than falling back.
+   *
+   * Default: the origin the request arrived at (`X-Forwarded-Proto`/`X-Forwarded-Host`, else the
+   * request's protocol and `Host`), as 0.1.0 did, which is only as trustworthy as the proxy in front
+   * of the API. Pass the same function to `requestMcpResource(req, resolveBaseUrl)` where the app's
+   * bearer-token middleware checks a token's binding.
+   */
+  resolveBaseUrl?: (req: Request) => string
+  /**
+   * Accept native apps' private-use redirect URIs (RFC 8252 section 7.1): the recommended
+   * reverse-domain form (`com.example.app:/callback`) and undotted schemes some desktop clients use
+   * (`someapp://host/callback`). Default false. It governs
+   * every path a redirect URI takes: the default Dynamic Client Registration policy (and the
+   * `defaults` a `validateRegistration` hook is handed, and the floor its result is checked
+   * against), the `redirect_uris` of a Client ID Metadata Document, and the re-check of the
+   * requested `redirect_uri` at /authorize for every client, so a registration stored under 0.1.0
+   * with a private-use URI is refused too while this is false. Network, browser and messaging
+   * schemes (`REFUSED_PRIVATE_USE_SCHEMES`: `ftp:`, `ws:`, `wss:`, `view-source:`, `mailto:`,
+   * `tel:`, `sms:`, ...), script and local-file schemes, fragments and credentials are refused
+   * either way.
+   */
+  allowPrivateUseRedirectSchemes?: boolean
+  /**
+   * Checks and normalises a Dynamic Client Registration (`POST /api/mcp/register`, after its
+   * throttle) before it is stored. It receives the request body and the package's default policy
+   * (`validateMcpClientRegistration` bound to `allowPrivateUseRedirectSchemes`, to call and then
+   * narrow), and returns `{ clientName, redirectUris }` or throws. Throw
+   * `McpRegistrationError` (or a Nest `HttpException`) to refuse with a `400`. Whatever it
+   * returns is checked again against `assertRegistrationFloor`, which it cannot relax.
+   *
+   * Default: `validateMcpClientRegistration(body, { allowPrivateUseSchemes })`: https or loopback
+   * http redirect URIs only (plus private-use schemes when
+   * `allowPrivateUseRedirectSchemes` is set), no fragment or credentials, 1-10 of them, `http(s)`
+   * ones normalised, deduplicated, and a `client_name` of at most 100 characters. 0.1.0 also
+   * accepted any other non-script scheme; see the README.
+   */
+  validateRegistration?: (
+    body: Record<string, unknown>,
+    defaults: McpDefaultRegistrationValidator,
+  ) => McpClientRegistration | Promise<McpClientRegistration>
   /**
    * How many days a token issued by /token lives (the response's `expires_in`). Default 90. A
    * function is read for every token, so the value can come from a settings store. Anything but a

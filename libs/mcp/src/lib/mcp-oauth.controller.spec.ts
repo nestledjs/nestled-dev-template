@@ -4,6 +4,13 @@ import { McpOAuthService } from './mcp-oauth.service'
 import { BadRequestException } from '@nestjs/common'
 import { ClientMetadataError, ClientMetadataUnavailableError } from './mcp-client-metadata'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
+import { InMemoryMcpOAuthRecordStore, mcpOAuthKey } from './mcp-oauth-store'
+import type {
+  McpModuleOptions,
+  McpStoredAuthCode,
+  McpStoredPendingAuthorization,
+} from './mcp-options'
+import { McpRegistrationError } from './mcp-registration'
 
 // Obviously fake placeholders: the session "cookie" is never a real token, the JWT service is
 // mocked to map it to claims.
@@ -946,6 +953,7 @@ describe('McpOAuthController', () => {
     })
 
     it('keeps a private-use scheme redirect intact', async () => {
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
       const callback = 'com.example.app:/oauth/callback'
       clientId = (await oauth.registerClient('Native Client', [callback])).clientId
       const res = await decide({
@@ -1176,6 +1184,588 @@ describe('McpOAuthController', () => {
       await controller.token({ grant_type: 'authorization_code' }, res2)
       expect(res2.status).toHaveBeenCalledWith(400)
       expect(res2.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_request' }))
+    })
+  })
+
+  /** A controller over the same mocks with extra module options (0.2.0 seams). */
+  function controllerWith(overrides: Partial<McpModuleOptions>) {
+    const config = { get: jest.fn((key: string) => (key === 'siteUrl' ? siteUrl : undefined)) }
+    const service = new McpOAuthService(
+      createSpecOptions({ data, apiTokens, jwtService, config }, overrides),
+    )
+    return { service, controller: new McpOAuthController(service) }
+  }
+
+  async function registerError(target: McpOAuthController, body: Record<string, unknown>) {
+    const error = await target.register(body).catch(err => err)
+    expect(error).toBeInstanceOf(BadRequestException)
+    return (error as BadRequestException).getResponse()
+  }
+
+  describe('registration policy (0.2.0)', () => {
+    it.each([
+      ['a private-use scheme', ['com.example.app:/oauth/callback']],
+      ['an editor scheme', ['example-editor://oauth/callback']],
+      ['a bare trailing #', ['https://client.example.com/cb#']],
+      ['a fragment', ['https://client.example.com/cb#x']],
+      ['a relative URI', ['/callback']],
+      ['credentials in the URI', ['https://good.example.com@evil.example.com/cb']],
+      ['a non-string entry', [42]],
+      ['an over-long URI', [`https://client.example.com/${'a'.repeat(2048)}`]],
+    ])('refuses %s by default as invalid_redirect_uri', async (_label, uris) => {
+      expect(await registerError(controller, { redirect_uris: uris })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      expect(data.mcpOAuthClient.create).toHaveBeenCalledTimes(1) // only the beforeEach client
+    })
+
+    it('refuses URIs over the total byte budget', async () => {
+      const uris = Array.from(
+        { length: 3 },
+        (_, i) => `https://client.example.com/${i}/${'a'.repeat(1500)}`,
+      )
+      expect(await registerError(controller, { redirect_uris: uris })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+    })
+
+    it('normalises and de-duplicates redirect URIs, and trims the name', async () => {
+      const result = await controller.register({
+        client_name: '  Desktop Client  ',
+        redirect_uris: [
+          'HTTPS://Client.Example.com:443/cb',
+          'https://client.example.com/cb',
+          'http://localhost:8080',
+        ],
+      })
+      expect(result.client_name).toBe('Desktop Client')
+      expect(result.redirect_uris).toEqual([
+        'https://client.example.com/cb',
+        'http://localhost:8080/',
+      ])
+    })
+
+    it('still authorizes the redirect URI in the form the client registered it', async () => {
+      const registered = 'HTTPS://Client.Example.com/cb'
+      clientId = (await controller.register({ redirect_uris: [registered] })).client_id
+      await startAuthorization(SESSION_COOKIE, { redirect_uri: registered })
+    })
+
+    it('refuses a client_name over 100 characters as invalid_client_metadata', async () => {
+      expect(
+        await registerError(controller, {
+          client_name: 'x'.repeat(101),
+          redirect_uris: [REDIRECT_URI],
+        }),
+      ).toEqual(expect.objectContaining({ error: 'invalid_client_metadata' }))
+    })
+
+    it('hands the hook defaults bound to the module option, and checks its result the same way', async () => {
+      const hook = jest.fn((body: Record<string, unknown>, defaults) => defaults(body))
+      const strict = controllerWith({ validateRegistration: hook }).controller
+      const relaxed = controllerWith({
+        validateRegistration: hook,
+        allowPrivateUseRedirectSchemes: true,
+      }).controller
+      const body = { redirect_uris: ['com.example.app:/oauth/callback'] }
+
+      expect(await registerError(strict, body)).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      expect((await relaxed.register(body)).redirect_uris).toEqual([
+        'com.example.app:/oauth/callback',
+      ])
+      // A hook cannot allow a private-use scheme the module option does not.
+      const sneaky = controllerWith({
+        validateRegistration: () => ({ clientName: 'x', redirectUris: ['com.example.app:/cb'] }),
+      }).controller
+      expect(await registerError(sneaky, body)).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+    })
+
+    it('answers a hook McpRegistrationError as a 400 with its code', async () => {
+      const custom = controllerWith({
+        validateRegistration: () => {
+          throw new McpRegistrationError('invalid_client_metadata', 'Not on the allowlist')
+        },
+      }).controller
+      expect(await registerError(custom, { redirect_uris: [REDIRECT_URI] })).toEqual({
+        error: 'invalid_client_metadata',
+        error_description: 'Not on the allowlist',
+      })
+    })
+
+    it.each([
+      ['plain http to a remote host', ['http://client.example.com/cb']],
+      ['a script scheme', ['javascript:alert(1)']],
+      ['a fragment', ['https://client.example.com/cb#x']],
+      ['no URIs', []],
+      ['too many URIs', Array.from({ length: 11 }, (_, i) => `https://c.example.com/${i}`)],
+    ])('refuses %s even when the hook returns it', async (_label, redirectUris) => {
+      const custom = controllerWith({
+        validateRegistration: () => ({ clientName: 'Hooked', redirectUris }),
+      }).controller
+      expect(await registerError(custom, { redirect_uris: redirectUris })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      expect(data.mcpOAuthClient.create).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('allowPrivateUseRedirectSchemes (0.2.0)', () => {
+    const NATIVE = 'com.example.app:/oauth/callback'
+
+    /** A registration stored by 0.1.0, which accepted private-use schemes by default. */
+    function storeLegacyClient(redirectUris: string[]): string {
+      const id = 'b'.repeat(32)
+      data.mcpOAuthClient.rows.set(id, { id, clientName: 'Native Client', redirectUris })
+      return id
+    }
+
+    it('off (the default): refuses a private-use redirect on every path', async () => {
+      // DCR
+      expect(await registerError(controller, { redirect_uris: [NATIVE] })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      // A 0.1.0-era stored registration
+      clientId = storeLegacyClient([NATIVE])
+      const stored = createResponse()
+      await controller.authorize(
+        authorizeQuery({ redirect_uri: NATIVE }),
+        requestWith(SESSION_COOKIE),
+        stored,
+      )
+      expect(stored.status).toHaveBeenCalledWith(400)
+      // A Client ID Metadata Document client, refused before its document is fetched
+      clientId = CIMD_CLIENT_ID
+      const resolve = jest.spyOn((oauth as any).clientMetadata, 'resolve')
+      const cimd = createResponse()
+      await controller.authorize(
+        authorizeQuery({ redirect_uri: NATIVE }),
+        requestWith(SESSION_COOKIE),
+        cimd,
+      )
+      expect(cimd.status).toHaveBeenCalledWith(400)
+      expect(resolve).not.toHaveBeenCalled()
+      expect(stored.redirect).not.toHaveBeenCalled()
+      expect(cimd.redirect).not.toHaveBeenCalled()
+    })
+
+    it('on: allows a reverse-domain private-use redirect on every path', async () => {
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      expect((await controller.register({ redirect_uris: [NATIVE] })).redirect_uris).toEqual([
+        NATIVE,
+      ])
+
+      clientId = storeLegacyClient([NATIVE])
+      await startAuthorization(SESSION_COOKIE, { redirect_uri: NATIVE })
+
+      clientId = CIMD_CLIENT_ID
+      jest.spyOn((oauth as any).clientMetadata, 'resolve').mockResolvedValue({
+        clientId: CIMD_CLIENT_ID,
+        clientName: 'Native Client',
+        redirectUris: [NATIVE],
+      })
+      await startAuthorization(SESSION_COOKIE, { redirect_uri: NATIVE })
+    })
+
+    it.each([
+      'ftp://client.example.com/cb',
+      'ws://127.0.0.1/cb',
+      'wss://client.example.com/cb',
+      'view-source:https://client.example.com/cb',
+      'mailto:someone@example.com',
+      'tel:+15555550100',
+      'sms:+15555550100',
+      'example-editor://user:pw@host/cb',
+      'example-editor://host/cb#frag',
+    ])('on: still refuses %s', async uri => {
+      ;({ controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      expect(await registerError(controller, { redirect_uris: [uri] })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+    })
+
+    it('on: accepts an undotted private-use scheme on every path, refused when off', async () => {
+      const undotted = 'example-editor://host/oauth/callback'
+      expect(await registerError(controller, { redirect_uris: [undotted] })).toEqual(
+        expect.objectContaining({ error: 'invalid_redirect_uri' }),
+      )
+      clientId = storeLegacyClient([undotted])
+      const refused = createResponse()
+      await controller.authorize(
+        authorizeQuery({ redirect_uri: undotted }),
+        requestWith(SESSION_COOKIE),
+        refused,
+      )
+      expect(refused.status).toHaveBeenCalledWith(400)
+
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      const registered = await controller.register({ redirect_uris: [undotted] })
+      expect(registered.redirect_uris).toEqual([undotted])
+      clientId = registered.client_id
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: undotted }),
+      )
+      expect(redirect.protocol).toBe('example-editor:')
+      const tokenRes = await exchange(redirect.searchParams.get('code') as string, {
+        redirect_uri: undotted,
+      })
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+
+      clientId = storeLegacyClient([undotted])
+      await startAuthorization(SESSION_COOKIE, { redirect_uri: undotted })
+    })
+
+    it('keeps a mixed-case scheme as registered, so the same string matches at /authorize and /token', async () => {
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      const sent = 'COM.EXAMPLE.APP:/oauth/callback'
+      const registered = await controller.register({ redirect_uris: [sent] })
+      expect(registered.redirect_uris).toEqual([sent])
+      clientId = registered.client_id
+
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: sent }),
+      )
+      const tokenRes = await exchange(redirect.searchParams.get('code') as string, {
+        redirect_uri: sent,
+      })
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+    })
+
+    it('stores a private-use URI as sent, so the exact string matches at /authorize and /token', async () => {
+      ;({ service: oauth, controller } = controllerWith({ allowPrivateUseRedirectSchemes: true }))
+      const sent = 'com.Example.App://Cb/a b'
+      const registered = await controller.register({ redirect_uris: [sent] })
+      expect(registered.redirect_uris).toEqual([sent])
+      clientId = registered.client_id
+
+      const redirect = await approve(
+        await startAuthorization(SESSION_COOKIE, { redirect_uri: sent }),
+      )
+      const tokenRes = await exchange(redirect.searchParams.get('code') as string, {
+        redirect_uri: sent,
+      })
+      expect(tokenRes.status).not.toHaveBeenCalled()
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+    })
+  })
+
+  describe('resolveBaseUrl (0.2.0)', () => {
+    const TRUSTED = 'https://api.example.com'
+    const FORGED = {
+      host: 'evil.example.net',
+      'x-forwarded-host': 'evil.example.net',
+      'x-forwarded-proto': 'http',
+    } as Record<string, string>
+
+    /** A request whose Host and X-Forwarded-* all name an attacker's host. */
+    const forgedRequest = (cookie?: string) =>
+      ({
+        cookies: cookie ? { __session: cookie } : {},
+        protocol: 'http',
+        get: (name: string) => FORGED[name.toLowerCase()],
+      }) as never
+
+    let trusted: McpOAuthController
+
+    beforeEach(() => {
+      trusted = controllerWith({ resolveBaseUrl: () => `${TRUSTED}/` }).controller
+    })
+
+    it('keeps every discovery URL on the trusted origin', () => {
+      const req = forgedRequest()
+      const metadata = trusted.getOidcConfig(req)
+      for (const value of Object.values(metadata)) {
+        if (typeof value === 'string' && value.includes('://')) {
+          expect(value.startsWith(`${TRUSTED}/api/mcp`)).toBe(true)
+        }
+      }
+      expect(trusted.getOAuthServerMetadata(req)).toEqual(metadata)
+      expect(trusted.getProtectedResourceMetadata(req)).toEqual({
+        resource: MCP_BASE,
+        authorization_servers: [MCP_BASE],
+        bearer_methods_supported: ['header'],
+      })
+    })
+
+    it('sends a signed-out user back to the trusted /authorize', async () => {
+      const res = createResponse()
+      await trusted.authorize(authorizeQuery(), forgedRequest(), res)
+      const back = new URL(
+        new URL(res.redirect.mock.calls[0][0]).searchParams.get('redirect') as string,
+      )
+      expect(back.origin).toBe(TRUSTED)
+    })
+
+    it('accepts resource= naming the trusted endpoint and refuses the forged one', async () => {
+      const refused = createResponse()
+      await trusted.authorize(
+        authorizeQuery({ resource: 'http://evil.example.net/api/mcp' }),
+        forgedRequest(SESSION_COOKIE),
+        refused,
+      )
+      expect(refused.status).toHaveBeenCalledWith(400)
+      expect(refused.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: 'invalid_target' }),
+      )
+    })
+
+    it('binds the issuer, the code and the token to the trusted endpoint', async () => {
+      const started = createResponse()
+      await trusted.authorize(authorizeQuery(), forgedRequest(SESSION_COOKIE), started)
+      const requestId = new URL(started.redirect.mock.calls[0][0]).searchParams.get(
+        'request',
+      ) as string
+      const shown = createResponse()
+      await trusted.getPendingAuthorization(requestId, forgedRequest(SESSION_COOKIE), shown)
+      const { csrfToken } = shown.json.mock.calls[0][0]
+      const decided = createResponse()
+      await trusted.decideAuthorization(
+        {
+          request: requestId,
+          csrf_token: csrfToken,
+          decision: 'approve',
+          organization_id: 'org-123',
+        },
+        forgedRequest(SESSION_COOKIE),
+        decided,
+      )
+      const redirect = new URL(decided.json.mock.calls[0][0].redirect_to)
+      expect(redirect.searchParams.get('iss')).toBe(MCP_BASE)
+
+      const tokenRes = createResponse()
+      await trusted.token(
+        {
+          grant_type: 'authorization_code',
+          code: redirect.searchParams.get('code') as string,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        },
+        tokenRes,
+        forgedRequest(),
+      )
+      expect(apiTokens.generateApiToken).toHaveBeenCalledWith('user-123', expect.anything(), 3, {
+        resource: MCP_BASE,
+      })
+    })
+
+    it('fails closed when the resolver returns something other than an origin', () => {
+      const broken = controllerWith({ resolveBaseUrl: () => 'https://api.example.com/api' })
+      expect(() => broken.controller.getOidcConfig(forgedRequest())).toThrow(/origin only/)
+    })
+
+    it('keeps 0.1.0 behaviour without the option: the request origin is used', () => {
+      expect(controller.getProtectedResourceMetadata(forgedRequest())).toEqual(
+        expect.objectContaining({ resource: 'http://evil.example.net/api/mcp' }),
+      )
+    })
+  })
+
+  describe('authorization codes are single use, even when an exchange fails', () => {
+    it.each([
+      [
+        'a wrong code_verifier',
+        { code_verifier: 'fake-wrong-verifier-000000000000000000000000000' },
+      ],
+      ['a redirect_uri mismatch', { redirect_uri: 'https://client.example.com/other' }],
+      ['another client_id', { client_id: 'f'.repeat(32) }],
+    ])('burns the code on %s, so a correct retry is refused', async (_label, wrong) => {
+      const code = (await approve(await startAuthorization())).searchParams.get('code') as string
+
+      const failed = await exchange(code, wrong)
+      expect(failed.status).toHaveBeenCalledWith(400)
+
+      const retry = await exchange(code)
+      expect(retry.status).toHaveBeenCalledWith(400)
+      expect(retry.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_grant' }))
+      expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('redirect_uri is re-checked at /authorize', () => {
+    it('refuses a stored registration URI that registration would refuse', async () => {
+      const id = 'a'.repeat(32)
+      data.mcpOAuthClient.rows.set(id, {
+        id,
+        clientName: 'Stored by older code',
+        redirectUris: ['http://client.example.com/cb'],
+      })
+      clientId = id
+
+      const res = createResponse()
+      await controller.authorize(
+        authorizeQuery({ redirect_uri: 'http://client.example.com/cb' }),
+        requestWith(SESSION_COOKIE),
+        res,
+      )
+
+      expect(res.status).toHaveBeenCalledWith(400)
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          error: 'invalid_request',
+          error_description: 'Unacceptable redirect_uri',
+        }),
+      )
+      expect(res.redirect).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('records stored without a resource (written before binding existed)', () => {
+    let codes: InMemoryMcpOAuthRecordStore<McpStoredAuthCode>
+    let pending: InMemoryMcpOAuthRecordStore<McpStoredPendingAuthorization>
+    let legacy: McpOAuthController
+
+    beforeEach(() => {
+      codes = new InMemoryMcpOAuthRecordStore()
+      pending = new InMemoryMcpOAuthRecordStore()
+      const config = { get: jest.fn((key: string) => (key === 'siteUrl' ? siteUrl : undefined)) }
+      const options = createSpecOptions({ data, apiTokens, jwtService, config })
+      options.oauth = { ...options.oauth, codes, pending }
+      legacy = new McpOAuthController(new McpOAuthService(options))
+    })
+
+    function legacyCode(overrides: Partial<McpStoredAuthCode> = {}): McpStoredAuthCode {
+      return {
+        userId: 'user-123',
+        authGeneration: 3,
+        organizationId: null,
+        clientId,
+        redirectUri: REDIRECT_URI,
+        codeChallenge: CHALLENGE,
+        codeChallengeMethod: 'S256',
+        scope: 'openid',
+        resource: null as unknown as string,
+        expiresAt: new Date(Date.now() + 60_000),
+        ...overrides,
+      }
+    }
+
+    function legacyPending(
+      overrides: Partial<McpStoredPendingAuthorization>,
+    ): McpStoredPendingAuthorization {
+      return {
+        csrfToken: 'fake-csrf',
+        userId: 'user-123',
+        sessionId: 'session-1',
+        authGeneration: 3,
+        clientId,
+        clientName: 'Some MCP Client',
+        redirectUri: REDIRECT_URI,
+        state: 'state-123',
+        codeChallenge: CHALLENGE,
+        scope: 'openid',
+        requestedOrganizationId: null,
+        issuer: MCP_BASE,
+        resource: null as unknown as string,
+        expiresAt: new Date(Date.now() + 60_000),
+        ...overrides,
+      }
+    }
+
+    it('redeems a code with no resource, binding the token to this endpoint', async () => {
+      await codes.create(mcpOAuthKey('legacy-code'), legacyCode())
+      const res = createResponse()
+      await legacy.token(
+        {
+          grant_type: 'authorization_code',
+          code: 'legacy-code',
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        },
+        res,
+        requestWith(),
+      )
+
+      expect(res.status).not.toHaveBeenCalled()
+      expect(apiTokens.generateApiToken).toHaveBeenCalledWith('user-123', expect.anything(), 3, {
+        resource: MCP_BASE,
+      })
+    })
+
+    it('refuses a resource= that is not this endpoint for such a code', async () => {
+      await codes.create(mcpOAuthKey('legacy-code'), legacyCode())
+      const res = createResponse()
+      await legacy.token(
+        {
+          grant_type: 'authorization_code',
+          code: 'legacy-code',
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+          resource: 'https://other.example.com/api/mcp',
+        },
+        res,
+        requestWith(),
+      )
+
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_target' }))
+      expect(apiTokens.generateApiToken).not.toHaveBeenCalled()
+    })
+
+    it('approves a consent request with no resource, binding its code to the issuer', async () => {
+      await pending.create(mcpOAuthKey('legacy-request'), legacyPending({}))
+      const res = createResponse()
+      await legacy.decideAuthorization(
+        {
+          request: 'legacy-request',
+          csrf_token: 'fake-csrf',
+          decision: 'approve',
+          organization_id: 'org-123',
+        },
+        requestWith(SESSION_COOKIE),
+        res,
+      )
+
+      const redirect = new URL(res.json.mock.calls[0][0].redirect_to)
+      expect(redirect.searchParams.get('iss')).toBe(MCP_BASE)
+      const code = redirect.searchParams.get('code') as string
+      const stored = await codes.find(mcpOAuthKey(code), new Date())
+      expect(stored?.resource).toBe(MCP_BASE)
+    })
+
+    it('uses the resource as the issuer for a consent request stored without one', async () => {
+      await pending.create(
+        mcpOAuthKey('legacy-request'),
+        legacyPending({ issuer: null as unknown as string, resource: MCP_BASE }),
+      )
+      const res = createResponse()
+      await legacy.decideAuthorization(
+        { request: 'legacy-request', csrf_token: 'fake-csrf', decision: 'deny' },
+        requestWith(SESSION_COOKIE),
+        res,
+      )
+      expect(new URL(res.json.mock.calls[0][0].redirect_to).searchParams.get('iss')).toBe(MCP_BASE)
+    })
+
+    it('answers a consent request with neither issuer nor resource as expired', async () => {
+      await pending.create(
+        mcpOAuthKey('legacy-request'),
+        legacyPending({ issuer: null as unknown as string }),
+      )
+      const res = createResponse()
+      await legacy.decideAuthorization(
+        {
+          request: 'legacy-request',
+          csrf_token: 'fake-csrf',
+          decision: 'approve',
+          organization_id: 'org-123',
+        },
+        requestWith(SESSION_COOKIE),
+        res,
+      )
+      expect(res.status).toHaveBeenCalledWith(400)
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'invalid_request' }))
+      expect(codes.size).toBe(0)
     })
   })
 })

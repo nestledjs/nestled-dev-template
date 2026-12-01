@@ -1,6 +1,6 @@
 {
   "name": "@nestledjs/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Remote MCP server for NestJS: stateless Streamable HTTP endpoint for both protocol eras, plus an OAuth authorization server, with the app supplying tools and accounts",
   "main": "./index.js",
   "types": "./index.d.ts",

@@ -67,9 +67,53 @@ describe('Client ID Metadata Documents', () => {
       'http://localhost:8080/callback',
       'http://127.0.0.1/callback',
       'http://[::1]:9000/callback',
-      'cursor://example.app/oauth/callback',
     ])('accepts %s', uri => {
       expect(isAcceptableRedirectUri(uri)).toBe(true)
+      expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(true)
+    })
+
+    it.each([
+      'com.example.app:/oauth/callback',
+      'com.example.app://oauth/callback',
+      'COM.EXAMPLE.APP:/oauth/callback',
+      'example-editor://oauth/callback', // a private-use scheme without a `.`
+      'someapp:/callback',
+    ])('accepts the private-use scheme %s only when allowed', uri => {
+      expect(isAcceptableRedirectUri(uri)).toBe(false)
+      expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(true)
+    })
+
+    it.each([
+      'ftp://client.example.com/cb',
+      'ws://127.0.0.1/cb',
+      'wss://client.example.com/cb',
+      'view-source:https://client.example.com/cb',
+      'mailto:someone@example.com',
+      'tel:+15555550100',
+      'sms:+15555550100',
+      'ms-msdt:/id PCWDiagnostic',
+      'MS-Settings:privacy',
+      'search-ms:query=x',
+      'ms-appinstaller:?source=https://client.example.com/a',
+      'itms-services://?action=download-manifest&url=https://client.example.com/m.plist',
+      'intent://cb',
+      'android-app://com.example/cb',
+      'content://com.example/cb',
+      'jar:https://client.example.com/a.jar!/x',
+      'FTP://client.example.com/cb',
+      'file:///etc/passwd',
+      'data:text/html,x',
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'blob:https://client.example.com/x',
+      'about:blank',
+      'example-editor://oauth/callback#',
+      'com.example.app:/oauth#',
+      'https://good.example.com@evil.example.com/cb',
+      'https://user:pw@client.example.com/cb',
+    ])('rejects %s even when private-use schemes are allowed', uri => {
+      expect(isAcceptableRedirectUri(uri)).toBe(false)
+      expect(isAcceptableRedirectUri(uri, { allowPrivateUseSchemes: true })).toBe(false)
     })
 
     it.each([
@@ -79,7 +123,6 @@ describe('Client ID Metadata Documents', () => {
       'file:///etc/passwd',
       'https://client.example.com/callback#frag',
       'https://client.example.com/callback#',
-      'cursor://example.app/oauth#',
       'not a url',
     ])('rejects %s', uri => {
       expect(isAcceptableRedirectUri(uri)).toBe(false)
@@ -140,6 +183,26 @@ describe('Client ID Metadata Documents', () => {
       })
     })
 
+    it('drops listed private-use URIs this server does not take, keeping the rest', () => {
+      const raw = JSON.stringify(
+        validDocument({
+          redirect_uris: ['com.example.app:/cb', 'https://client.example.com/callback'],
+        }),
+      )
+      expect(parseClientMetadataDocument(CLIENT_ID, raw).redirectUris).toEqual([
+        'https://client.example.com/callback',
+      ])
+      expect(
+        parseClientMetadataDocument(CLIENT_ID, raw, { allowPrivateUseSchemes: true }).redirectUris,
+      ).toEqual(['com.example.app:/cb', 'https://client.example.com/callback'])
+      expect(() =>
+        parseClientMetadataDocument(
+          CLIENT_ID,
+          JSON.stringify(validDocument({ redirect_uris: ['com.example.app:/cb'] })),
+        ),
+      ).toThrow(ClientMetadataError)
+    })
+
     it.each([
       ['invalid JSON', '{'],
       ['a non-object', '[]'],
@@ -152,6 +215,20 @@ describe('Client ID Metadata Documents', () => {
       [
         'an unsafe redirect_uri',
         JSON.stringify(validDocument({ redirect_uris: ['http://evil.example.com/cb'] })),
+      ],
+      [
+        'an unsafe redirect_uri beside a good one',
+        JSON.stringify(
+          validDocument({
+            redirect_uris: ['https://client.example.com/callback', 'javascript:alert(1)'],
+          }),
+        ),
+      ],
+      [
+        'a redirect_uri with credentials',
+        JSON.stringify(
+          validDocument({ redirect_uris: ['https://good.example.com@evil.example.com/cb'] }),
+        ),
       ],
       [
         'a confidential auth method',

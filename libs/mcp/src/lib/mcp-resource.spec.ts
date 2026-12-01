@@ -2,8 +2,10 @@ import {
   canonicalResource,
   firstForwardedValue,
   isSameResource,
+  mcpPublicOrigin,
   requestMcpResource,
   requestOrigin,
+  trustedMcpOrigin,
 } from './mcp-resource'
 
 describe('MCP resource indicators', () => {
@@ -72,5 +74,47 @@ describe('MCP resource indicators', () => {
     }
     expect(requestOrigin(chained)).toBe('https://api.example.com')
     expect(requestMcpResource(chained)).toBe('https://api.example.com/api/mcp')
+  })
+
+  describe('a trusted origin (resolveBaseUrl)', () => {
+    const forged = {
+      protocol: 'http',
+      get: (n: string) =>
+        ({
+          'x-forwarded-proto': 'http',
+          'x-forwarded-host': 'evil.example.net',
+          host: 'evil.example.net',
+        })[n],
+    }
+
+    it('ignores Host and X-Forwarded-* when a resolver is given', () => {
+      const resolve = () => 'https://API.example.com/'
+      expect(mcpPublicOrigin(forged, resolve)).toBe('https://api.example.com')
+      expect(requestMcpResource(forged, resolve)).toBe('https://api.example.com/api/mcp')
+      expect(requestMcpResource(forged)).toBe('http://evil.example.net/api/mcp')
+    })
+
+    it.each([
+      ['https://api.example.com', 'https://api.example.com'],
+      ['https://api.example.com/', 'https://api.example.com'],
+      [' http://localhost:3000 ', 'http://localhost:3000'],
+      ['https://api.example.com:443', 'https://api.example.com'],
+    ])('accepts the origin %s', (value, expected) => {
+      expect(trustedMcpOrigin(value)).toBe(expected)
+    })
+
+    it.each([
+      'https://api.example.com/api',
+      'https://api.example.com/?x=1',
+      'https://api.example.com/#',
+      'https://user:pw@api.example.com',
+      'ftp://api.example.com',
+      'api.example.com',
+      '',
+      undefined,
+    ])('refuses %s, never falling back to the request', value => {
+      expect(() => trustedMcpOrigin(value)).toThrow(/origin only/)
+      expect(() => mcpPublicOrigin(forged, () => value as string)).toThrow(/origin only/)
+    })
   })
 })
