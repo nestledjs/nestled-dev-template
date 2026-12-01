@@ -92,19 +92,52 @@ function normalisedHttpUri(value: string): string | null {
 }
 
 /**
- * A redirect URI a public client may register: HTTPS, plain HTTP on the loopback interface, or a
- * native app's private-use scheme (RFC 8252 section 7.1, e.g. an editor's own `scheme://`). Plain
- * HTTP to any other host, and script or local-file schemes, are refused.
+ * A redirect URI that is never acceptable, whatever the policy: unparseable, with a fragment or
+ * credentials, plain `http` to a host other than loopback, or a script or local-file scheme.
  */
-export function isAcceptableRedirectUri(value: string): boolean {
+function isUnsafeRedirectUri(value: string): boolean {
+  if (value.includes('#')) return true
+  const url = parseUrl(value)
+  if (!url || FORBIDDEN_REDIRECT_SCHEMES.has(url.protocol)) return true
+  if (url.username || url.password) return true
+  return url.protocol === 'http:' && !isLoopbackHttp(url)
+}
+
+/** Which redirect URIs are acceptable beyond `https` and loopback `http`. */
+export interface RedirectUriPolicy {
+  /**
+   * Also accept a native app's private-use scheme, in the reverse-domain form RFC 8252 section 7.1
+   * requires (the scheme contains a `.`, such as `com.example.app:/callback`). Default false.
+   */
+  allowPrivateUseSchemes?: boolean
+}
+
+// RFC 3986 scheme characters, with at least one `.`: a reverse domain name such as
+// `com.example.app` (RFC 8252 section 7.1). URL lowercases the scheme it reports.
+const PRIVATE_USE_SCHEME = /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/
+
+/** Whether `url`'s scheme is a reverse-domain private-use scheme (RFC 8252 section 7.1). */
+export function isPrivateUseScheme(url: URL): boolean {
+  return PRIVATE_USE_SCHEME.test(url.protocol)
+}
+
+/**
+ * A redirect URI a public client may use: an absolute `https` URI, plain `http` on the loopback
+ * interface, or, when `policy.allowPrivateUseSchemes` is set, a reverse-domain private-use scheme
+ * (RFC 8252 section 7.1). Everything else is refused: a fragment (any `#`), credentials
+ * (`https://good.example@evil.example/`), plain `http` to another host, script and local-file
+ * schemes, and any other scheme (`ftp:`, `ws:`, `view-source:`, a private-use scheme without a
+ * `.`).
+ *
+ * 0.1.0 accepted any scheme but the script and local-file ones; 0.2.0 is an allowlist.
+ */
+export function isAcceptableRedirectUri(value: string, policy: RedirectUriPolicy = {}): boolean {
   // Any `#`, a bare trailing one included (URL reports an empty hash for it): a redirect URI may
   // not carry a fragment (RFC 6749 section 3.1.2).
-  if (value.includes('#')) return false
-  const url = parseUrl(value)
-  if (!url) return false
-  if (FORBIDDEN_REDIRECT_SCHEMES.has(url.protocol)) return false
-  if (url.protocol === 'http:') return isLoopbackHttp(url)
-  return true
+  if (typeof value !== 'string' || isUnsafeRedirectUri(value)) return false
+  const url = new URL(value)
+  if (url.protocol === 'https:' || url.protocol === 'http:') return true
+  return policy.allowPrivateUseSchemes === true && isPrivateUseScheme(url)
 }
 
 /**
@@ -345,7 +378,11 @@ export function createPinnedFetcher(request: RequestFunction = httpsRequest): Pi
 }
 
 /** Checks a fetched document against the URL it was fetched from. */
-export function parseClientMetadataDocument(clientId: string, raw: string): ClientMetadataDocument {
+export function parseClientMetadataDocument(
+  clientId: string,
+  raw: string,
+  policy: RedirectUriPolicy = {},
+): ClientMetadataDocument {
   let doc: unknown
   try {
     doc = JSON.parse(raw)
@@ -363,12 +400,19 @@ export function parseClientMetadataDocument(clientId: string, raw: string): Clie
   if (typeof clientName !== 'string' || clientName.trim() === '') {
     throw new ClientMetadataError('Client metadata document has no client_name')
   }
-  const redirectUris = fields['redirect_uris']
+  const listed = fields['redirect_uris']
   if (
-    !Array.isArray(redirectUris) ||
-    redirectUris.length === 0 ||
-    !redirectUris.every(uri => typeof uri === 'string' && isAcceptableRedirectUri(uri))
+    !Array.isArray(listed) ||
+    !listed.every(uri => typeof uri === 'string' && !isUnsafeRedirectUri(uri))
   ) {
+    throw new ClientMetadataError('Client metadata document has no acceptable redirect_uris')
+  }
+  // A document is shared by every server a client talks to, so it may list a scheme this server
+  // does not take (a private-use scheme without the opt-in, say). Those entries are dropped, not
+  // fatal; an unsafe entry (above) still refuses the whole document, as in 0.1.0. The requested
+  // redirect is checked against the server's own policy at /authorize as well.
+  const redirectUris = (listed as string[]).filter(uri => isAcceptableRedirectUri(uri, policy))
+  if (redirectUris.length === 0) {
     throw new ClientMetadataError('Client metadata document has no acceptable redirect_uris')
   }
   // Only public clients are supported: the token endpoint authenticates no client secret or key.
@@ -378,7 +422,7 @@ export function parseClientMetadataDocument(clientId: string, raw: string): Clie
       `Unsupported token_endpoint_auth_method: ${JSON.stringify(authMethod)}`,
     )
   }
-  return { clientId, clientName, redirectUris: redirectUris as string[] }
+  return { clientId, clientName, redirectUris }
 }
 
 interface CacheEntry {
@@ -398,6 +442,7 @@ export class ClientMetadataResolver {
     private readonly fetchDocument: PinnedFetcher = createPinnedFetcher(),
     private readonly resolveHostname: HostResolver = createBoundedLookup(),
     private readonly now: () => number = Date.now,
+    private readonly policy: RedirectUriPolicy = {},
   ) {}
 
   async resolve(clientId: string): Promise<ClientMetadataDocument> {
@@ -413,7 +458,7 @@ export class ClientMetadataResolver {
     // Resolve once. The connection below goes to the address checked here, not to a second lookup.
     const address = await this.checkedAddress(bareHostname(url))
     const fetched = await this.fetchFrom(url, address)
-    const document = parseClientMetadataDocument(clientId, fetched.body)
+    const document = parseClientMetadataDocument(clientId, fetched.body, this.policy)
 
     const lifetime = cacheLifetimeMs(fetched.cacheControl)
     if (lifetime > 0) {

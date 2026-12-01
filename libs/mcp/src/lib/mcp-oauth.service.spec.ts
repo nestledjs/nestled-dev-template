@@ -104,7 +104,7 @@ describe('McpOAuthService', () => {
       const client = await service.registerClient(`  ${'x'.repeat(500)}  `, [
         'https://a.example.com/cb',
       ])
-      expect(client.clientName).toHaveLength(200)
+      expect(client.clientName).toHaveLength(100)
       expect((await service.registerClient('   ', ['https://a.example.com/cb'])).clientName).toBe(
         'MCP Client',
       )
@@ -119,7 +119,7 @@ describe('McpOAuthService', () => {
       )
       expect(client.clientName).toBe('Good App Name txt.exe')
       expect(sanitizeClientName('\u0000\u001b\u007f\u009f')).toBe('MCP Client')
-      expect(sanitizeClientName(`${'x'.repeat(199)}\u0000y`)).toBe('x'.repeat(199))
+      expect(sanitizeClientName(`${'x'.repeat(99)}\u0000y`)).toBe('x'.repeat(99))
       expect(sanitizeClientName('Plain name, accents é and emoji 🙂')).toBe(
         'Plain name, accents é and emoji 🙂',
       )
@@ -136,7 +136,7 @@ describe('McpOAuthService', () => {
         cimdUrl,
         'https://client.example.com/callback',
       )
-      expect(client.clientName).toBe(`Example Client${'!'.repeat(186)}`)
+      expect(client.clientName).toBe(`Example Client${'!'.repeat(86)}`)
     })
   })
 
@@ -337,9 +337,11 @@ describe('McpOAuthService', () => {
       expect(service.validateRedirectUris(['https://app.example.com/cb'])).toEqual([
         'https://app.example.com/cb',
       ])
-      expect(
-        service.validateRedirectUris(['http://localhost:8080/cb', 'cursor://example.app/oauth']),
-      ).toEqual(['http://localhost:8080/cb', 'cursor://example.app/oauth'])
+      expect(service.validateRedirectUris(['http://localhost:8080/cb'])).toEqual([
+        'http://localhost:8080/cb',
+      ])
+      // A private-use scheme only with allowPrivateUseRedirectSchemes (see Redirect URI safety).
+      expect(service.validateRedirectUris(['com.example.app:/oauth'])).toBeNull()
       expect(service.validateRedirectUris([])).toBeNull()
       expect(service.validateRedirectUris(undefined)).toBeNull()
       expect(service.validateRedirectUris(['http://app.example.com/cb'])).toBeNull()
@@ -738,16 +740,27 @@ describe('McpOAuthService', () => {
 
   describe('Redirect URI safety', () => {
     // #64: the acceptable-form rule moved to validateRedirectUris (DCR) and precheckClient.
-    it.each(['https://example.com/cb', 'http://127.0.0.1:3333/cb', 'cursor://anysphere/cb'])(
-      'should accept %s',
-      uri => expect(service.validateRedirectUris([uri])).toEqual([uri]),
+    it.each(['https://example.com/cb', 'http://127.0.0.1:3333/cb'])('should accept %s', uri =>
+      expect(service.validateRedirectUris([uri])).toEqual([uri]),
     )
+
+    it('should accept a reverse-domain private-use scheme only with the module option', () => {
+      const relaxed = new McpOAuthService(
+        createSpecOptions({ data: {} }, { allowPrivateUseRedirectSchemes: true }),
+      )
+      expect(service.validateRedirectUris(['com.example.app:/cb'])).toBeNull()
+      expect(relaxed.validateRedirectUris(['com.example.app:/cb'])).toEqual(['com.example.app:/cb'])
+      expect(relaxed.validateRedirectUris(['example-editor://cb'])).toBeNull()
+    })
 
     it.each([
       'javascript:alert(1)',
       'data:text/html,x',
       'about:blank',
       'not a url',
+      'example-editor://cb',
+      'ftp://example.com/cb',
+      'https://good.example.com@evil.example.com/cb',
       'https://example.com/cb#frag',
     ])('should refuse %s', uri => expect(service.validateRedirectUris([uri])).toBeNull())
   })

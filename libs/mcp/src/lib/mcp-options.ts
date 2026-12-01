@@ -232,16 +232,29 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
    */
   resolveBaseUrl?: (req: Request) => string
   /**
+   * Accept native apps' private-use redirect URIs, in the reverse-domain form RFC 8252 section 7.1
+   * requires (`com.example.app:/callback`: the scheme contains a `.`). Default false. It governs
+   * every path a redirect URI takes: the default Dynamic Client Registration policy (and the
+   * `defaults` a `validateRegistration` hook is handed, and the floor its result is checked
+   * against), the `redirect_uris` of a Client ID Metadata Document, and the re-check of the
+   * requested `redirect_uri` at /authorize for every client, so a registration stored under 0.1.0
+   * with a private-use URI is refused too while this is false. Other schemes (`ftp:`, `ws:`,
+   * `view-source:`, a scheme without a `.`) are refused either way.
+   */
+  allowPrivateUseRedirectSchemes?: boolean
+  /**
    * Checks and normalises a Dynamic Client Registration (`POST /api/mcp/register`, after its
    * throttle) before it is stored. It receives the request body and the package's default policy
-   * (`validateMcpClientRegistration`, which it may call with `{ allowPrivateUseSchemes: true }`, or
-   * call and then narrow), and returns `{ clientName, redirectUris }` or throws. Throw
+   * (`validateMcpClientRegistration` bound to `allowPrivateUseRedirectSchemes`, to call and then
+   * narrow), and returns `{ clientName, redirectUris }` or throws. Throw
    * `McpRegistrationError` (or a Nest `HttpException`) to refuse with a `400`. Whatever it
    * returns is checked again against `assertRegistrationFloor`, which it cannot relax.
    *
-   * Default: `validateMcpClientRegistration(body)`: https or loopback http redirect URIs only, no
-   * fragment, 1-10 of them, normalised and deduplicated, and a `client_name` of at most 100
-   * characters. 0.1.0 also accepted private-use schemes; see the README.
+   * Default: `validateMcpClientRegistration(body, { allowPrivateUseSchemes })`: https or loopback
+   * http redirect URIs only (plus reverse-domain private-use schemes when
+   * `allowPrivateUseRedirectSchemes` is set), no fragment or credentials, 1-10 of them, `http(s)`
+   * ones normalised, deduplicated, and a `client_name` of at most 100 characters. 0.1.0 also
+   * accepted any other non-script scheme; see the README.
    */
   validateRegistration?: (
     body: Record<string, unknown>,

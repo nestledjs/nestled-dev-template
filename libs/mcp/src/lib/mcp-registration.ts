@@ -1,4 +1,4 @@
-import { isAcceptableRedirectUri, isLoopbackHttp } from './mcp-client-metadata'
+import { isAcceptableRedirectUri, type RedirectUriPolicy } from './mcp-client-metadata'
 
 /**
  * Dynamic Client Registration (RFC 7591) input checks. Anyone can register, and every registration
@@ -33,29 +33,29 @@ export const MAX_REGISTERED_REDIRECT_URIS = 10
 export const MAX_REDIRECT_URI_LENGTH = 2048
 /** All of a registration's redirect URIs together, in UTF-8 bytes. */
 export const MAX_REDIRECT_URI_BYTES = 4096
-/** The longest `client_name` the default policy accepts, after trimming. */
-export const MAX_REGISTERED_CLIENT_NAME_LENGTH = 100
-/** The name a client that gives none is registered under. */
-export const DEFAULT_REGISTERED_CLIENT_NAME = 'MCP Client'
-
-/** Options for {@link validateMcpClientRegistration}. */
-export interface McpRegistrationPolicy {
-  /**
-   * Also accept a native app's private-use scheme redirect (RFC 8252 section 7.1, such as
-   * `com.example.app:/callback` or an editor's own `scheme://`). Off by default: such a scheme can
-   * be claimed by any app installed on the user's device, so a code sent there can reach another
-   * app. Script and local-file schemes are refused whatever this says.
-   */
-  allowPrivateUseSchemes?: boolean
-}
+/**
+ * The longest client name kept: a `client_name` longer than this is refused at registration, and a
+ * Client ID Metadata Document's name is cut to it.
+ */
+export const MAX_CLIENT_NAME_LENGTH = 100
+/** The name a client is shown under when it gave none (or none that survives sanitising). */
+export const DEFAULT_CLIENT_NAME = 'MCP Client'
 
 /**
- * The checks a `validateRegistration` hook is handed, to call and then narrow or widen. Its result
- * is checked again against {@link assertRegistrationFloor}, which no hook can relax.
+ * Which redirect URIs a registration may name beyond `https` and loopback `http`. The module's
+ * `allowPrivateUseRedirectSchemes` option sets `allowPrivateUseSchemes` for every path (DCR, Client
+ * ID Metadata Documents and the /authorize re-check); see {@link RedirectUriPolicy}.
+ */
+export type McpRegistrationPolicy = RedirectUriPolicy
+
+/**
+ * The package's default checks, as handed to a `validateRegistration` hook: already bound to the
+ * module's redirect policy (`allowPrivateUseRedirectSchemes`). Call it and narrow the result, or
+ * replace it. Whatever the hook returns is checked again against {@link assertRegistrationFloor}
+ * under the same policy, so a hook cannot allow what the module option does not.
  */
 export type McpDefaultRegistrationValidator = (
   body: Record<string, unknown>,
-  policy?: McpRegistrationPolicy,
 ) => McpClientRegistration
 
 function invalidRedirectUris(message: string): McpRegistrationError {
@@ -66,44 +66,45 @@ function utf8Bytes(values: string[]): number {
   return values.reduce((sum, value) => sum + Buffer.byteLength(value, 'utf8'), 0)
 }
 
-/** One redirect URI under the default policy, normalised; throws when it is refused. */
-function normaliseRedirectUri(value: unknown, policy: McpRegistrationPolicy): string {
+function acceptedForms(policy: McpRegistrationPolicy): string {
+  return policy.allowPrivateUseSchemes
+    ? 'an absolute https URI, http on localhost, 127.0.0.1 or [::1], or a reverse-domain ' +
+        'private-use scheme (com.example.app:/callback), with no fragment or credentials'
+    : 'an absolute https URI, or http on localhost, 127.0.0.1 or [::1], with no fragment or ' +
+        'credentials'
+}
+
+/**
+ * One redirect URI under the default policy, as it will be stored; throws when it is refused.
+ * `http(s)` URIs are normalised (`new URL(uri).toString()`); a private-use URI is stored exactly as
+ * given, since URL normalisation of other schemes is not defined well enough to promise that the
+ * client's own string still matches it.
+ */
+function storedRedirectUri(value: unknown, policy: McpRegistrationPolicy): string {
   if (typeof value !== 'string' || value.length === 0) {
     throw invalidRedirectUris('Each redirect_uri must be a non-empty string')
   }
   if (value.length > MAX_REDIRECT_URI_LENGTH) {
     throw invalidRedirectUris(`A redirect_uri may be at most ${MAX_REDIRECT_URI_LENGTH} characters`)
   }
-  // Any `#`, a bare trailing one included (URL reports an empty hash for it): RFC 6749 3.1.2.
-  if (value.includes('#') || !isAcceptableRedirectUri(value)) {
-    throw invalidRedirectUris(
-      'Each redirect_uri must be an absolute https URI, or http on localhost, 127.0.0.1 or [::1], ' +
-        'with no fragment',
-    )
+  if (!isAcceptableRedirectUri(value, policy)) {
+    throw invalidRedirectUris(`Each redirect_uri must be ${acceptedForms(policy)}`)
   }
   const url = new URL(value)
-  const allowed =
-    url.protocol === 'https:' ||
-    isLoopbackHttp(url) ||
-    (policy.allowPrivateUseSchemes === true && url.protocol !== 'http:')
-  if (!allowed) {
-    throw invalidRedirectUris(
-      'Each redirect_uri must be an absolute https URI, or http on localhost, 127.0.0.1 or [::1]',
-    )
-  }
-  return url.toString()
+  return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : value
 }
 
 /**
  * The package's registration policy, applied to every `POST /api/mcp/register` unless the app's
  * `validateRegistration` hook replaces it:
  *
- * - `client_name`: trimmed; missing, not a string or blank is {@link DEFAULT_REGISTERED_CLIENT_NAME};
- *   longer than {@link MAX_REGISTERED_CLIENT_NAME_LENGTH} is refused (`invalid_client_metadata`).
+ * - `client_name`: trimmed; missing, not a string or blank is {@link DEFAULT_CLIENT_NAME}; longer
+ *   than {@link MAX_CLIENT_NAME_LENGTH} is refused (`invalid_client_metadata`).
  * - `redirect_uris`: 1 to {@link MAX_REGISTERED_REDIRECT_URIS} strings, each at most
- *   {@link MAX_REDIRECT_URI_LENGTH} characters, an absolute `https` URI or `http` on the loopback
- *   interface (private-use schemes only with `allowPrivateUseSchemes`), with no `#` at all;
- *   normalised (`new URL(uri).toString()`), duplicates dropped, at most
+ *   {@link MAX_REDIRECT_URI_LENGTH} characters that {@link isAcceptableRedirectUri} accepts under
+ *   `policy` (`https`, loopback `http`, and reverse-domain private-use schemes only with
+ *   `allowPrivateUseSchemes`; never a `#` or credentials); `http(s)` ones normalised
+ *   (`new URL(uri).toString()`), others kept as given; duplicates dropped; at most
  *   {@link MAX_REDIRECT_URI_BYTES} UTF-8 bytes together. Anything else is `invalid_redirect_uri`.
  */
 export function validateMcpClientRegistration(
@@ -112,21 +113,19 @@ export function validateMcpClientRegistration(
 ): McpClientRegistration {
   const rawName = body?.['client_name']
   const trimmed = typeof rawName === 'string' ? rawName.trim() : ''
-  if (trimmed.length > MAX_REGISTERED_CLIENT_NAME_LENGTH) {
+  if (trimmed.length > MAX_CLIENT_NAME_LENGTH) {
     throw new McpRegistrationError(
       'invalid_client_metadata',
-      `client_name may be at most ${MAX_REGISTERED_CLIENT_NAME_LENGTH} characters`,
+      `client_name may be at most ${MAX_CLIENT_NAME_LENGTH} characters`,
     )
   }
-  const clientName = trimmed || DEFAULT_REGISTERED_CLIENT_NAME
+  const clientName = trimmed || DEFAULT_CLIENT_NAME
 
   const raw = body?.['redirect_uris']
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_REGISTERED_REDIRECT_URIS) {
-    throw invalidRedirectUris(
-      `redirect_uris must list 1-${MAX_REGISTERED_REDIRECT_URIS} https or loopback http URIs`,
-    )
+    throw invalidRedirectUris(`redirect_uris must list 1-${MAX_REGISTERED_REDIRECT_URIS} URIs`)
   }
-  const redirectUris = [...new Set(raw.map(uri => normaliseRedirectUri(uri, policy)))]
+  const redirectUris = [...new Set(raw.map(uri => storedRedirectUri(uri, policy)))]
   if (utf8Bytes(redirectUris) > MAX_REDIRECT_URI_BYTES) {
     throw invalidRedirectUris(
       `redirect_uris may be at most ${MAX_REDIRECT_URI_BYTES} bytes together`,
@@ -138,11 +137,14 @@ export function validateMcpClientRegistration(
 /**
  * The checks every registration passes before it is stored, whatever the app's hook returned:
  * 1-10 redirect URIs, each a string of at most 2048 characters that {@link isAcceptableRedirectUri}
- * accepts (no script or local-file scheme, no fragment, plain `http` only on loopback), at most
- * 4096 bytes together, and a string `clientName`. A hook can narrow the default policy or allow
- * private-use schemes; it cannot go below this.
+ * accepts under `policy` (the module's `allowPrivateUseRedirectSchemes`), at most 4096 bytes
+ * together, and a string `clientName`. A hook can narrow the default policy; it cannot go below
+ * this.
  */
-export function assertRegistrationFloor(registration: unknown): McpClientRegistration {
+export function assertRegistrationFloor(
+  registration: unknown,
+  policy: McpRegistrationPolicy = {},
+): McpClientRegistration {
   const candidate = registration as Partial<McpClientRegistration> | null
   const uris = candidate?.redirectUris
   if (
@@ -153,7 +155,7 @@ export function assertRegistrationFloor(registration: unknown): McpClientRegistr
       uri =>
         typeof uri === 'string' &&
         uri.length <= MAX_REDIRECT_URI_LENGTH &&
-        isAcceptableRedirectUri(uri),
+        isAcceptableRedirectUri(uri, policy),
     ) ||
     utf8Bytes(uris) > MAX_REDIRECT_URI_BYTES
   ) {
