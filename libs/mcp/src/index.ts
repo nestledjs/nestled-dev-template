@@ -8,11 +8,16 @@ export * from './lib/mcp-oauth-store'
 export * from './lib/mcp-server.factory'
 export * from './lib/mcp-well-known'
 export * from './lib/mcp-resource'
+export * from './lib/mcp-registration'
 export {
   ClientMetadataError,
   ClientMetadataUnavailableError,
   isAcceptableRedirectUri,
   isClientMetadataDocumentUrl,
+  isLoopbackHttp,
+  isPrivateUseScheme,
+  REFUSED_PRIVATE_USE_SCHEMES,
   isRegisteredRedirectUri,
+  type RedirectUriPolicy,
 } from './lib/mcp-client-metadata'
 export * from './lib/mcp-strict-tool'
