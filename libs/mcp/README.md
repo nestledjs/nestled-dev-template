@@ -162,8 +162,9 @@ private-use schemes.
 form RFC 8252 recommends (`com.example.app:/callback`) is the one to use for a new app; an undotted
 scheme some desktop clients use (`someapp://host/oauth/callback`) is accepted too, so turning the
 option on keeps every client 0.1.0 accepted that way. Still refused with the option on: network,
-browser and messaging schemes (`REFUSED_PRIVATE_USE_SCHEMES`: `ftp:`, `ftps:`, `sftp:`, `ws:`,
-`wss:`, `view-source:`, `mailto:`, `tel:`, `sms:` and similar), the script and local-file schemes
+browser, messaging and privileged OS-handler schemes (`REFUSED_PRIVATE_USE_SCHEMES`: `ftp:`,
+`ws:`, `view-source:`, `mailto:`, `tel:`, `itms-services:`, `intent:`, `jar:` and similar, plus every
+`ms-` Windows handler such as `ms-msdt:`), the script and local-file schemes
 (`javascript:`, `vbscript:`, `data:`, `file:`, `blob:`, `about:`), and any URI with a fragment or
 credentials. The option governs every path a redirect URI takes, the same way:
 

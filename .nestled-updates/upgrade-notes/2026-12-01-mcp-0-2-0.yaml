@@ -48,9 +48,10 @@ intent: >
   /authorize for every client. With it false, a private-use redirect is refused everywhere,
   including registrations stored under 0.1.0 and metadata-document clients; those clients must
   authorize again with an https or loopback redirect. With it true, every private-use scheme 0.1.0
-  accepted keeps working; still refused (which 0.1.0 allowed) are network, browser and messaging
-  schemes (`ftp:`, `ftps:`, `sftp:`, `ws:`, `wss:`, `view-source:`, `mailto:`, `tel:`, `sms:` and
-  similar, exported as `REFUSED_PRIVATE_USE_SCHEMES`) and URIs with credentials. The deprecated
+  accepted keeps working except the refused list; still refused (which 0.1.0 allowed) are network,
+  browser, messaging and privileged OS-handler schemes (`ftp:`, `ws:`, `view-source:`, `mailto:`,
+  `tel:`, `itms-services:`, `intent:`, every `ms-` handler such as `ms-msdt:` and similar, exported as
+  `REFUSED_PRIVATE_USE_SCHEMES`) and URIs with credentials. The deprecated
   `McpOAuthService.validateRedirectUris` applies the same 0.2.0 policy (private-use only with the
   option, no refused schemes, no credentials). The template leaves the option off.
 
