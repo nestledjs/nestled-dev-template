@@ -141,11 +141,30 @@ export const REFUSED_PRIVATE_USE_SCHEMES: ReadonlySet<string> = new Set([
   'mailto:',
   'tel:',
   'sms:',
+  // OS handlers that install software, run diagnostics or open system settings: the consent page
+  // would lend them the app's domain. (Every `ms-` scheme is refused by prefix as well.)
+  'search:',
+  'search-ms:',
+  'itms-services:',
+  'intent:',
+  'android-app:',
+  'content:',
+  // Archive, browser-internal and legacy script schemes.
+  'jar:',
+  'resource:',
+  'chrome-untrusted:',
+  'edge:',
+  'opera:',
+  'livescript:',
+  'mocha:',
 ])
+
+/** Scheme prefixes refused as private-use redirects: Windows protocol handlers (`ms-msdt:`, ...). */
+const REFUSED_PRIVATE_USE_SCHEME_PREFIXES = ['ms-'] as const
 
 /**
  * Whether `url`'s scheme can be a native app's private-use redirect (RFC 8252 section 7.1): a valid
- * scheme other than `http`/`https`, not on {@link REFUSED_PRIVATE_USE_SCHEMES} and not a script or
+ * scheme other than `http`/`https`, not on {@link REFUSED_PRIVATE_USE_SCHEMES} (nor an `ms-` handler) and not a script or
  * local-file scheme. Reverse-domain (`com.example.app:`) and undotted (`someapp:`) both qualify.
  */
 export function isPrivateUseScheme(url: URL): boolean {
@@ -155,7 +174,8 @@ export function isPrivateUseScheme(url: URL): boolean {
     scheme !== 'http:' &&
     scheme !== 'https:' &&
     !FORBIDDEN_REDIRECT_SCHEMES.has(scheme) &&
-    !REFUSED_PRIVATE_USE_SCHEMES.has(scheme)
+    !REFUSED_PRIVATE_USE_SCHEMES.has(scheme) &&
+    !REFUSED_PRIVATE_USE_SCHEME_PREFIXES.some(prefix => scheme.startsWith(prefix))
   )
 }
 
