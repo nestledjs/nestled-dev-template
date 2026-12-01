@@ -24,33 +24,43 @@ intent: >
   trusted origin (`https://api.example.com`, no path) and is then the only source of those URLs; a
   value that is not an origin fails the request (500) instead of falling back. Without it, behaviour
   is 0.1.0's. In the template, mcp.module.ts sets `resolveBaseUrl: req => publicUrl.origin(req)`
-  with `PublicUrlService` from libs/api/config (a public `API_URL` wins; the request origin is only
-  a fallback in local development), and api-token-auth.middleware.ts checks a token's binding with
-  `requestMcpResource(req, r => this.publicUrl.origin(r))`, so tokens are compared with the same
-  resource they were bound to. The middleware gains a `PublicUrlService` constructor argument
-  (global in the API, so no module change); its spec and mcp.http.spec.ts pass one.
+  with `PublicUrlService` from libs/api/config, and api-token-auth.middleware.ts checks a token's
+  binding with `requestMcpResource(req, r => this.publicUrl.origin(r))`, so tokens are compared with
+  the same resource they were bound to. The middleware gains a `PublicUrlService` constructor
+  argument (global in the API, so no module change); its spec and mcp.http.spec.ts pass one. Only a
+  public `API_URL` is trusted: `PublicUrlService` returns it when it names a public host, and
+  otherwise (API_URL unset, which defaults to localhost, or set to a loopback host) it uses the
+  request's `X-Forwarded-*`/`Host` as before, in production too. The protection therefore depends
+  on API_URL being set to the public origin MCP clients use; see the agent hints.
 
 
-  3. Registration policy (`validateRegistration`), a behaviour change. `POST /api/mcp/register` now
-  applies, by default, after its throttle: `client_name` trimmed, missing or blank becomes `MCP
-  Client`, over 100 characters is refused (`invalid_client_metadata`); `redirect_uris` 1-10 entries,
-  each at most 2048 characters, an absolute `https` URI or `http` on localhost/127.0.0.1/[::1], no
-  `#` at all, normalised with `new URL(uri).toString()`, de-duplicated, at most 4096 bytes together;
-  anything else is a 400 `invalid_redirect_uri`. 0.1.0 accepted private-use and custom-scheme
-  redirect URIs (`com.example.app:/cb`, an editor's `scheme://`); 0.2.0 refuses them unless the app
-  opts in with `validateRegistration: (body, defaults) => defaults(body, { allowPrivateUseSchemes:
-  true })`. A hook may narrow or widen the default and throws `McpRegistrationError` to refuse, but
-  its result is always checked against a floor no hook can relax (1-10 URIs, the length and byte
-  limits, no script or file scheme, no fragment, plain http only on loopback). Clients registered
-  under 0.1.0 keep their stored URIs and keep working. A registered `http(s)` URI now also matches
-  its normalised form at /authorize, so a client sending the form it registered still matches the
-  stored, normalised one.
+  3. Redirect URIs become an allowlist, a behaviour change on every path. A redirect URI is
+  acceptable only as an absolute `https` URI or `http` on localhost/127.0.0.1/[::1], with no `#` and
+  no credentials (`https://good.example@evil.example/cb` is refused). 0.1.0 accepted any scheme but
+  script and local-file ones, including native apps' private-use schemes (`com.example.app:/cb`, an
+  editor's `scheme://`). The new module option `allowPrivateUseRedirectSchemes` (default false)
+  re-admits private-use schemes in the reverse-domain form RFC 8252 7.1 requires (the scheme
+  contains a `.`), and governs every path the same way: the default Dynamic Client Registration
+  policy (and the `defaults` a `validateRegistration` hook gets, and the floor its result is checked
+  against), the `redirect_uris` of a Client ID Metadata Document (refused entries are dropped; an
+  unsafe entry still refuses the document), and the re-check of the requested `redirect_uri` at
+  /authorize for every client. With it false, a private-use redirect is refused everywhere,
+  including registrations stored under 0.1.0 and metadata-document clients; those clients must
+  authorize again with an https or loopback redirect. With it true it is still stricter than 0.1.0:
+  a scheme without a `.` (`myapp://`), `ftp:`, `ws:`, `wss:`, `view-source:` and the like are
+  refused. The template leaves it off.
 
 
-  4. /authorize re-checks `redirect_uri` with `isAcceptableRedirectUri` for every client before the
-  registration is consulted (0.1.0 did so only for Client ID Metadata Document clients), so a stored
-  row a registration would refuse now (plain http to a remote host, a fragment, a script scheme)
-  never receives a code.
+  4. Registration policy (`validateRegistration`). `POST /api/mcp/register` applies, after its
+  throttle: `client_name` trimmed, missing or blank becomes `MCP Client`, over 100 characters is
+  refused (`invalid_client_metadata`; 0.1.0 cut it at 200, and a metadata document's name is now
+  cut at 100); `redirect_uris` 1-10 entries, each at most 2048 characters and acceptable as in 3, at
+  most 4096 bytes together, `http(s)` ones normalised with `new URL(uri).toString()` and private-use
+  ones stored exactly as sent, de-duplicated; anything else is a 400 `invalid_redirect_uri`. The hook
+  `validateRegistration(body, defaults)` may narrow `defaults(body)` or replace it and throws
+  `McpRegistrationError` to refuse; it cannot go below the floor. A registered `http(s)` URI also
+  matches its normalised form at /authorize, so a client that sends the string it registered still
+  matches; /token compares with the exact string /authorize accepted.
 
 
   5. Authorization codes stay single use on every attempt: a /token request with a wrong
@@ -88,8 +98,8 @@ why: >
   Projects adopting 0.1.0 had to keep a middleware rewriting forwarded headers so a forged Host
   could not move the issuer, discovery documents and token binding, and an interceptor on
   registration to refuse private-use schemes and fragments, because the package had no seams for
-  either. A security package should be strict by default; the hooks let a project that needs native
-  private-use redirects say so explicitly.
+  either. A security package should be strict by default; `allowPrivateUseRedirectSchemes` lets a
+  project whose users need native private-use redirects say so explicitly, on every path at once.
 
 affectedPaths:
   - libs/api/custom/src/lib/plugins/mcp/mcp.module.ts
@@ -115,10 +125,14 @@ verification:
   - pnpm install
   - pnpm exec nx test api-custom --skip-nx-cache
   - pnpm exec nx test api-utils --skip-nx-cache
-  - REDIS_URL=redis://127.0.0.1:6399 npx jest -c libs/api/custom/jest.config.ts --runInBand libs/api/custom/src/lib/plugins/mcp/mcp.module.spec.ts
+  - REDIS_URL=redis://127.0.0.1:6399 pnpm exec jest -c libs/api/custom/jest.config.ts --runInBand libs/api/custom/src/lib/plugins/mcp/mcp.module.spec.ts
   - pnpm typecheck
   - pnpm build:api
   - pnpm nestled-doctor
+  - >-
+    Before merging: curl <the origin MCP clients are configured with>/.well-known/oauth-protected-resource/api/mcp
+    against the deployed API (or a preview of this change) and confirm `resource` is exactly
+    `<that origin>/api/mcp`.
 
 agentHints:
   - >-
@@ -139,11 +153,24 @@ agentHints:
     The default policy already covers https/loopback-only, no fragment, 1-10 URIs, normalisation,
     de-duplication and the byte budget.
   - >-
-    Before upgrading, check whether any client you support registers a private-use or custom-scheme
-    redirect URI (some desktop editors do). If so, pass `validateRegistration: (body, defaults) =>
-    defaults(body, { allowPrivateUseSchemes: true })` and say so in your report; otherwise new
-    registrations from that client get 400 `invalid_redirect_uri`. Existing registrations keep
-    working until they are pruned (30 days idle).
+    API_URL (or whatever your `resolveBaseUrl` returns) must equal the origin MCP clients are
+    configured with, scheme and host exactly. Before merging, run `curl
+    <client-facing-origin>/.well-known/oauth-protected-resource/api/mcp` and confirm `resource` is
+    `<that origin>/api/mcp`. Tokens are bound to the origin they were issued under: once
+    `resolveBaseUrl` names another one, every token bound to a different host stops validating and
+    all connected clients get 401 at once (they must reconnect). An API served on two hostnames now
+    serves MCP on one: pick the one clients use, or return a per-request origin from your own
+    allowlist. If API_URL is unset or loopback in production, the template's PublicUrlService still
+    trusts the request's headers, so set it.
+  - >-
+    Before upgrading, find out whether your app accepted private-use redirect schemes under 0.1.0
+    (it did by default, unless a local interceptor or guard refused them) and which MCP clients your
+    users connect. Set `allowPrivateUseRedirectSchemes: true` only where the app allowed them before
+    and a client your users connect needs one, so no app loses a client; leave it off otherwise.
+    With it off, clients registered with a private-use redirect (and metadata-document clients
+    using one) are refused at /authorize from the upgrade on. Even with it on, a private-use scheme
+    without a `.` is refused; if a client your users rely on uses one, report it rather than
+    working around the floor. Say in your report which you chose and why.
   - >-
     Keep your own allowlist of public controllers in your copy of mcp.module.spec.ts: an app with
     other `Public()` controllers lists them there; do not copy the template's count of two.

@@ -10,8 +10,8 @@ v2 SDK (`@modelcontextprotocol/server`). It gives an API:
   (`initialize`, plain JSON-RPC, batches) with a plain JSON body and no SSE.
 - **An OAuth authorization server** for remote connectors: RFC 8414 / OIDC discovery, RFC 9728
   protected-resource metadata, Dynamic Client Registration (RFC 7591, rate limited and pruned;
-  https or loopback-http redirect URIs only by default, normalised, with an app hook to change the
-  policy; client names stripped of control and bidi-override characters),
+  https or loopback-http redirect URIs only unless the app allows reverse-domain private-use
+  schemes, with an app hook to narrow the policy; client names stripped of control and bidi-override characters),
   Client ID Metadata Documents (fetched with an SSRF-safe, address-pinned resolver; a document
   host that is down or answers 5xx gets `503 temporarily_unavailable` with `Retry-After`, not
   `invalid_client`), S256-only PKCE (a 43-character S256 challenge and an RFC 7636 verifier),
@@ -64,8 +64,10 @@ import { McpModule } from '@nestledjs/mcp'
         serverInfo: { name: 'my-api', version: '1.0.0' },
         tools: [profileTools(data), projectTools(data)],
         oauth: new MyMcpOAuthHost(data, tokens),
-        // Your API's configured public origin, so a forged Host cannot move any OAuth URL.
-        resolveBaseUrl: () => process.env.API_URL!,
+        // Your API's configured public origin, so a forged Host cannot move any OAuth URL. It
+        // must be the origin only: unset, or with a path such as `/api`, every MCP and OAuth
+        // request fails loudly with a 500 rather than falling back to the request's host.
+        resolveBaseUrl: () => process.env.API_URL ?? '',
       }),
       // Your fail-closed global guard's "public" marker, if you have one.
       classDecorators: [Public()],
@@ -111,18 +113,19 @@ The endpoint lives at `/mcp` below the app's global prefix and assumes that pref
 
 ### `McpModuleOptions<TAuth>`
 
-| Option                 | Type                                                              | Notes                                                                                                                                             |
-| ---------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverInfo`           | `{ name: string; version: string }`                               | Reported by `initialize` and `server/discover`.                                                                                                   |
-| `realm`                | `string`                                                          | The `401` challenge's realm. Default `MCP`.                                                                                                       |
-| `tools`                | `McpToolRegistrar<TAuth>[]`                                       | Registered in order on the server built for each request.                                                                                         |
-| `resolveCaller`        | `(req) => McpCallerResolution<TAuth>` (or a Promise)              | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies). |
-| `oauth`                | `McpOAuthHost`                                                    | The app side of the authorization server.                                                                                                         |
-| `accessTokenTtlDays`   | `number \| (() => number \| Promise<number>)`                     | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                        |
-| `maxBodyBytes`         | `number`                                                          | Largest body served; larger answers `413`. Default 1 MB. The app's JSON body parser limit (Express: 100 kB) applies first.                        |
-| `rateLimitPerMinute`   | `number`                                                          | Requests per caller (user id) per minute, per instance; over it `429` with `Retry-After`. Default: no limit.                                      |
-| `resolveBaseUrl`       | `(req) => string`                                                 | The API's trusted public origin; the only source of every URL the package emits or compares. Default: the request's origin. See below.            |
-| `validateRegistration` | `(body, defaults) => { clientName, redirectUris }` (or a Promise) | Checks a Dynamic Client Registration before it is stored. Default: `validateMcpClientRegistration`. See below.                                    |
+| Option                           | Type                                                              | Notes                                                                                                                                                               |
+| -------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverInfo`                     | `{ name: string; version: string }`                               | Reported by `initialize` and `server/discover`.                                                                                                                     |
+| `realm`                          | `string`                                                          | The `401` challenge's realm. Default `MCP`.                                                                                                                         |
+| `tools`                          | `McpToolRegistrar<TAuth>[]`                                       | Registered in order on the server built for each request.                                                                                                           |
+| `resolveCaller`                  | `(req) => McpCallerResolution<TAuth>` (or a Promise)              | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies).                   |
+| `oauth`                          | `McpOAuthHost`                                                    | The app side of the authorization server.                                                                                                                           |
+| `accessTokenTtlDays`             | `number \| (() => number \| Promise<number>)`                     | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                                          |
+| `maxBodyBytes`                   | `number`                                                          | Largest body served; larger answers `413`. Default 1 MB. The app's JSON body parser limit (Express: 100 kB) applies first.                                          |
+| `rateLimitPerMinute`             | `number`                                                          | Requests per caller (user id) per minute, per instance; over it `429` with `Retry-After`. Default: no limit.                                                        |
+| `resolveBaseUrl`                 | `(req) => string`                                                 | The API's trusted public origin; the only source of every URL the package emits or compares. Default: the request's origin. See below.                              |
+| `allowPrivateUseRedirectSchemes` | `boolean`                                                         | Accept reverse-domain private-use redirect URIs (`com.example.app:/cb`) on every path: registration, metadata documents and `/authorize`. Default false. See below. |
+| `validateRegistration`           | `(body, defaults) => { clientName, redirectUris }` (or a Promise) | Checks a Dynamic Client Registration before it is stored. Default: `validateMcpClientRegistration`. See below.                                                      |
 
 `McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
 Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and
@@ -146,31 +149,53 @@ host. Use your configured public API URL; an app that serves several hosts can c
 allowlist by `req`. Pass the same function to `requestMcpResource(req, resolveBaseUrl)` in your
 bearer-token middleware, so tokens are checked against the same resource they were bound to.
 
+### Redirect URIs (`allowPrivateUseRedirectSchemes`)
+
+A redirect URI is acceptable (`isAcceptableRedirectUri`) when it is an absolute `https` URI or
+`http` on `localhost`, `127.0.0.1` or `[::1]`, with no `#` (a bare trailing one included) and no
+credentials (`https://good.example@evil.example/cb` is refused). Every other scheme is refused:
+`ftp:`, `ws:`, `wss:`, `view-source:`, `mailto:`, script and local-file schemes, and native apps'
+private-use schemes.
+
+`allowPrivateUseRedirectSchemes: true` adds private-use schemes in the reverse-domain form RFC 8252
+section 7.1 requires: the scheme contains a `.` (`com.example.app:/callback`). A scheme without one
+(`myapp://callback`) is refused even then, and so is everything else above. The option governs
+every path a redirect URI takes, the same way:
+
+- **Dynamic Client Registration**: the default policy, the `defaults` a `validateRegistration` hook
+  is handed, and the floor its result is checked against.
+- **Client ID Metadata Documents**: a listed URI the policy refuses is dropped from the document (a
+  document left with none is `invalid_client`); an unsafe one (a fragment, credentials, remote
+  `http`, a script scheme) refuses the whole document, as in 0.1.0.
+- **`/authorize`**: the requested `redirect_uri` is checked for every client before its
+  registration is consulted, so a registration stored under 0.1.0 with a private-use URI gets no
+  code while the option is off.
+
+Off by default because any app on the user's device can claim a private-use scheme, so a code sent
+there can reach another app. Turn it on only if the clients your users connect need it.
+
 ### Registration policy (`validateRegistration`)
 
 `POST /api/mcp/register` (after its throttle) checks the body with `validateMcpClientRegistration`:
 
 - `client_name` is trimmed; missing, not a string or blank becomes `MCP Client`; over 100 characters
   is refused (`invalid_client_metadata`). It is then stripped of control and bidi characters.
-- `redirect_uris` must be 1-10 strings of at most 2048 characters, each an absolute `https` URI or
-  `http` on `localhost`, `127.0.0.1` or `[::1]`, with no `#` at all (a bare trailing one included),
-  at most 4096 bytes together. Each is normalised (`new URL(uri).toString()`) and duplicates are
-  dropped. Anything else is a `400` `invalid_redirect_uri` (RFC 7591).
+- `redirect_uris` must be 1-10 strings of at most 2048 characters, each acceptable as above, at
+  most 4096 bytes together. `http(s)` URIs are normalised (`new URL(uri).toString()`); a private-use
+  URI is stored exactly as sent. Duplicates are dropped. Anything else is a `400`
+  `invalid_redirect_uri` (RFC 7591).
 
-Pass `validateRegistration(body, defaults)` to change that. Call `defaults(body)` and narrow the
-result, call `defaults(body, { allowPrivateUseSchemes: true })` to accept native apps'
-private-use schemes (`com.example.app:/callback`, an editor's `scheme://`), or write your own.
-Return `{ clientName, redirectUris }`; throw `McpRegistrationError(code, message)` (or a Nest
+Pass `validateRegistration(body, defaults)` to change that: call `defaults(body)` (the policy above,
+bound to `allowPrivateUseRedirectSchemes`) and narrow the result, or write your own. Return
+`{ clientName, redirectUris }`; throw `McpRegistrationError(code, message)` (or a Nest
 `HttpException`) to refuse. Whatever the hook returns is checked again by
-`assertRegistrationFloor`, which no hook can relax: 1-10 URIs, the length and byte limits, and
-`isAcceptableRedirectUri` (no script or local-file scheme, no fragment, plain `http` only on
-loopback).
+`assertRegistrationFloor` under the module's redirect policy, which no hook can relax: 1-10 URIs,
+the length and byte limits, and `isAcceptableRedirectUri`.
 
-`/authorize` checks the requested `redirect_uri` with `isAcceptableRedirectUri` for every client,
-before the registration is consulted, so a stored row that registration would refuse now (one
-written by older code or by hand) never receives a code. It must still be one the client
-registered: an exact match, or for `http(s)` the same URI once both are normalised, and a loopback
-redirect may use any port.
+A requested `redirect_uri` must be one the client registered: an exact match, or for `http(s)` the
+same URI once both are normalised (so a client that registered `HTTPS://Client.example.com/cb`
+still matches the stored `https://client.example.com/cb`), and a loopback redirect may use any port.
+`/token` compares `redirect_uri` with the exact string `/authorize` accepted.
 
 ### Authorization codes
 
@@ -284,38 +309,44 @@ the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
 `isSameResource`, `firstForwardedValue`) for the app's token middleware, the registration helpers
 (`validateMcpClientRegistration`, `assertRegistrationFloor`, `McpRegistrationError` and the limits),
 the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegisteredRedirectUri`,
-`isLoopbackHttp`, ...), the OAuth limits and errors, and every option type.
+`isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
 
 ### 0.2.0
 
-New options, both optional:
+New options, all optional:
 
 - `resolveBaseUrl`: the trusted public origin (see Public origin). Without it, behaviour is 0.1.0's.
+- `allowPrivateUseRedirectSchemes`: accept reverse-domain private-use redirect URIs (see Redirect
+  URIs). Default false.
 - `validateRegistration`: a hook for the registration policy (see Registration policy).
 
 Behaviour changes for 0.1.0 adopters:
 
-- **Registration is stricter by default.** `POST /api/mcp/register` now refuses private-use and
-  custom-scheme redirect URIs (0.1.0 accepted them), refuses a `client_name` over 100 characters
-  (0.1.0 cut it at 200), and stores redirect URIs normalised and de-duplicated. A client that
-  registers a private-use scheme gets `400 invalid_redirect_uri`; to keep accepting them, pass
-  `validateRegistration: (body, defaults) => defaults(body, { allowPrivateUseSchemes: true })`.
-  Clients registered under 0.1.0 keep working: their stored URIs are not re-validated against the
-  new policy, only against `isAcceptableRedirectUri` (which still accepts private-use schemes).
-- **`/authorize` re-checks `redirect_uri` with `isAcceptableRedirectUri` for registered clients**
-  too, not only for Client ID Metadata Document clients, so a stored URI that is now unacceptable
-  (plain `http` to a remote host, a fragment, a script scheme) is refused.
-- **A registered redirect URI matches its normalised form**: a client that registered
-  `HTTPS://Client.example.com/cb` and sends the same string still matches the stored
-  `https://client.example.com/cb`. Only `http(s)` URIs are compared this way.
+- **Redirect URIs are an allowlist.** 0.1.0 accepted any scheme but script and local-file ones,
+  on registration, in metadata documents and at `/authorize`. 0.2.0 accepts `https` and loopback
+  `http` only, plus reverse-domain private-use schemes with `allowPrivateUseRedirectSchemes`, and
+  refuses credentials in a URI. With the option off (the default), a private-use redirect is
+  refused on every path, **including registrations stored under 0.1.0 and Client ID Metadata
+  Document clients**: those clients must authorize again with an `https` or loopback redirect, or
+  the app turns the option on. With it on, this is still stricter than 0.1.0: a scheme without a
+  `.` (`myapp://`), `ftp:`, `ws:`, `wss:`, `view-source:` and the like are refused.
+- **Registration is stricter by default.** `POST /api/mcp/register` refuses a `client_name` over
+  100 characters (0.1.0 cut it at 200), and stores `http(s)` redirect URIs normalised and all of
+  them de-duplicated. A client name from a metadata document is cut at 100 (was 200).
+- **`/authorize` re-checks `redirect_uri`** for every client, not only metadata-document clients,
+  so a stored URI that is now unacceptable is refused.
+- **A registered `http(s)` redirect URI matches its normalised form**, so normalising at
+  registration does not break a client that sends the string it registered.
 - **Records without a `resource`** are bound to this endpoint instead of yielding an unbound token
   (or failing at the database); see Authorization codes.
 - `McpOAuthController.token` takes the request as an optional third argument, and
   `McpOAuthService.validateRedirectUris` is deprecated in favour of `validateRegistration`.
-- `MAX_REGISTERED_REDIRECT_URIS` and `MAX_REDIRECT_URI_BYTES` are now exported from the registration
-  module (same values, same names, still exported from the package root).
+- `isAcceptableRedirectUri(uri, policy?)` and `parseClientMetadataDocument(id, raw, policy?)` take
+  the redirect policy; without it they are strict. `MAX_REGISTERED_REDIRECT_URIS`,
+  `MAX_REDIRECT_URI_BYTES` and `DEFAULT_CLIENT_NAME` now live in the registration module (same
+  names, still exported from the package root), with `MAX_CLIENT_NAME_LENGTH` (100).
 
 Unchanged: `registerStrictTool`, the stores and their TTLs and caps, the body cap, the rate limit and
 `resolveCaller`. A code is still used up by a failed exchange (see Authorization codes).

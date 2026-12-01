@@ -17,11 +17,14 @@ import {
 } from './mcp-resource'
 import {
   assertRegistrationFloor,
+  DEFAULT_CLIENT_NAME,
+  MAX_CLIENT_NAME_LENGTH,
   MAX_REDIRECT_URI_BYTES,
   MAX_REDIRECT_URI_LENGTH,
   MAX_REGISTERED_REDIRECT_URIS,
   validateMcpClientRegistration,
   type McpClientRegistration,
+  type McpRegistrationPolicy,
 } from './mcp-registration'
 import {
   MCP_MODULE_OPTIONS,
@@ -69,11 +72,8 @@ export class OAuthClientError extends Error {
   }
 }
 
-const MAX_CLIENT_NAME_LENGTH = 200
 /** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
 export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
-/** The name a client is shown under when it gave none that survives {@link sanitizeClientName}. */
-export const DEFAULT_CLIENT_NAME = 'MCP Client'
 // C0 and C1 controls (newlines, tabs, escape sequences) and the bidirectional embedding, override
 // and isolate characters, which can make a name read differently from what it is.
 // eslint-disable-next-line no-control-regex -- control characters, matched on purpose
@@ -82,7 +82,8 @@ const UNSAFE_NAME_CHARACTERS = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\
 /**
  * A client's self-asserted name made safe to store and show on the consent page: control and
  * bidi-override characters become spaces, runs of whitespace collapse, and the result is trimmed
- * and capped at 200 characters. An empty result is {@link DEFAULT_CLIENT_NAME}.
+ * and capped at {@link MAX_CLIENT_NAME_LENGTH} (100) characters. An empty result is
+ * {@link DEFAULT_CLIENT_NAME}.
  */
 export function sanitizeClientName(name: string): string {
   const cleaned = name.replace(UNSAFE_NAME_CHARACTERS, ' ').replace(/\s+/g, ' ').trim()
@@ -139,7 +140,7 @@ const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/
 export class McpOAuthService {
   private readonly logger = new Logger(McpOAuthService.name)
   private readonly CODE_TTL_MS = 5 * 60 * 1000 // 5 minutes
-  private readonly clientMetadata = new ClientMetadataResolver()
+  private readonly clientMetadata: ClientMetadataResolver
   private lastClientPruneAt = 0
   /** How long the consent page stays usable before the client must start again. */
   readonly PENDING_TTL_MS = 10 * 60 * 1000 // 10 minutes
@@ -148,6 +149,8 @@ export class McpOAuthService {
   private readonly accessTokenTtlDays: McpModuleOptions['accessTokenTtlDays']
   private readonly resolveBaseUrl: McpModuleOptions['resolveBaseUrl']
   private readonly validateRegistrationHook: McpModuleOptions['validateRegistration']
+  /** `allowPrivateUseRedirectSchemes`, applied to DCR, metadata documents and /authorize alike. */
+  private readonly redirectPolicy: McpRegistrationPolicy
   private readonly codes: McpOAuthCodeStore
   private readonly pending: McpOAuthPendingStore
 
@@ -156,6 +159,15 @@ export class McpOAuthService {
     this.accessTokenTtlDays = options.accessTokenTtlDays
     this.resolveBaseUrl = options.resolveBaseUrl
     this.validateRegistrationHook = options.validateRegistration
+    this.redirectPolicy = {
+      allowPrivateUseSchemes: options.allowPrivateUseRedirectSchemes === true,
+    }
+    this.clientMetadata = new ClientMetadataResolver(
+      undefined,
+      undefined,
+      undefined,
+      this.redirectPolicy,
+    )
     this.codes = this.host.codes ?? new InMemoryMcpOAuthRecordStore()
     this.pending = this.host.pending ?? new InMemoryMcpOAuthRecordStore()
     if (!this.host.codes || !this.host.pending) {
@@ -354,7 +366,7 @@ export class McpOAuthService {
    */
   async precheckClient(clientId: string, redirectUri: string): Promise<void> {
     if (isClientMetadataDocumentUrl(clientId)) {
-      if (!isAcceptableRedirectUri(redirectUri)) {
+      if (!isAcceptableRedirectUri(redirectUri, this.redirectPolicy)) {
         throw new OAuthClientError('invalid_request', 'Unacceptable redirect_uri')
       }
       return
@@ -371,7 +383,7 @@ export class McpOAuthService {
     // Checked for every client, before the registration is consulted: a stored row written by an
     // older version, by hand or by another tool may list a URI registration would refuse now (a
     // script scheme, a fragment, plain http to a remote host), and a code must never go there.
-    if (!isAcceptableRedirectUri(redirectUri)) {
+    if (!isAcceptableRedirectUri(redirectUri, this.redirectPolicy)) {
       throw new OAuthClientError('invalid_request', 'Unacceptable redirect_uri')
     }
     let client: OAuthClient | undefined
@@ -422,22 +434,26 @@ export class McpOAuthService {
 
   /**
    * The registration to store for a `POST /register` body: the app's `validateRegistration` hook
-   * when it has one (handed the default policy), else {@link validateMcpClientRegistration}; then
-   * {@link assertRegistrationFloor}, which no hook can relax. Throws `McpRegistrationError`
+   * when it has one (handed the default policy, bound to `allowPrivateUseRedirectSchemes`), else
+   * {@link validateMcpClientRegistration}; then {@link assertRegistrationFloor} under the same
+   * policy, which no hook can relax. Throws `McpRegistrationError`
    * (answered 400) when the registration is refused.
    */
   async validateRegistration(body: Record<string, unknown>): Promise<McpClientRegistration> {
     const input = body && typeof body === 'object' ? body : {}
+    const defaults = (raw: Record<string, unknown>) =>
+      validateMcpClientRegistration(raw, this.redirectPolicy)
     const registration = this.validateRegistrationHook
-      ? await this.validateRegistrationHook(input, validateMcpClientRegistration)
-      : validateMcpClientRegistration(input)
-    return assertRegistrationFloor(registration)
+      ? await this.validateRegistrationHook(input, defaults)
+      : defaults(input)
+    return assertRegistrationFloor(registration, this.redirectPolicy)
   }
 
   /**
-   * The redirect URIs a DCR request may register under 0.1.0's rules (any acceptable URI, private-use
-   * schemes included), or null when any of them is unacceptable. Kept for apps that called it;
-   * `POST /register` now uses {@link validateRegistration}.
+   * The redirect URIs a DCR request may register (each acceptable under the module's redirect
+   * policy, within the count and size limits, not normalised), or null when any of them is
+   * unacceptable. Kept for apps that called it; `POST /register` now uses
+   * {@link validateRegistration}.
    * @deprecated Use {@link validateRegistration}.
    */
   validateRedirectUris(redirectUris: unknown): string[] | null {
@@ -446,7 +462,7 @@ export class McpOAuthService {
     const acceptable = (uri: unknown) =>
       typeof uri === 'string' &&
       uri.length <= MAX_REDIRECT_URI_LENGTH &&
-      isAcceptableRedirectUri(uri)
+      isAcceptableRedirectUri(uri, this.redirectPolicy)
     if (!redirectUris.every(acceptable)) return null
     const totalBytes = redirectUris.reduce(
       (sum: number, uri: string) => sum + Buffer.byteLength(uri, 'utf8'),
@@ -549,9 +565,13 @@ export class McpOAuthService {
     const stored = (value: unknown) => (typeof value === 'string' && value ? value : null)
     const issuer = stored(pending.issuer)
     const resource = stored(pending.resource)
-    const canonical = canonicalResource(resource ?? issuer ?? '')
-    if (!canonical) return null
-    return { issuer: issuer ?? canonical, resource: resource ?? canonical }
+    if (resource) {
+      // The stored resource is getMcpResource's output, the issuer in its canonical form; with
+      // resolveBaseUrl (an origin from URL) the two are the same string.
+      return { issuer: issuer ?? resource, resource }
+    }
+    const fromIssuer = canonicalResource(issuer ?? '')
+    return issuer && fromIssuer ? { issuer, resource: fromIssuer } : null
   }
 
   /**

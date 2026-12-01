@@ -1,6 +1,6 @@
 import {
   assertRegistrationFloor,
-  DEFAULT_REGISTERED_CLIENT_NAME,
+  DEFAULT_CLIENT_NAME,
   McpRegistrationError,
   validateMcpClientRegistration,
 } from './mcp-registration'
@@ -30,6 +30,7 @@ describe('validateMcpClientRegistration (the default policy)', () => {
     ['plain http to a remote host', 'http://client.example.com/cb'],
     ['a private-use scheme', 'com.example.app:/cb'],
     ['a custom scheme with a host', 'example-editor://oauth/cb'],
+    ['credentials', 'https://good.example.com@evil.example.com/cb'],
     ['a bare trailing #', 'https://client.example.com/cb#'],
     ['javascript:', 'javascript:alert(1)'],
     ['data:', 'data:text/html,x'],
@@ -40,12 +41,19 @@ describe('validateMcpClientRegistration (the default policy)', () => {
     )
   })
 
-  it('allows private-use schemes only when asked, and never script schemes', () => {
+  it('allows reverse-domain private-use schemes only when asked, stored as sent', () => {
     const relaxed = { allowPrivateUseSchemes: true }
     expect(
-      validateMcpClientRegistration({ redirect_uris: ['com.example.app:/cb'] }, relaxed)
-        .redirectUris,
-    ).toEqual(['com.example.app:/cb'])
+      validateMcpClientRegistration(
+        { redirect_uris: ['com.Example.App://Cb/a b', 'com.Example.App://Cb/a b'] },
+        relaxed,
+      ).redirectUris,
+    ).toEqual(['com.Example.App://Cb/a b'])
+    for (const uri of ['example-editor://cb', 'ftp://c.example.com/cb', 'wss://c.example.com/cb']) {
+      expect(
+        refusal(() => validateMcpClientRegistration({ redirect_uris: [uri] }, relaxed)).error,
+      ).toBe('invalid_redirect_uri')
+    }
     expect(
       refusal(() =>
         validateMcpClientRegistration({ redirect_uris: ['javascript:alert(1)'] }, relaxed),
@@ -89,9 +97,9 @@ describe('validateMcpClientRegistration (the default policy)', () => {
   })
 
   it.each([
-    [undefined, DEFAULT_REGISTERED_CLIENT_NAME],
-    [42, DEFAULT_REGISTERED_CLIENT_NAME],
-    ['   ', DEFAULT_REGISTERED_CLIENT_NAME],
+    [undefined, DEFAULT_CLIENT_NAME],
+    [42, DEFAULT_CLIENT_NAME],
+    ['   ', DEFAULT_CLIENT_NAME],
     ['  Desktop  ', 'Desktop'],
     ['x'.repeat(100), 'x'.repeat(100)],
   ])('names a client_name of %p %p', (clientName, expected) => {
@@ -116,10 +124,12 @@ describe('validateMcpClientRegistration (the default policy)', () => {
 })
 
 describe('assertRegistrationFloor', () => {
-  it('passes a registration within the floor, private-use schemes included', () => {
-    expect(
-      assertRegistrationFloor({ clientName: 'Native', redirectUris: ['com.example.app:/cb'] }),
-    ).toEqual({ clientName: 'Native', redirectUris: ['com.example.app:/cb'] })
+  it('passes a private-use scheme only under a policy that allows it', () => {
+    const registration = { clientName: 'Native', redirectUris: ['com.example.app:/cb'] }
+    expect(assertRegistrationFloor(registration, { allowPrivateUseSchemes: true })).toEqual(
+      registration,
+    )
+    expect(refusal(() => assertRegistrationFloor(registration)).error).toBe('invalid_redirect_uri')
   })
 
   it.each([
@@ -128,6 +138,10 @@ describe('assertRegistrationFloor', () => {
     ['a remote http URI', { clientName: 'x', redirectUris: ['http://client.example.com/cb'] }],
     ['a fragment', { clientName: 'x', redirectUris: ['https://client.example.com/cb#'] }],
     ['a script scheme', { clientName: 'x', redirectUris: ['javascript:alert(1)'] }],
+    [
+      'credentials',
+      { clientName: 'x', redirectUris: ['https://good.example.com@evil.example.com/cb'] },
+    ],
     [
       'an over-long URI',
       { clientName: 'x', redirectUris: [`https://c.example.com/${'a'.repeat(2048)}`] },
