@@ -20,6 +20,7 @@ import {
   PKCE_METHOD,
 } from './mcp-oauth.service'
 import type { McpSessionClaims } from './mcp-options'
+import { McpRegistrationError } from './mcp-registration'
 
 interface AuthorizeQuery {
   client_id: string
@@ -176,16 +177,21 @@ export class McpOAuthController {
   @Throttle({ signup: { limit: MCP_REGISTER_LIMIT, ttl: MCP_REGISTER_WINDOW_MS } })
   @HttpCode(201)
   async register(@Body() body: Record<string, unknown>) {
-    const clientName = typeof body['client_name'] === 'string' ? body['client_name'] : 'MCP Client'
-    const redirectUris = this.oauth.validateRedirectUris(body['redirect_uris'])
-    if (!redirectUris) {
-      throw new BadRequestException({
-        error: 'invalid_redirect_uri',
-        error_description:
-          'redirect_uris must list 1-10 https, loopback http, or private-use scheme URIs',
-      })
+    // Checked after the throttle (the guard runs first): the app's validateRegistration hook, or
+    // the package's default policy, then the floor no hook can relax.
+    let registration
+    try {
+      registration = await this.oauth.validateRegistration(body)
+    } catch (err) {
+      if (err instanceof McpRegistrationError) {
+        throw new BadRequestException({ error: err.error, error_description: err.message })
+      }
+      throw err
     }
-    const client = await this.oauth.registerClient(clientName, redirectUris)
+    const client = await this.oauth.registerClient(
+      registration.clientName,
+      registration.redirectUris,
+    )
     return {
       client_id: client.clientId,
       client_name: client.clientName,
@@ -416,7 +422,10 @@ export class McpOAuthController {
 
     const requestId = typeof body['request'] === 'string' ? body['request'] : ''
     const pending = requestId ? await this.oauth.takePendingAuthorization(requestId) : null
-    if (!pending) {
+    // A record with neither an issuer nor a resource (stored by an older version) cannot be bound
+    // to this endpoint, so it is answered like an expired one and the client starts again.
+    const binding = pending ? this.oauth.pendingBinding(pending) : null
+    if (!pending || !binding) {
       return res.status(400).json(EXPIRED_REQUEST)
     }
 
@@ -446,7 +455,7 @@ export class McpOAuthController {
           pending.redirectUri,
           { error: 'access_denied' },
           pending.state,
-          pending.issuer,
+          binding.issuer,
         ),
       })
     }
@@ -478,21 +487,29 @@ export class McpOAuthController {
       codeChallenge: pending.codeChallenge,
       codeChallengeMethod: PKCE_METHOD,
       scope: pending.scope,
-      resource: pending.resource,
+      resource: binding.resource,
     })
     this.logger.log(
       `MCP OAuth consent approved by user ${pending.userId} for ${pending.clientId} org=${organizationId}`,
     )
 
     return res.json({
-      redirect_to: withParams(pending.redirectUri, { code }, pending.state, pending.issuer),
+      redirect_to: withParams(pending.redirectUri, { code }, pending.state, binding.issuer),
     })
   }
 
-  /** OAuth 2.0 Token Endpoint — exchanges auth code for an API token */
+  /**
+   * OAuth 2.0 Token Endpoint — exchanges auth code for an API token.
+   *
+   * The code is used up by the first attempt to redeem it, whether or not that attempt succeeds
+   * (a wrong code_verifier, client_id or redirect_uri burns it too). Codes are single use (RFC 6749
+   * section 4.1.2, OAuth 2.1 section 4.1.3), and an attempt that fails PKCE is exactly the attempt
+   * of someone who intercepted the code: letting them retry would let them guess. The client starts
+   * a new authorization.
+   */
   @Post('token')
   @HttpCode(200)
-  async token(@Body() body: Record<string, string>, @Res() res: Response) {
+  async token(@Body() body: Record<string, string>, @Res() res: Response, @Req() req?: Request) {
     const { grant_type, code, redirect_uri, code_verifier, client_id, resource } = body
 
     if (grant_type !== 'authorization_code') {
@@ -531,8 +548,10 @@ export class McpOAuthController {
         .json({ error: 'invalid_grant', error_description: 'PKCE verification failed' })
     }
 
-    // RFC 8707: a resource named here must be the one the code was issued for.
-    if (resource && this.oauth.resolveResource(resource, authCode.resource) !== authCode.resource) {
+    // RFC 8707: a resource named here must be the one the code was issued for. A code stored
+    // without one is bound to this endpoint (see McpOAuthService.codeResource), never left unbound.
+    const boundResource = this.oauth.codeResource(authCode, req)
+    if (resource && this.oauth.resolveResource(resource, boundResource) !== boundResource) {
       return res.status(400).json(INVALID_TARGET)
     }
 
@@ -562,7 +581,7 @@ export class McpOAuthController {
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
-      authCode.resource,
+      boundResource,
     )
     this.logger.log(
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,

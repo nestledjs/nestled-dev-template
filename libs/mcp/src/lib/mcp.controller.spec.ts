@@ -209,6 +209,33 @@ describe('McpController', () => {
       expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'Unauthorized' }))
     })
 
+    it('names the trusted origin in the challenge when resolveBaseUrl is set, whatever the Host', async () => {
+      const options = createSpecOptions(
+        { data },
+        { tools: specTools(data), resolveBaseUrl: () => 'https://api.example.com' },
+      )
+      const trusted = new McpController(new McpServerFactory(options), options)
+      const { res } = createResponse()
+
+      await trusted.handle(
+        createRequest({
+          headers: {
+            host: 'evil.example.net',
+            'x-forwarded-host': 'evil.example.net',
+            'x-forwarded-proto': 'http',
+          },
+          body: {},
+        }),
+        res,
+      )
+
+      expect(res.status).toHaveBeenCalledWith(401)
+      expect(res.header).toHaveBeenCalledWith(
+        'WWW-Authenticate',
+        'Bearer realm="MCP", resource_metadata="https://api.example.com/.well-known/oauth-protected-resource/api/mcp"',
+      )
+    })
+
     it('marks a presented bearer token that authenticated no one as invalid_token', async () => {
       const { res } = createResponse()
 

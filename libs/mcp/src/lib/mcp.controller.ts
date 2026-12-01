@@ -17,7 +17,7 @@ import {
   sendWebResponse,
   toWebRequest,
 } from './mcp-transport'
-import { requestOrigin } from './mcp-resource'
+import { mcpPublicOrigin } from './mcp-resource'
 import { McpRateLimiter } from './mcp-rate-limit'
 import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
 
@@ -89,6 +89,11 @@ export class McpController implements OnModuleDestroy {
     })
   }
 
+  /** See McpOAuthService.getMcpBaseUrl: `resolveBaseUrl` when given, else the request's origin. */
+  private publicOrigin(req: Request): string {
+    return mcpPublicOrigin(req, this.options.resolveBaseUrl)
+  }
+
   async onModuleDestroy() {
     await this.modernHandler.close()
   }
@@ -107,9 +112,13 @@ export class McpController implements OnModuleDestroy {
       return
     }
 
+    // The app's trusted origin when it supplies `resolveBaseUrl` (a forged Host cannot change the
+    // challenge or the URL the SDK sees); otherwise the origin the request arrived at, which may be
+    // unparseable and is checked where the URL is built below.
+    const origin = this.publicOrigin(req)
     const resolveCaller = this.options.resolveCaller ?? resolveMcpCaller
     const resolved = await resolveCaller(req)
-    const resourceMetadataUrl = `${requestOrigin(req)}/.well-known/oauth-protected-resource/api/mcp`
+    const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource/api/mcp`
     const realm = this.options.realm ?? DEFAULT_MCP_REALM
     if (isMcpCallerDenial(resolved)) {
       // RFC 6750 section 3.1: a valid token without the access the request needs is
@@ -174,7 +183,7 @@ export class McpController implements OnModuleDestroy {
 
     let webRequest: globalThis.Request
     try {
-      webRequest = toWebRequest(req, requestOrigin(req))
+      webRequest = toWebRequest(req, origin)
     } catch {
       // A Host or X-Forwarded-Host that cannot form a URL (spaces, a bad port, ...).
       res.status(400).json({ error: 'Bad Request', message: 'Invalid request host' })
