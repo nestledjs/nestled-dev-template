@@ -41,7 +41,7 @@ describe('validateMcpClientRegistration (the default policy)', () => {
     )
   })
 
-  it('allows reverse-domain private-use schemes only when asked, stored as sent', () => {
+  it('allows private-use schemes only when asked, stored as sent', () => {
     const relaxed = { allowPrivateUseSchemes: true }
     expect(
       validateMcpClientRegistration(
@@ -49,7 +49,15 @@ describe('validateMcpClientRegistration (the default policy)', () => {
         relaxed,
       ).redirectUris,
     ).toEqual(['com.Example.App://Cb/a b'])
-    for (const uri of ['example-editor://cb', 'ftp://c.example.com/cb', 'wss://c.example.com/cb']) {
+    expect(
+      validateMcpClientRegistration({ redirect_uris: ['example-editor://host/cb'] }, relaxed)
+        .redirectUris,
+    ).toEqual(['example-editor://host/cb'])
+    expect(
+      validateMcpClientRegistration({ redirect_uris: ['COM.EXAMPLE.APP:/oauth/callback'] }, relaxed)
+        .redirectUris,
+    ).toEqual(['COM.EXAMPLE.APP:/oauth/callback'])
+    for (const uri of ['tel:+15555550100', 'ftp://c.example.com/cb', 'wss://c.example.com/cb']) {
       expect(
         refusal(() => validateMcpClientRegistration({ redirect_uris: [uri] }, relaxed)).error,
       ).toBe('invalid_redirect_uri')

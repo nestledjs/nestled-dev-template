@@ -744,13 +744,17 @@ describe('McpOAuthService', () => {
       expect(service.validateRedirectUris([uri])).toEqual([uri]),
     )
 
-    it('should accept a reverse-domain private-use scheme only with the module option', () => {
+    it('should accept a private-use scheme only with the module option', () => {
       const relaxed = new McpOAuthService(
         createSpecOptions({ data: {} }, { allowPrivateUseRedirectSchemes: true }),
       )
       expect(service.validateRedirectUris(['com.example.app:/cb'])).toBeNull()
       expect(relaxed.validateRedirectUris(['com.example.app:/cb'])).toEqual(['com.example.app:/cb'])
-      expect(relaxed.validateRedirectUris(['example-editor://cb'])).toBeNull()
+      expect(relaxed.validateRedirectUris(['example-editor://cb'])).toEqual(['example-editor://cb'])
+      expect(relaxed.validateRedirectUris(['ftp://example.com/cb'])).toBeNull()
+      expect(
+        relaxed.validateRedirectUris(['https://good.example.com@evil.example.com/cb']),
+      ).toBeNull()
     })
 
     it.each([

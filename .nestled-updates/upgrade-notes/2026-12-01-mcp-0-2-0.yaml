@@ -39,16 +39,20 @@ intent: >
   no credentials (`https://good.example@evil.example/cb` is refused). 0.1.0 accepted any scheme but
   script and local-file ones, including native apps' private-use schemes (`com.example.app:/cb`, an
   editor's `scheme://`). The new module option `allowPrivateUseRedirectSchemes` (default false)
-  re-admits private-use schemes in the reverse-domain form RFC 8252 7.1 requires (the scheme
-  contains a `.`), and governs every path the same way: the default Dynamic Client Registration
+  re-admits native apps' private-use schemes (RFC 8252 7.1), dotted (`com.example.app:`, the
+  recommended form) or not (`someapp://host/cb`, which some desktop clients use), and governs every
+  path the same way: the default Dynamic Client Registration
   policy (and the `defaults` a `validateRegistration` hook gets, and the floor its result is checked
   against), the `redirect_uris` of a Client ID Metadata Document (refused entries are dropped; an
   unsafe entry still refuses the document), and the re-check of the requested `redirect_uri` at
   /authorize for every client. With it false, a private-use redirect is refused everywhere,
   including registrations stored under 0.1.0 and metadata-document clients; those clients must
-  authorize again with an https or loopback redirect. With it true it is still stricter than 0.1.0:
-  a scheme without a `.` (`myapp://`), `ftp:`, `ws:`, `wss:`, `view-source:` and the like are
-  refused. The template leaves it off.
+  authorize again with an https or loopback redirect. With it true, every private-use scheme 0.1.0
+  accepted keeps working; still refused (which 0.1.0 allowed) are network, browser and messaging
+  schemes (`ftp:`, `ftps:`, `sftp:`, `ws:`, `wss:`, `view-source:`, `mailto:`, `tel:`, `sms:` and
+  similar, exported as `REFUSED_PRIVATE_USE_SCHEMES`) and URIs with credentials. The deprecated
+  `McpOAuthService.validateRedirectUris` applies the same 0.2.0 policy (private-use only with the
+  option, no refused schemes, no credentials). The template leaves the option off.
 
 
   4. Registration policy (`validateRegistration`). `POST /api/mcp/register` applies, after its
@@ -130,6 +134,10 @@ verification:
   - pnpm build:api
   - pnpm nestled-doctor
   - >-
+    Before upgrading: query the app's MCP client-registration table for redirect URIs whose scheme
+    is not http or https (see the agent hint); if any exist, `allowPrivateUseRedirectSchemes` is set
+    to true unless the app's prior code refused them, and the ledger says which.
+  - >-
     Before merging: curl <the origin MCP clients are configured with>/.well-known/oauth-protected-resource/api/mcp
     against the deployed API (or a preview of this change) and confirm `resource` is exactly
     `<that origin>/api/mcp`.
@@ -168,9 +176,18 @@ agentHints:
     users connect. Set `allowPrivateUseRedirectSchemes: true` only where the app allowed them before
     and a client your users connect needs one, so no app loses a client; leave it off otherwise.
     With it off, clients registered with a private-use redirect (and metadata-document clients
-    using one) are refused at /authorize from the upgrade on. Even with it on, a private-use scheme
-    without a `.` is refused; if a client your users rely on uses one, report it rather than
-    working around the floor. Say in your report which you chose and why.
+    using one) are refused at /authorize from the upgrade on. With it on, dotted and undotted
+    private-use schemes are both accepted. Say in your report which you chose and why.
+  - >-
+    Concrete pre-upgrade check: query your app's own MCP client-registration table for redirect
+    URIs whose scheme is not http or https. With the template's table shape (adapt the table and
+    column names to yours): `SELECT id, uri FROM "McpOAuthClient", unnest("redirectUris") AS uri
+    WHERE uri !~* '^https?://';`. If any rows come back, set `allowPrivateUseRedirectSchemes: true`
+    (unless your app's code before this upgrade refused such URIs, in which case those rows are
+    stale) and record that, with the row count, in the ledger entry. If you cannot tell whether the
+    app allowed them, or cannot reach the production database, report it and do not merge on a
+    guess. If the query returns a scheme in `REFUSED_PRIVATE_USE_SCHEMES` (`ftp:`, `ws:`, `mailto:`,
+    ...) or a URI with credentials, report it: the option does not admit those.
   - >-
     Keep your own allowlist of public controllers in your copy of mcp.module.spec.ts: an app with
     other `Public()` controllers lists them there; do not copy the template's count of two.
