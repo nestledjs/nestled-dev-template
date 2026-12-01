@@ -75,8 +75,20 @@ function parseUrl(value: string): URL | null {
   }
 }
 
-function isLoopbackHttp(url: URL): boolean {
+/** Whether `url` is plain HTTP to the loopback interface (`localhost`, `127.0.0.1`, `[::1]`). */
+export function isLoopbackHttp(url: URL): boolean {
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname)
+}
+
+/**
+ * The WHATWG-normalised form of an `http(s)` URI (lowercase scheme and host, default port dropped,
+ * an empty path as `/`), or null for any other scheme. Normalisation never changes where an
+ * `http(s)` URI points, so two URIs with the same normal form are the same redirect target.
+ */
+function normalisedHttpUri(value: string): string | null {
+  const url = parseUrl(value)
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null
+  return url.href
 }
 
 /**
@@ -96,11 +108,17 @@ export function isAcceptableRedirectUri(value: string): boolean {
 }
 
 /**
- * Whether `requested` is one of `registered`: an exact string match, except that a loopback HTTP
- * redirect may use any port (RFC 8252 section 7.3: native apps bind an ephemeral port per run).
+ * Whether `requested` is one of `registered`: an exact string match, or for `http(s)` the same URI
+ * once both are normalised (registration stores the normalised form, so a client that sends the
+ * form it registered still matches); and a loopback HTTP redirect may use any port (RFC 8252
+ * section 7.3: native apps bind an ephemeral port per run).
  */
 export function isRegisteredRedirectUri(registered: string[], requested: string): boolean {
   if (registered.includes(requested)) return true
+  const normalised = normalisedHttpUri(requested)
+  if (normalised && registered.some(candidate => normalisedHttpUri(candidate) === normalised)) {
+    return true
+  }
   const asked = parseUrl(requested)
   if (!asked || !isLoopbackHttp(asked)) return false
   return registered.some(candidate => {

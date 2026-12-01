@@ -8,7 +8,7 @@
  * existed, have no resource and keep working everywhere they did.
  */
 
-interface RequestLike {
+export interface RequestLike {
   protocol: string
   get: (name: string) => string | undefined
 }
@@ -50,10 +50,70 @@ export function requestOrigin(req: RequestLike): string {
   return `${proto}://${host}`
 }
 
-/** The canonical MCP resource URI for the origin a request arrived at. */
-export function requestMcpResource(req: RequestLike): string {
-  const base = `${requestOrigin(req)}${MCP_RESOURCE_PATH}`
+/**
+ * The origin a `resolveBaseUrl` returned, checked and normalised: an absolute `http(s)` URL with
+ * no credentials, query, fragment or path (a trailing `/` is allowed), returned as
+ * `scheme://host[:port]`. Anything else throws: a misconfigured resolver must fail loudly, never
+ * fall back to the request's own (forgeable) host.
+ */
+export function trustedMcpOrigin(value: unknown): string {
+  let url: URL | null = null
+  if (typeof value === 'string') {
+    try {
+      url = new URL(value.trim())
+    } catch {
+      url = null
+    }
+  }
+  if (
+    !url ||
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username ||
+    url.password ||
+    url.search ||
+    // A bare trailing `#` leaves URL's `hash` empty, so the string is checked as well.
+    url.hash ||
+    String(value).includes('#') ||
+    (url.pathname !== '/' && url.pathname !== '')
+  ) {
+    throw new Error(
+      'MCP resolveBaseUrl must return the API origin only (https://host[:port]), with no path, ' +
+        `query or fragment; got ${JSON.stringify(value)}`,
+    )
+  }
+  return url.origin
+}
+
+/**
+ * The public origin of the API for this request: what `resolveBaseUrl` returns when the app
+ * supplies one (checked by {@link trustedMcpOrigin}), else the origin the request arrived at
+ * ({@link requestOrigin}, which reads `X-Forwarded-*` and `Host` and so is only as trustworthy as
+ * the proxy in front of the API).
+ */
+export function mcpPublicOrigin<R extends RequestLike>(
+  req: R,
+  resolveBaseUrl?: (req: R) => string,
+): string {
+  return resolveBaseUrl ? trustedMcpOrigin(resolveBaseUrl(req)) : requestOrigin(req)
+}
+
+/** The canonical MCP resource URI for an API origin. */
+export function mcpResourceForOrigin(origin: string): string {
+  const base = `${origin}${MCP_RESOURCE_PATH}`
   return canonicalResource(base) ?? base
+}
+
+/**
+ * The canonical MCP resource URI for the origin a request arrived at, or, when `resolveBaseUrl` is
+ * given, for the origin it returns. Pass the same resolver as the module's `resolveBaseUrl` when
+ * checking a token's binding in the app's bearer-token middleware, so a forged `Host` or
+ * `X-Forwarded-Host` cannot change the resource the token is compared with.
+ */
+export function requestMcpResource<R extends RequestLike>(
+  req: R,
+  resolveBaseUrl?: (req: R) => string,
+): string {
+  return mcpResourceForOrigin(mcpPublicOrigin(req, resolveBaseUrl))
 }
 
 /** Whether a token bound to `tokenResource` may be used at `expectedResource`. */

@@ -9,7 +9,20 @@ import {
   isClientMetadataDocumentUrl,
   isRegisteredRedirectUri,
 } from './mcp-client-metadata'
-import { canonicalResource, MCP_RESOURCE_PATH, requestOrigin } from './mcp-resource'
+import {
+  canonicalResource,
+  MCP_RESOURCE_PATH,
+  mcpPublicOrigin,
+  type RequestLike,
+} from './mcp-resource'
+import {
+  assertRegistrationFloor,
+  MAX_REDIRECT_URI_BYTES,
+  MAX_REDIRECT_URI_LENGTH,
+  MAX_REGISTERED_REDIRECT_URIS,
+  validateMcpClientRegistration,
+  type McpClientRegistration,
+} from './mcp-registration'
 import {
   MCP_MODULE_OPTIONS,
   type McpConsentOrganization,
@@ -56,11 +69,6 @@ export class OAuthClientError extends Error {
   }
 }
 
-/** Bounds on a dynamic registration, which anyone can make: the record is stored. */
-export const MAX_REGISTERED_REDIRECT_URIS = 10
-const MAX_REDIRECT_URI_LENGTH = 2048
-/** All of a registration's redirect URIs together, in UTF-8 bytes. */
-export const MAX_REDIRECT_URI_BYTES = 4096
 const MAX_CLIENT_NAME_LENGTH = 200
 /** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
 export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
@@ -138,12 +146,16 @@ export class McpOAuthService {
 
   private readonly host: McpOAuthHost
   private readonly accessTokenTtlDays: McpModuleOptions['accessTokenTtlDays']
+  private readonly resolveBaseUrl: McpModuleOptions['resolveBaseUrl']
+  private readonly validateRegistrationHook: McpModuleOptions['validateRegistration']
   private readonly codes: McpOAuthCodeStore
   private readonly pending: McpOAuthPendingStore
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
     this.host = options.oauth
     this.accessTokenTtlDays = options.accessTokenTtlDays
+    this.resolveBaseUrl = options.resolveBaseUrl
+    this.validateRegistrationHook = options.validateRegistration
     this.codes = this.host.codes ?? new InMemoryMcpOAuthRecordStore()
     this.pending = this.host.pending ?? new InMemoryMcpOAuthRecordStore()
     if (!this.host.codes || !this.host.pending) {
@@ -203,9 +215,14 @@ export class McpOAuthService {
     return this.host.siteUrl() || 'http://localhost:4200'
   }
 
-  getMcpBaseUrl(req?: { protocol: string; get: (name: string) => string | undefined }): string {
+  /**
+   * The MCP endpoint's URL (`<origin>/api/mcp`): the issuer, the resource and the base of every
+   * OAuth URL. The origin is `resolveBaseUrl(req)` when the app supplies it, so a forged `Host` or
+   * `X-Forwarded-Host` cannot change it; otherwise the origin the request arrived at.
+   */
+  getMcpBaseUrl(req?: RequestLike): string {
     if (req) {
-      return `${requestOrigin(req)}${MCP_RESOURCE_PATH}`
+      return `${this.publicOrigin(req)}${MCP_RESOURCE_PATH}`
     }
     // The host's API URL is the origin only (no `/api` suffix), so the `/api/mcp` prefix is
     // appended directly. Trim any trailing slashes defensively (env vars are often set with one)
@@ -215,6 +232,19 @@ export class McpOAuthService {
       apiUrl = apiUrl.slice(0, -1)
     }
     return `${apiUrl}/api/mcp`
+  }
+
+  /** The API's public origin for this request; see {@link getMcpBaseUrl}. */
+  private publicOrigin(req: RequestLike): string {
+    // The option is typed for an Express request, which is what every caller passes.
+    const resolve = this.resolveBaseUrl as ((r: RequestLike) => string) | undefined
+    return mcpPublicOrigin(req, resolve)
+  }
+
+  /** The canonical MCP resource URI (RFC 8707) a token issued for this request is bound to. */
+  getMcpResource(req?: RequestLike): string {
+    const base = this.getMcpBaseUrl(req)
+    return canonicalResource(base) ?? base
   }
 
   /** RFC 8414 / OIDC discovery metadata for the authorization server at `/api/mcp`. */
@@ -338,6 +368,12 @@ export class McpOAuthService {
    * its Client ID Metadata Document; anything else must be a stored DCR registration.
    */
   async resolveClientForRedirect(clientId: string, redirectUri: string): Promise<OAuthClient> {
+    // Checked for every client, before the registration is consulted: a stored row written by an
+    // older version, by hand or by another tool may list a URI registration would refuse now (a
+    // script scheme, a fragment, plain http to a remote host), and a code must never go there.
+    if (!isAcceptableRedirectUri(redirectUri)) {
+      throw new OAuthClientError('invalid_request', 'Unacceptable redirect_uri')
+    }
     let client: OAuthClient | undefined
     if (isClientMetadataDocumentUrl(clientId)) {
       try {
@@ -384,7 +420,26 @@ export class McpOAuthService {
     )
   }
 
-  /** The redirect URIs a DCR request may register, or null when any of them is unacceptable. */
+  /**
+   * The registration to store for a `POST /register` body: the app's `validateRegistration` hook
+   * when it has one (handed the default policy), else {@link validateMcpClientRegistration}; then
+   * {@link assertRegistrationFloor}, which no hook can relax. Throws `McpRegistrationError`
+   * (answered 400) when the registration is refused.
+   */
+  async validateRegistration(body: Record<string, unknown>): Promise<McpClientRegistration> {
+    const input = body && typeof body === 'object' ? body : {}
+    const registration = this.validateRegistrationHook
+      ? await this.validateRegistrationHook(input, validateMcpClientRegistration)
+      : validateMcpClientRegistration(input)
+    return assertRegistrationFloor(registration)
+  }
+
+  /**
+   * The redirect URIs a DCR request may register under 0.1.0's rules (any acceptable URI, private-use
+   * schemes included), or null when any of them is unacceptable. Kept for apps that called it;
+   * `POST /register` now uses {@link validateRegistration}.
+   * @deprecated Use {@link validateRegistration}.
+   */
   validateRedirectUris(redirectUris: unknown): string[] | null {
     if (!Array.isArray(redirectUris) || redirectUris.length === 0) return null
     if (redirectUris.length > MAX_REGISTERED_REDIRECT_URIS) return null
@@ -481,6 +536,32 @@ export class McpOAuthService {
     if (typeof id !== 'string' || id.length === 0) return null
     const record = await this.pending.take(mcpOAuthKey(id), new Date(Date.now()))
     return record ? { ...record, id } : null
+  }
+
+  /**
+   * The issuer and resource a pending request was made under. A record written before resource
+   * binding existed, or by a host whose table allows null, may lack one of them: each then falls
+   * back to the other (they are the same URI, `<origin>/api/mcp`), so the code is still bound to the
+   * endpoint the client started at. Null when the record has neither: it cannot be completed
+   * safely, and is answered like an expired request (the client starts again).
+   */
+  pendingBinding(pending: PendingAuthorization): { issuer: string; resource: string } | null {
+    const stored = (value: unknown) => (typeof value === 'string' && value ? value : null)
+    const issuer = stored(pending.issuer)
+    const resource = stored(pending.resource)
+    const canonical = canonicalResource(resource ?? issuer ?? '')
+    if (!canonical) return null
+    return { issuer: issuer ?? canonical, resource: resource ?? canonical }
+  }
+
+  /**
+   * The resource a token for this code is bound to: the code's own, or, for a code stored without
+   * one (written before resource binding existed, or by a host whose table allows null), this
+   * endpoint's resource for the request. A token is never issued unbound.
+   */
+  codeResource(code: StoredAuthCode, req?: RequestLike): string {
+    const stored = code.resource as unknown
+    return typeof stored === 'string' && stored ? stored : this.getMcpResource(req)
   }
 
   /** Whether the verified session `claims` are the session the pending request is bound to. */
