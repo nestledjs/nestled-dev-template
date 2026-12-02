@@ -167,7 +167,7 @@ stays:
   root URL through `mcpRootWellKnownRewrite`): `resource` is `<origin>/api/mcp` (from
   `resolveBaseUrl` when set), `authorization_servers` is `[issuer]`, exactly as given. A function
   issuer is read per request. An issuer must be an absolute `https` URL (`http` on a loopback host),
-  with no fragment or credentials; a bad static one fails at startup, a bad per-request one answers
+  with no query, fragment or credentials; a bad static one fails at startup, a bad per-request one answers
   `500` instead of publishing it.
 - **The challenge.** A request without a bearer token is answered `401` without calling the
   verifier; `verifyAccessToken` returning null is `401` with `error="invalid_token"`; a denial

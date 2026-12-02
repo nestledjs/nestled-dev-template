@@ -13,6 +13,7 @@ import {
   isMcpCallerDenial,
   McpAuthContext,
   resolveMcpCaller,
+  type McpCallerDenial,
   type McpCallerResolution,
 } from './mcp-auth'
 import {
@@ -60,7 +61,7 @@ function bearerToken(req: Request): string {
 
 /** A challenge parameter's value as an RFC 7235 quoted string. */
 function quoted(value: string): string {
-  return `"${value.replace(/["\\]/g, '\\$&')}"`
+  return `"${value.replace(/["\\]/g, String.raw`\$&`)}"`
 }
 
 /**
@@ -134,42 +135,13 @@ export class McpController implements OnModuleDestroy {
       origin,
       this.options.protectedResourceMetadata?.location,
     )
-    const realm = this.options.realm ?? DEFAULT_MCP_REALM
     if (isMcpCallerDenial(resolved)) {
-      // RFC 6750 section 3.1: a valid token without the access the request needs is
-      // `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
-      // throw away a good token and authorize again, only to be refused again.
-      res
-        .status(403)
-        .header(
-          'WWW-Authenticate',
-          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
-        )
-        .json({
-          error: 'Forbidden',
-          message: resolved.reason ?? 'This credential cannot use the MCP endpoint.',
-          ...(resolved.code ? { code: resolved.code } : {}),
-        })
+      this.sendForbidden(res, resolved, resourceMetadataUrl)
       return
     }
     const auth: McpAuthContext | null = resolved
     if (!auth) {
-      // A bearer token was sent but authenticated no one (unknown, revoked or expired): say so, so
-      // the client re-authorizes instead of retrying the same token (RFC 6750 section 3.1).
-      const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
-      // RFC 6750 section 3: the scope a client should ask for, when the app publishes its scopes.
-      const scopes = this.options.protectedResourceMetadata?.scopesSupported
-      const scope = scopes?.length ? `, scope=${quoted(scopes.join(' '))}` : ''
-      res
-        .status(401)
-        .header(
-          'WWW-Authenticate',
-          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}${scope}`,
-        )
-        .json({
-          error: 'Unauthorized',
-          message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
-        })
+      this.sendUnauthorized(req, res, resourceMetadataUrl)
       return
     }
 
@@ -229,6 +201,48 @@ export class McpController implements OnModuleDestroy {
     } catch (err) {
       this.handleRequestError(err, res)
     }
+  }
+
+  /**
+   * RFC 6750 section 3.1: a valid token without the access the request needs is
+   * `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
+   * throw away a good token and authorize again, only to be refused again.
+   */
+  private sendForbidden(res: Response, denial: McpCallerDenial, resourceMetadataUrl: string): void {
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    res
+      .status(403)
+      .header(
+        'WWW-Authenticate',
+        `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
+      )
+      .json({
+        error: 'Forbidden',
+        message: denial.reason ?? 'This credential cannot use the MCP endpoint.',
+        ...(denial.code ? { code: denial.code } : {}),
+      })
+  }
+
+  /**
+   * The `401` challenge. A bearer token that authenticated no one (unknown, revoked or expired) is
+   * named `invalid_token`, so the client re-authorizes instead of retrying it (RFC 6750 section
+   * 3.1); with published scopes, `scope` says what to ask for (section 3).
+   */
+  private sendUnauthorized(req: Request, res: Response, resourceMetadataUrl: string): void {
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
+    const scopes = this.options.protectedResourceMetadata?.scopesSupported
+    const scope = scopes?.length ? `, scope=${quoted(scopes.join(' '))}` : ''
+    res
+      .status(401)
+      .header(
+        'WWW-Authenticate',
+        `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}${scope}`,
+      )
+      .json({
+        error: 'Unauthorized',
+        message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
+      })
   }
 
   /**
