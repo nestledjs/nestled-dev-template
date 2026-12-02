@@ -11,6 +11,7 @@ import { APP_GUARD, Reflector } from '@nestjs/core'
 import { Test } from '@nestjs/testing'
 import { ThrottlerModule } from '@nestjs/throttler'
 import * as express from 'express'
+import { createHash } from 'node:crypto'
 import { McpModule } from './mcp.module'
 import { McpController } from './mcp.controller'
 import { McpOAuthController } from './mcp-oauth.controller'
@@ -160,5 +161,144 @@ describe('McpModule', () => {
       isSuperAdmin: false,
     })
     await app.close()
+  })
+
+  describe('OAuth over HTTP (0.3.0)', () => {
+    const VERIFIER = 'fake-pkce-verifier-for-tests-only-0000000000000'
+    const CHALLENGE = createHash('sha256').update(VERIFIER).digest('base64url')
+    const REDIRECT_URI = 'http://127.0.0.1:9999/callback'
+
+    function flowData() {
+      const clients = new Map<string, any>()
+      return {
+        user: {
+          findUnique: jest.fn(async ({ select }: any) =>
+            select?.emails
+              ? { firstName: 'Ada', lastName: null, emails: [] }
+              : { id: 'user-1', authGeneration: 0, isActive: true },
+          ),
+        },
+        userSession: {
+          findUnique: jest.fn(async () => ({ isValid: true, userId: 'user-1', expiresAt: null })),
+        },
+        organizationMember: { findMany: jest.fn(async () => []), findFirst: jest.fn() },
+        mcpOAuthClient: {
+          create: jest.fn(async ({ data: row }: any) => (clients.set(row.id, row), row)),
+          findUnique: jest.fn(async ({ where }: any) => clients.get(where.id) ?? null),
+          updateMany: jest.fn(async () => ({ count: 1 })),
+          deleteMany: jest.fn(async () => ({ count: 0 })),
+        },
+      }
+    }
+
+    it('runs register, authorize, consent and token for one user under the default limits', async () => {
+      const createAccessToken = jest.fn(async () => 'fake-issued-token')
+      const options = createSpecOptions({
+        data: flowData(),
+        jwtService: {
+          verify: (token: string) => {
+            if (token !== 'fake-session') throw new Error('invalid')
+            return { userId: 'user-1', sessionId: 'session-1', authGeneration: 0 }
+          },
+        },
+        config: {
+          get: (key: string) => (key === 'siteUrl' ? 'https://app.example.com' : undefined),
+        },
+      })
+      const app = await start([
+        McpModule.forRoot({
+          ...options,
+          oauth: { ...options.oauth, createAccessToken },
+          classDecorators: [SpecPublic()],
+        }),
+      ])
+      const origin = await listen(app)
+      const cookie = { cookie: '__session=fake-session' }
+
+      const registered = await fetch(`${origin}/api/mcp/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ client_name: 'Spec Client', redirect_uris: [REDIRECT_URI] }),
+      })
+      expect(registered.status).toBe(201)
+      const { client_id: clientId } = await registered.json()
+
+      const authorizeUrl = new URL(`${origin}/api/mcp/authorize`)
+      authorizeUrl.search = new URLSearchParams({
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        code_challenge: CHALLENGE,
+        code_challenge_method: 'S256',
+        state: 'spec-state',
+      }).toString()
+      const authorized = await fetch(authorizeUrl, { headers: cookie, redirect: 'manual' })
+      expect(authorized.status).toBe(302)
+      const requestId = new URL(authorized.headers.get('location') as string).searchParams.get(
+        'request',
+      ) as string
+
+      const pending = await fetch(`${origin}/api/mcp/authorize/pending?request=${requestId}`, {
+        headers: cookie,
+      })
+      const { csrfToken } = await pending.json()
+      const decided = await fetch(`${origin}/api/mcp/authorize/decision`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...cookie },
+        body: JSON.stringify({ request: requestId, csrf_token: csrfToken, decision: 'approve' }),
+      })
+      expect(decided.status).toBe(200)
+      const code = new URL((await decided.json()).redirect_to).searchParams.get('code') as string
+
+      const token = await fetch(`${origin}/api/mcp/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        }),
+      })
+      expect(token.status).toBe(200)
+      expect(token.headers.get('cache-control')).toBe('no-store')
+      expect(await token.json()).toMatchObject({ access_token: 'fake-issued-token' })
+      expect(createAccessToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          client: { clientId, clientName: 'Spec Client', kind: 'registered' },
+          scope: 'openid',
+        }),
+      )
+      await app.close()
+    })
+
+    it('answers a /token flood with 429, Retry-After and an OAuth JSON error', async () => {
+      const app = await start([
+        McpModule.forRoot({
+          ...createSpecOptions({ data }),
+          oauthRateLimits: { tokenPerIp: { limit: 5, windowSeconds: 60 } },
+          classDecorators: [SpecPublic()],
+        }),
+      ])
+      const origin = await listen(app)
+      const post = () =>
+        fetch(`${origin}/api/mcp/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ grant_type: 'authorization_code', code: 'x', client_id: 'y' }),
+        })
+
+      for (let i = 0; i < 5; i++) expect((await post()).status).toBe(400)
+      const flooded = await post()
+
+      expect(flooded.status).toBe(429)
+      expect(Number(flooded.headers.get('retry-after'))).toBeGreaterThan(0)
+      expect(flooded.headers.get('content-type')).toMatch(/application\/json/)
+      expect(await flooded.json()).toEqual({
+        error: 'temporarily_unavailable',
+        error_description: expect.stringContaining('retry after'),
+      })
+      await app.close()
+    })
   })
 })

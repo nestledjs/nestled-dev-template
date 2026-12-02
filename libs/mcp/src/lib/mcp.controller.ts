@@ -9,7 +9,13 @@ import {
   type McpServer,
 } from '@modelcontextprotocol/server'
 import { McpServerFactory } from './mcp-server.factory'
-import { isMcpCallerDenial, McpAuthContext, resolveMcpCaller } from './mcp-auth'
+import {
+  isMcpCallerDenial,
+  McpAuthContext,
+  resolveMcpCaller,
+  type McpCallerDenial,
+  type McpCallerResolution,
+} from './mcp-auth'
 import {
   InvalidJsonRpcBodyError,
   JsonRequestTransport,
@@ -18,8 +24,9 @@ import {
   toWebRequest,
 } from './mcp-transport'
 import { mcpPublicOrigin } from './mcp-resource'
+import { mcpResourceMetadataUrl } from './mcp-protected-resource'
 import { McpRateLimiter } from './mcp-rate-limit'
-import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
+import { MCP_MODULE_OPTIONS, type McpAnyModuleOptions } from './mcp-options'
 
 /** The `realm` of the `401` challenge when the options name none. */
 export const DEFAULT_MCP_REALM = 'MCP'
@@ -45,9 +52,16 @@ function positiveInteger(value: unknown): number | undefined {
 /** Key under `AuthInfo.extra` that carries the caller into the per-request server factory. */
 const MCP_AUTH_EXTRA_KEY = 'nestledMcpAuth'
 
+/** The bearer credential on the request (`Authorization: Bearer <token>`), or ''. */
 function bearerToken(req: Request): string {
-  const header = req.headers?.authorization ?? ''
-  return header.toLowerCase().startsWith('bearer ') ? header.slice('bearer '.length).trim() : ''
+  const header = (req.headers?.authorization ?? '').trimStart()
+  const scheme = /^bearer\s+/i.exec(header)
+  return scheme ? header.slice(scheme[0].length).trim() : ''
+}
+
+/** A challenge parameter's value as an RFC 7235 quoted string. */
+function quoted(value: string): string {
+  return `"${value.replace(/["\\]/g, String.raw`\$&`)}"`
 }
 
 /**
@@ -76,7 +90,7 @@ export class McpController implements OnModuleDestroy {
 
   constructor(
     private readonly factory: McpServerFactory,
-    @Inject(MCP_MODULE_OPTIONS) private readonly options: McpModuleOptions,
+    @Inject(MCP_MODULE_OPTIONS) private readonly options: McpAnyModuleOptions,
   ) {
     this.maxBodyBytes = positiveInteger(options.maxBodyBytes) ?? DEFAULT_MCP_MAX_BODY_BYTES
     const perMinute = positiveInteger(options.rateLimitPerMinute)
@@ -116,41 +130,18 @@ export class McpController implements OnModuleDestroy {
     // challenge or the URL the SDK sees); otherwise the origin the request arrived at, which may be
     // unparseable and is checked where the URL is built below.
     const origin = this.publicOrigin(req)
-    const resolveCaller = this.options.resolveCaller ?? resolveMcpCaller
-    const resolved = await resolveCaller(req)
-    const resourceMetadataUrl = `${origin}/.well-known/oauth-protected-resource/api/mcp`
-    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    const resolved = await this.resolveCaller(req)
+    const resourceMetadataUrl = mcpResourceMetadataUrl(
+      origin,
+      this.options.protectedResourceMetadata?.location,
+    )
     if (isMcpCallerDenial(resolved)) {
-      // RFC 6750 section 3.1: a valid token without the access the request needs is
-      // `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
-      // throw away a good token and authorize again, only to be refused again.
-      res
-        .status(403)
-        .header(
-          'WWW-Authenticate',
-          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
-        )
-        .json({
-          error: 'Forbidden',
-          message: resolved.reason ?? 'This credential cannot use the MCP endpoint.',
-        })
+      this.sendForbidden(res, resolved, resourceMetadataUrl)
       return
     }
     const auth: McpAuthContext | null = resolved
     if (!auth) {
-      // A bearer token was sent but authenticated no one (unknown, revoked or expired): say so, so
-      // the client re-authorizes instead of retrying the same token (RFC 6750 section 3.1).
-      const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
-      res
-        .status(401)
-        .header(
-          'WWW-Authenticate',
-          `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}`,
-        )
-        .json({
-          error: 'Unauthorized',
-          message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
-        })
+      this.sendUnauthorized(req, res, resourceMetadataUrl)
       return
     }
 
@@ -210,6 +201,69 @@ export class McpController implements OnModuleDestroy {
     } catch (err) {
       this.handleRequestError(err, res)
     }
+  }
+
+  /**
+   * RFC 6750 section 3.1: a valid token without the access the request needs is
+   * `insufficient_scope` with a 403, not `invalid_token` with a 401, which would make the client
+   * throw away a good token and authorize again, only to be refused again.
+   */
+  private sendForbidden(res: Response, denial: McpCallerDenial, resourceMetadataUrl: string): void {
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    res
+      .status(403)
+      .header(
+        'WWW-Authenticate',
+        `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}", error="insufficient_scope"`,
+      )
+      .json({
+        error: 'Forbidden',
+        message: denial.reason ?? 'This credential cannot use the MCP endpoint.',
+        ...(denial.code ? { code: denial.code } : {}),
+      })
+  }
+
+  /**
+   * The `401` challenge. A bearer token that authenticated no one (unknown, revoked or expired) is
+   * named `invalid_token`, so the client re-authorizes instead of retrying it (RFC 6750 section
+   * 3.1); with published scopes, `scope` says what to ask for (section 3).
+   */
+  private sendUnauthorized(req: Request, res: Response, resourceMetadataUrl: string): void {
+    const realm = this.options.realm ?? DEFAULT_MCP_REALM
+    const tokenError = bearerToken(req) ? ', error="invalid_token"' : ''
+    const scopes = this.options.protectedResourceMetadata?.scopesSupported
+    const scope = scopes?.length ? `, scope=${quoted(scopes.join(' '))}` : ''
+    res
+      .status(401)
+      .header(
+        'WWW-Authenticate',
+        `Bearer realm="${realm}", resource_metadata="${resourceMetadataUrl}"${tokenError}${scope}`,
+      )
+      .json({
+        error: 'Unauthorized',
+        message: 'Authentication required. Use MCP OAuth or provide a Bearer API token.',
+      })
+  }
+
+  /**
+   * Who the request is for. With an external authorization server, its `verifyAccessToken` decides
+   * for a request carrying a bearer token, and a request without one is nobody. Otherwise the
+   * app's `resolveCaller` (default: what its bearer-token middleware put on the request).
+   */
+  private async resolveCaller(req: Request): Promise<McpCallerResolution<McpAuthContext>> {
+    const external = this.options.externalAuthorizationServer
+    let resolved: McpCallerResolution<McpAuthContext>
+    if (external) {
+      const token = bearerToken(req)
+      resolved = token ? await external.verifyAccessToken(token, req) : null
+    } else {
+      resolved = await (this.options.resolveCaller ?? resolveMcpCaller)(req)
+    }
+    // A caller must name a user: anything else (a resolver that returned `{}`, `true`, or a
+    // caller with an empty or non-string `userId`) authenticates nobody.
+    if (isMcpCallerDenial(resolved)) return resolved
+    const userId = (resolved as { userId?: unknown } | null)?.userId
+    return typeof userId === 'string' && userId ? resolved : null
   }
 
   /** The caller rides in on `authInfo`; a request without it never reaches here (401 above). */
