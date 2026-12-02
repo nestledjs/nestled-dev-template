@@ -157,7 +157,10 @@ externalAuthorizationServer: {
 }
 ```
 
-with no `oauth` and no `resolveCaller` (both refused at startup). The module then registers
+with no `oauth` and no `resolveCaller` (both refused at startup), and with `resolveBaseUrl`
+(required in this mode, refused at startup without it: the audience check below compares with
+`requestMcpResource(req, resolveBaseUrl)`, which without it trusts the request's `Host` and
+`X-Forwarded-Host`). The module then registers
 `McpController` and `McpProtectedResourceController` only: no `/register`, `/authorize`,
 `/authorize/pending`, `/authorize/decision`, `/token`, `/jwks` or authorization-server metadata, so
 no Dynamic Client Registration, Client ID Metadata Documents, consent page or session cookie. What
@@ -177,9 +180,10 @@ stays:
 `verifyAccessToken` is the endpoint's whole authentication. Before it names a caller it **must**
 check that the token is genuine and live (signed by or found at the issuer, not revoked, not
 expired), that it was issued for this resource (its audience, `resource` binding or client is this
-MCP endpoint, not another API or client of the same issuer: the MCP authorization spec requires
-the audience check), and that the account and grant behind it are still active. Return null for
-anything else, and do not throw for a bad token (a throw is a `500`). It receives every bearer
+MCP endpoint, `requestMcpResource(req, resolveBaseUrl)` with the module's `resolveBaseUrl`, not
+another API or client of the same issuer: the MCP authorization spec requires the audience check), and that the account and grant behind it are still active. Return null for
+anything else, and do not throw for a bad token (a throw is a `500`). A result without a string
+`userId` is treated as nobody (`401`), as it is from `resolveCaller` in either mode. It receives every bearer
 token, so an app that also accepts its own API tokens at the endpoint tells them apart there.
 
 ```ts
@@ -223,20 +227,22 @@ fixed window in memory; behind N instances a client can make N times the limit),
 with the same body. A limited `/token` request is refused before the code is read, so the code is not
 used up.
 
-| Limit                | Route                      | Key                                                                        | Default      |
-| -------------------- | -------------------------- | -------------------------------------------------------------------------- | ------------ |
-| `tokenPerIp`         | `POST /token`              | client IP (`req.ip`)                                                       | 30 a minute  |
-| `tokenPerClient`     | `POST /token`              | `client_id`                                                                | 120 a minute |
-| `registerPerIp`      | `POST /register`           | client IP                                                                  | 20 an hour   |
-| `authorizePerIp`     | `GET /authorize`           | client IP                                                                  | 60 a minute  |
-| `authorizePerClient` | `GET /authorize`           | `client_id`                                                                | 300 a minute |
-| `consentDecision`    | `POST /authorize/decision` | `consentDecisionKey(req, session)`: the signed-in user, else the client IP | 30 a minute  |
+| Limit                | Route                      | Key                                                                        | Default     |
+| -------------------- | -------------------------- | -------------------------------------------------------------------------- | ----------- |
+| `tokenPerIp`         | `POST /token`              | client IP (`req.ip`)                                                       | 30 a minute |
+| `tokenPerClient`     | `POST /token`              | `client_id` from one client IP                                             | 20 a minute |
+| `registerPerIp`      | `POST /register`           | client IP                                                                  | 20 an hour  |
+| `authorizePerIp`     | `GET /authorize`           | client IP                                                                  | 60 a minute |
+| `authorizePerClient` | `GET /authorize`           | `client_id` from one client IP                                             | 30 a minute |
+| `consentDecision`    | `POST /authorize/decision` | `consentDecisionKey(req, session)`: the signed-in user, else the client IP | 30 a minute |
 
 Each is `{ limit, windowSeconds }` or `false` (off); `oauthRateLimits: false` turns all of them off.
-An unusable value fails at startup. Per-client limits are higher because a Client ID Metadata
-Document client is one `client_id` for all of its users. The consent decision is keyed by user
+An unusable value fails at startup. A per-client limit counts a `client_id` from one address, never
+a `client_id` alone: the `client_id` is whatever the request names, so a bucket per `client_id`
+would let anyone flooding with a popular client's id lock out all of its users. The consent decision is keyed by user
 because the web app's consent page posts every user's decision from its own server: a per-IP
-bucket would be shared by all of them. Pass `consentDecisionKey` to key it otherwise.
+bucket would be shared by all of them. Pass `consentDecisionKey` to key it otherwise; a key function
+that returns no key (empty or not a string) gets the default key.
 `GET /authorize/pending` (session-bound and read-only) and the discovery documents are not limited.
 `DEFAULT_MCP_OAUTH_RATE_LIMITS` holds the defaults.
 

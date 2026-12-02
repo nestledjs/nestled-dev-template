@@ -240,11 +240,10 @@ export class McpOAuthController {
   @UseGuards(ThrottlerGuard)
   @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   async authorize(@Query() query: AuthorizeQuery, @Req() req: Request, @Res() res: Response) {
-    // Before any lookup: per client IP, then per client_id (a metadata-document client is one
-    // client_id for all its users, so that limit is the higher one).
+    // Before any lookup: per client IP, then per client_id from that IP.
     const retryAfter =
       this.oauth.rateLimits.take('authorizePerIp', mcpClientIp(req)) ||
-      this.oauth.rateLimits.takeClient('authorizePerClient', query?.client_id)
+      this.oauth.rateLimits.takeClient('authorizePerClient', query?.client_id, req)
     if (retryAfter > 0) return sendOAuthRateLimited(res, retryAfter)
 
     const siteUrl = this.oauth.getSiteUrl()
@@ -565,7 +564,7 @@ export class McpOAuthController {
     res.setHeader('Pragma', 'no-cache')
     const retryAfter =
       (req ? this.oauth.rateLimits.take('tokenPerIp', mcpClientIp(req)) : 0) ||
-      this.oauth.rateLimits.takeClient('tokenPerClient', body?.['client_id'])
+      this.oauth.rateLimits.takeClient('tokenPerClient', body?.['client_id'], req)
     if (retryAfter > 0) return sendOAuthRateLimited(res, retryAfter)
 
     const { grant_type, code, redirect_uri, code_verifier, client_id, resource } = body ?? {}
@@ -580,6 +579,15 @@ export class McpOAuthController {
         .json({ error: 'invalid_request', error_description: 'Missing required parameters' })
     }
 
+    // The client's name is looked up (a registration read, or a metadata document that may be
+    // fetched) before the code is used up, and only for a code that exists and was issued to this
+    // client_id, so a slow or failed lookup can neither burn the code nor fail after it is spent,
+    // and an unknown code never causes an outbound fetch.
+    const peeked = await this.oauth.findAuthCode(code)
+    const client =
+      peeked && peeked.clientId === client_id
+        ? await this.oauth.describeTokenClient(peeked.clientId)
+        : null
     const authCode = await this.oauth.consumeAuthCode(code)
     if (!authCode) {
       return res.status(400).json({
@@ -635,13 +643,19 @@ export class McpOAuthController {
     }
 
     await this.oauth.touchClient(authCode.clientId)
-    const client = await this.oauth.describeTokenClient(authCode.clientId)
+    // A code issued to this client_id (checked above), so `client` was looked up for it; the
+    // fallback only covers a code that appeared between the look and the take.
+    const tokenClient = client ?? {
+      clientId: authCode.clientId,
+      clientName: authCode.clientId,
+      kind: 'registered' as const,
+    }
     const { token: accessToken, expiresAt } = await this.oauth.createAccessToken(
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
       boundResource,
-      { client, scope: authCode.scope },
+      { client: tokenClient, scope: authCode.scope },
     )
     this.logger.log(
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,

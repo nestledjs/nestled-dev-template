@@ -73,6 +73,13 @@ export function checkMcpModuleOptions<T extends McpAnyModuleOptions<McpAuthConte
         'verifyAccessToken; leave resolveCaller out',
     )
   }
+  if (typeof options.resolveBaseUrl !== 'function') {
+    throw new Error(
+      "@nestledjs/mcp: externalAuthorizationServer needs resolveBaseUrl (the API's trusted " +
+        'origin): verifyAccessToken checks the audience against requestMcpResource(req, ' +
+        "resolveBaseUrl), which without it trusts the request's Host and X-Forwarded-Host",
+    )
+  }
   if (typeof external.issuer !== 'function') checkedExternalIssuer(external.issuer)
   return options
 }

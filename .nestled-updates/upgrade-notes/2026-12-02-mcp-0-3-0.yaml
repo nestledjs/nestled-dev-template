@@ -52,8 +52,9 @@ intent: >
 
 
   4. Rate limits on the OAuth routes (on by default, per API instance, in memory): `/token` 30 a
-  minute per IP (`req.ip`) and 120 per `client_id`, `/register` 20 an hour per IP, `GET /authorize`
-  60 a minute per IP and 300 per `client_id`, the consent decision as in 3. Over a limit the route
+  minute per IP (`req.ip`) and 20 per `client_id` from one IP, `/register` 20 an hour per IP,
+  `GET /authorize` 60 a minute per IP and 30 per `client_id` from one IP, the consent decision as
+  in 3 (a `consentDecisionKey` that returns no key gets the default key). Over a limit the route
   answers `429` with `Retry-After` and `{ "error": "temporarily_unavailable" }`; a limited `/token`
   request does not use the code up. The `signup` throttler on /register and GET /authorize stays.
   Each limit takes `{ limit, windowSeconds }` or `false`; `oauthRateLimits: false` restores 0.2.0's
@@ -154,5 +155,14 @@ agentHints:
     must keep working. Compare the 401/403 headers and the metadata document before and after.
   - >-
     The new rate limits read `req.ip`. Behind a proxy, Express's `trust proxy` (the template's
-    TRUST_PROXY_HOPS) must be right, or every client shares the proxy's address. Turn a limit off
-    (`false`) or raise it only for a reason you can name in the report.
+    TRUST_PROXY_HOPS) must be right, or every client shares the proxy's address and the per-IP
+    `/token` limit becomes one limit for everyone. Turn a limit off (`false`) or raise it only for a
+    reason you can name in the report.
+  - >-
+    An api-e2e suite that runs many /register calls or consent decisions from loopback (one
+    address for every test) will hit the limits: set `oauthRateLimits: false` in the MCP module's
+    options under test (for example when the e2e environment flag is set), never in production.
+  - >-
+    External mode refuses to start without `resolveBaseUrl` (the audience check needs the API's
+    trusted origin). A caller from `verifyAccessToken` or `resolveCaller` without a non-empty
+    string `userId` is now a 401 in either mode.

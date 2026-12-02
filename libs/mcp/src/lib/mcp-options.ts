@@ -344,7 +344,8 @@ type McpBuiltInOnlyOption =
  * Documents) and keeps the protected-resource side: the RFC 9728 document (listing the external
  * issuer in `authorization_servers`), the `401`/`403` challenges, the endpoint, the tools and the
  * per-caller rate limit. Bearer tokens are verified by `externalAuthorizationServer`'s
- * `verifyAccessToken`, which replaces `resolveCaller`. Define the module with
+ * `verifyAccessToken`, which replaces `resolveCaller`. `resolveBaseUrl` is required: the audience
+ * check compares with `requestMcpResource(req, resolveBaseUrl)`. Define the module with
  * `authorizationServer: 'external'` in `forRootAsync` (`forRoot` infers it).
  */
 export type McpExternalModuleOptions<TAuth extends McpAuthContext = McpAuthContext> = Omit<
@@ -382,8 +383,9 @@ export interface McpExternalAuthorizationServer<TAuth extends McpAuthContext = M
    * - the token is genuine and live: signed by (or found at) the issuer above, not revoked, and not
    *   expired (`exp`, or the row's expiry);
    * - it was issued for this resource: its audience, `resource` binding or client is this MCP
-   *   endpoint (`requestMcpResource(req, resolveBaseUrl)`), never a token for another API or
-   *   client of the same issuer (MCP authorization: servers must validate the audience);
+   *   endpoint (`requestMcpResource(req, resolveBaseUrl)`, with the module's `resolveBaseUrl`,
+   *   which external mode requires), never a token for another API or client of the same issuer
+   *   (MCP authorization: servers must validate the audience);
    * - the account behind it is still active and its grant not revoked.
    * Return null for anything else; never throw for a bad token (a throw answers `500`).
    */
@@ -428,16 +430,16 @@ export interface McpRateLimitRule {
 export interface McpOAuthRateLimits {
   /** `POST /token` per client IP (`req.ip`). Default 30 a minute. */
   tokenPerIp?: McpRateLimitRule | false
-  /** `POST /token` per `client_id`. Default 120 a minute. */
+  /**
+   * `POST /token` per `client_id` from one client IP (the pair is the key, so a flood naming a
+   * popular client cannot lock out its other users). Default 20 a minute.
+   */
   tokenPerClient?: McpRateLimitRule | false
   /** `POST /register` per client IP. Default 20 an hour. */
   registerPerIp?: McpRateLimitRule | false
   /** `GET /authorize` per client IP. Default 60 a minute. */
   authorizePerIp?: McpRateLimitRule | false
-  /**
-   * `GET /authorize` per `client_id`. Default 300 a minute: a Client ID Metadata Document client
-   * is one `client_id` for all of its users.
-   */
+  /** `GET /authorize` per `client_id` from one client IP, like `tokenPerClient`. Default 30 a minute. */
   authorizePerClient?: McpRateLimitRule | false
   /**
    * `POST /authorize/decision` per {@link consentDecisionKey}: by default per signed-in user, and
@@ -447,7 +449,8 @@ export interface McpOAuthRateLimits {
   /**
    * The bucket a consent decision counts against. `session` is the verified, current session of
    * the request, or null. Default: `user:<userId>` with a session, else `ip:<req.ip>`, so a web
-   * server that posts every user's decision from one address does not put them in one bucket.
+   * server that posts every user's decision from one address does not put them in one bucket. A
+   * function that returns no key (empty or not a string) gets the default key, never no limit.
    */
   consentDecisionKey?: (req: Request, session: McpSessionClaims | null) => string
 }
@@ -457,10 +460,10 @@ export const DEFAULT_MCP_OAUTH_RATE_LIMITS: Readonly<
   Record<Exclude<keyof McpOAuthRateLimits, 'consentDecisionKey'>, McpRateLimitRule>
 > = Object.freeze({
   tokenPerIp: { limit: 30, windowSeconds: 60 },
-  tokenPerClient: { limit: 120, windowSeconds: 60 },
+  tokenPerClient: { limit: 20, windowSeconds: 60 },
   registerPerIp: { limit: 20, windowSeconds: 60 * 60 },
   authorizePerIp: { limit: 60, windowSeconds: 60 },
-  authorizePerClient: { limit: 300, windowSeconds: 60 },
+  authorizePerClient: { limit: 30, windowSeconds: 60 },
   consentDecision: { limit: 30, windowSeconds: 60 },
 })
 

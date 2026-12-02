@@ -322,6 +322,23 @@ describe('McpController', () => {
       })
     })
 
+    it('treats a caller without a string userId as nobody (401)', async () => {
+      for (const resolved of [{}, { userId: '' }, { userId: 42 }, true]) {
+        const options = createSpecOptions(
+          { data },
+          { tools: specTools(data), resolveCaller: () => resolved as never },
+        )
+        const resolving = new McpController(new McpServerFactory(options), options)
+        const { res, captured } = createResponse()
+        await resolving.handle(
+          createRequest({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          res,
+        )
+        await resolving.onModuleDestroy()
+        expect([resolved, captured.status]).toEqual([resolved, 401])
+      }
+    })
+
     it('reads a bearer token separated by any whitespace', async () => {
       const resolveCaller = jest.fn(() => null)
       const options = createSpecOptions({ data }, { tools: [], resolveCaller })

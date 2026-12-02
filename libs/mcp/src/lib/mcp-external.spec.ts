@@ -6,6 +6,7 @@ import { McpModule } from './mcp.module'
 import { McpOAuthService } from './mcp-oauth.service'
 import type { McpExternalModuleOptions } from './mcp-options'
 import { mcpRootWellKnownRewrite } from './mcp-well-known'
+import { requestOrigin } from './mcp-resource'
 import { createSpecOptions } from '../testing/prisma-shaped-host'
 
 const ISSUER = 'https://id.example.com/oidc'
@@ -26,6 +27,7 @@ const data = {
 /** The verifier an app with its own authorization server would write, reduced to a lookup. */
 const verifyAccessToken = jest.fn(async (token: string) => {
   if (token === TOKEN) return STAFF
+  if (token === 'fake-userless-token') return {} as typeof STAFF
   if (token === 'fake-no-grant-token') {
     return { denied: 'forbidden' as const, reason: 'No MCP tools.', code: 'NO_MCP_GRANT' }
   }
@@ -38,6 +40,8 @@ function externalOptions(
   return {
     serverInfo: { name: 'spec', version: '1.0.0' },
     tools: [],
+    // The spec's server listens on a random port; a real app returns its configured origin.
+    resolveBaseUrl: req => requestOrigin(req),
     externalAuthorizationServer: { issuer: ISSUER, verifyAccessToken },
     ...overrides,
   }
@@ -192,6 +196,12 @@ describe('external authorization server mode', () => {
       `resource_metadata="${origin}/.well-known/oauth-protected-resource/api/mcp"`,
     )
 
+    const userless = await fetch(
+      `${origin}/api/mcp`,
+      toolsList({ authorization: 'Bearer fake-userless-token' }),
+    )
+    expect(userless.status).toBe(401)
+
     const denied = await fetch(
       `${origin}/api/mcp`,
       toolsList({ authorization: 'Bearer fake-no-grant-token' }),
@@ -280,6 +290,12 @@ describe('external authorization server mode', () => {
           ]),
         ).rejects.toThrow(/issuer must be an absolute https URL/)
       }
+    })
+
+    it('external mode without resolveBaseUrl', async () => {
+      await expect(
+        compile([McpModule.forRoot(externalOptions({ resolveBaseUrl: undefined }))]),
+      ).rejects.toThrow(/externalAuthorizationServer needs resolveBaseUrl/)
     })
 
     it('external mode without externalAuthorizationServer', async () => {

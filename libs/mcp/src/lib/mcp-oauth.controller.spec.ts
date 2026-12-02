@@ -1873,6 +1873,53 @@ describe('McpOAuthController', () => {
     })
   })
 
+  describe('the client is looked up before the code is used up (0.3.0)', () => {
+    it('keeps the code when the lookup fails, and issues the token named by client_id', async () => {
+      const redirect = await approve(await startAuthorization())
+      const code = redirect.searchParams.get('code') as string
+      data.mcpOAuthClient.findUnique.mockRejectedValueOnce(new Error('database unavailable'))
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+
+      const res = await exchange(code)
+
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({
+        client: { clientId, clientName: clientId, kind: 'registered' },
+      })
+    })
+
+    it('looks the client up before taking the code', async () => {
+      const redirect = await approve(await startAuthorization())
+      const order: string[] = []
+      jest.spyOn(oauth, 'describeTokenClient').mockImplementation(async id => {
+        order.push('describe')
+        return { clientId: id, clientName: 'n', kind: 'registered' }
+      })
+      const consume = oauth.consumeAuthCode.bind(oauth)
+      jest.spyOn(oauth, 'consumeAuthCode').mockImplementation(async c => {
+        order.push('take')
+        return consume(c)
+      })
+
+      await exchange(redirect.searchParams.get('code') as string)
+
+      expect(order).toEqual(['describe', 'take'])
+    })
+
+    it('does not fetch a metadata document for an unknown code or another client_id', async () => {
+      const resolve = jest.spyOn((oauth as any).clientMetadata, 'resolve')
+      const describe = jest.spyOn(oauth, 'describeTokenClient')
+      await exchange('not-a-code', { client_id: CIMD_CLIENT_ID })
+      const redirect = await approve(await startAuthorization())
+      await exchange(redirect.searchParams.get('code') as string, { client_id: CIMD_CLIENT_ID })
+
+      expect(describe).not.toHaveBeenCalled()
+      expect(resolve).not.toHaveBeenCalled()
+    })
+  })
+
   describe('token responses are not cached (RFC 6749 5.1)', () => {
     it('sends Cache-Control: no-store on success and on error', async () => {
       const redirect = await approve(await startAuthorization())
@@ -1959,8 +2006,11 @@ describe('McpOAuthController', () => {
       )
     })
 
-    it('limits /token per client_id across addresses', async () => {
-      const { limited } = limitedController({ tokenPerClient: { limit: 2, windowSeconds: 60 } })
+    it('limits /token per client_id from one address', async () => {
+      const { limited } = limitedController({
+        tokenPerIp: false,
+        tokenPerClient: { limit: 2, windowSeconds: 60 },
+      })
       const body = {
         grant_type: 'authorization_code',
         code: 'x',
@@ -1968,13 +2018,71 @@ describe('McpOAuthController', () => {
         client_id: clientId,
       }
       await tokenFrom(limited, '198.51.100.1', body)
-      await tokenFrom(limited, '198.51.100.2', body)
-      expect((await tokenFrom(limited, '198.51.100.3', body)).status).toHaveBeenCalledWith(429)
-      const otherClient = await tokenFrom(limited, '198.51.100.3', {
+      await tokenFrom(limited, '198.51.100.1', body)
+      expect((await tokenFrom(limited, '198.51.100.1', body)).status).toHaveBeenCalledWith(429)
+      const otherClient = await tokenFrom(limited, '198.51.100.1', {
         ...body,
         client_id: 'f'.repeat(32),
       })
       expect(otherClient.status).toHaveBeenCalledWith(400)
+    })
+
+    it('does not let a flood naming a client from many addresses lock out its real users', async () => {
+      const { limitedOauth, limited } = limitedController(undefined)
+      // An attacker floods /token and /authorize with this client's client_id from 20 addresses,
+      // far past every default limit at each one.
+      const junk = {
+        grant_type: 'authorization_code',
+        code: 'junk',
+        code_verifier: VERIFIER,
+        client_id: clientId,
+      }
+      for (let n = 0; n < 20; n++) {
+        for (let i = 0; i < 70; i++) {
+          await tokenFrom(limited, `203.0.113.${n}`, junk)
+          await limited.authorize(authorizeQuery(), fromIp(`203.0.113.${n}`), createResponse())
+        }
+      }
+      expect((await tokenFrom(limited, '203.0.113.0', junk)).status).toHaveBeenCalledWith(429)
+
+      // A real user of the same client, from another address, still gets through.
+      const authorizeRes = createResponse()
+      await limited.authorize(authorizeQuery(), fromIp('192.0.2.200', SESSION_COOKIE), authorizeRes)
+      expect(authorizeRes.redirect).toHaveBeenCalledWith(expect.stringContaining('mcp-connect'))
+      const code = await limitedOauth.createAuthCode({
+        userId: 'user-123',
+        authGeneration: 3,
+        organizationId: null,
+        clientId,
+        redirectUri: REDIRECT_URI,
+        codeChallenge: CHALLENGE,
+        codeChallengeMethod: 'S256',
+        scope: 'openid',
+        resource: MCP_BASE,
+      })
+      const tokenRes = await tokenFrom(limited, '192.0.2.200', {
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: VERIFIER,
+        client_id: clientId,
+      })
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+    })
+
+    it('gives a consentDecisionKey that returns no key the default key, not no limit', async () => {
+      for (const noKey of ['', undefined, 42]) {
+        const { limited } = limitedController({
+          consentDecision: { limit: 1, windowSeconds: 60 },
+          consentDecisionKey: () => noKey as unknown as string,
+        })
+        await limited.decideAuthorization({ request: 'x' }, fromIp('10.0.1.1'), createResponse())
+        const second = createResponse()
+        await limited.decideAuthorization({ request: 'x' }, fromIp('10.0.1.1'), second)
+        expect(second.status).toHaveBeenCalledWith(429)
+      }
     })
 
     it('limits GET /authorize per address before any lookup', async () => {

@@ -46,10 +46,10 @@ export function defaultConsentDecisionKey(req: Request, session: McpSessionClaim
  */
 export class McpOAuthRateLimiter {
   private readonly limiters = new Map<McpOAuthRateLimitName, McpRateLimiter>()
-  readonly consentDecisionKey: (req: Request, session: McpSessionClaims | null) => string
+  private readonly customConsentDecisionKey: McpOAuthRateLimits['consentDecisionKey']
 
   constructor(config: McpOAuthRateLimits | false | undefined, now: () => number = Date.now) {
-    this.consentDecisionKey = (config && config.consentDecisionKey) || defaultConsentDecisionKey
+    this.customConsentDecisionKey = config ? config.consentDecisionKey : undefined
     if (config === false) return
     for (const name of Object.keys(DEFAULT_MCP_OAUTH_RATE_LIMITS) as McpOAuthRateLimitName[]) {
       const configured = config?.[name]
@@ -68,10 +68,24 @@ export class McpOAuthRateLimiter {
     return this.limiters.get(name)?.take(key) ?? 0
   }
 
-  /** Count a request against the per-client limit, for a `client_id` that could be one. */
-  takeClient(name: McpOAuthRateLimitName, clientId: unknown): number {
+  /**
+   * Count a request against a per-client limit. The key is the `client_id` together with the
+   * client's address: a `client_id` is chosen by whoever sends the request, so a bucket per
+   * `client_id` alone would let a flood naming a popular client lock out every real user of it.
+   */
+  takeClient(name: McpOAuthRateLimitName, clientId: unknown, req: Request | undefined): number {
     if (typeof clientId !== 'string' || clientId.length > MAX_CLIENT_KEY_LENGTH) return 0
-    return this.take(name, clientId)
+    return this.take(name, `${mcpClientIp(req)} ${clientId}`)
+  }
+
+  /**
+   * The bucket a consent decision counts against: the app's `consentDecisionKey`, or the default
+   * (the user, else the address) when there is none or it returns no key, so a key function can
+   * never turn the limit off by returning nothing.
+   */
+  consentDecisionKey(req: Request, session: McpSessionClaims | null): string {
+    const custom = this.customConsentDecisionKey?.(req, session)
+    return typeof custom === 'string' && custom ? custom : defaultConsentDecisionKey(req, session)
   }
 
   /** Whether the named limit is on. */
