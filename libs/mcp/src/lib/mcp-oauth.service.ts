@@ -339,8 +339,16 @@ export class McpOAuthService {
         return { clientId, clientName: clientId, kind: 'metadata-document' }
       }
     }
-    const client = await this.getClient(clientId)
-    return { clientId, clientName: client?.clientName ?? clientId, kind: 'registered' }
+    try {
+      const client = await this.getClient(clientId)
+      return { clientId, clientName: client?.clientName ?? clientId, kind: 'registered' }
+    } catch (err) {
+      this.logger.warn(
+        `MCP client registration lookup failed at /token (${clientId}); ` +
+          `naming the token by its client_id: ${(err as Error)?.message ?? err}`,
+      )
+      return { clientId, clientName: clientId, kind: 'registered' }
+    }
   }
 
   /**
@@ -531,6 +539,12 @@ export class McpOAuthService {
       user: { userId: params.userId, keepNewest: MAX_PENDING_AUTH_CODES_PER_USER },
     })
     return code
+  }
+
+  /** The code's record without using it up, or null when it is unknown, expired or used. */
+  async findAuthCode(code: string): Promise<StoredAuthCode | null> {
+    if (typeof code !== 'string' || code.length === 0) return null
+    return this.codes.find(mcpOAuthKey(code), new Date(Date.now()))
   }
 
   /**

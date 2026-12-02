@@ -9,11 +9,11 @@ behaviour changes for each version.
 
 - External authorization-server mode: `externalAuthorizationServer: { issuer, verifyAccessToken }`
   (`McpExternalModuleOptions`, `authorizationServer: 'external'` in `forRootAsync`). The package
-  registers no OAuth routes and keeps the protected-resource document (listing the external issuer),
+  requires `resolveBaseUrl`, registers no OAuth routes and keeps the protected-resource document (listing the external issuer),
   the `401`/`403` challenges, the endpoint, the tools and the per-caller rate limit.
   `McpProtectedResourceController` serves the document in that mode.
-- `oauthRateLimits`: per-instance limits on `/token` (per IP and per `client_id`), `/register`,
-  `GET /authorize` (per IP and per `client_id`) and the consent decision, with `429`,
+- `oauthRateLimits`: per-instance limits on `/token` (per IP, and per `client_id` from one IP),
+  `/register`, `GET /authorize` (the same two) and the consent decision, with `429`,
   `Retry-After` and an OAuth JSON error. On by default (`DEFAULT_MCP_OAUTH_RATE_LIMITS`).
 - `consentDecisionKey`: the consent decision is limited per signed-in user (per IP without a
   session) instead of per IP.
@@ -28,6 +28,10 @@ behaviour changes for each version.
 
 - The consent decision no longer uses the app's `signup` throttler (no `ThrottlerGuard` on it).
 - The consent decision reads the session before it takes the pending request.
+- A caller (from `resolveCaller` or `verifyAccessToken`) without a non-empty string `userId` is
+  treated as nobody (`401`).
+- At `/token` the client's name is looked up before the code is used up, so a failed lookup cannot
+  burn the code; a failed registration lookup names the token by its `client_id`.
 - `forRoot` provides its options through a checking factory; a configuration that does not match
   the module's mode fails at startup.
 

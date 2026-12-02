@@ -252,11 +252,18 @@ export class McpController implements OnModuleDestroy {
    */
   private async resolveCaller(req: Request): Promise<McpCallerResolution<McpAuthContext>> {
     const external = this.options.externalAuthorizationServer
+    let resolved: McpCallerResolution<McpAuthContext>
     if (external) {
       const token = bearerToken(req)
-      return token ? external.verifyAccessToken(token, req) : null
+      resolved = token ? await external.verifyAccessToken(token, req) : null
+    } else {
+      resolved = await (this.options.resolveCaller ?? resolveMcpCaller)(req)
     }
-    return (this.options.resolveCaller ?? resolveMcpCaller)(req)
+    // A caller must name a user: anything else (a resolver that returned `{}`, `true`, or a
+    // caller with an empty or non-string `userId`) authenticates nobody.
+    if (isMcpCallerDenial(resolved)) return resolved
+    const userId = (resolved as { userId?: unknown } | null)?.userId
+    return typeof userId === 'string' && userId ? resolved : null
   }
 
   /** The caller rides in on `authInfo`; a request without it never reaches here (401 above). */

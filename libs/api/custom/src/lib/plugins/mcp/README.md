@@ -37,8 +37,8 @@ API instance can finish an authorization another one started. Registrations are 
 rows. All three are `@skipCrud`.
 
 The OAuth routes keep the package's default per-instance rate limits (`oauthRateLimits`: `/token`
-30 a minute per IP and 120 per client, `/register` 20 an hour per IP, `/authorize` 60 a minute per
-IP and 300 per client, the consent decision 30 a minute per signed-in user), on top of the `signup`
+30 a minute per IP and 20 per client from one IP, `/register` 20 an hour per IP, `/authorize` 60 a
+minute per IP and 30 per client from one IP, the consent decision 30 a minute per signed-in user), on top of the `signup`
 throttler on `/register` and `/authorize`. A token a client gets is named `MCP: <client name>
 (<date>)` in the user's API tokens.
 
