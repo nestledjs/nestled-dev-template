@@ -8,6 +8,12 @@ export * from './lib/mcp-oauth-store'
 export * from './lib/mcp-server.factory'
 export * from './lib/mcp-well-known'
 export * from './lib/mcp-resource'
+export * from './lib/mcp-protected-resource'
+export {
+  defaultConsentDecisionKey,
+  mcpClientIp,
+  type McpOAuthRateLimitName,
+} from './lib/mcp-oauth-rate-limit'
 export * from './lib/mcp-registration'
 export {
   ClientMetadataError,

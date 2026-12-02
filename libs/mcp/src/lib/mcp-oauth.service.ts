@@ -36,7 +36,10 @@ import {
   type McpSessionClaims,
   type McpStoredAuthCode,
   type McpStoredPendingAuthorization,
+  type McpTokenClient,
 } from './mcp-options'
+import { buildProtectedResourceMetadata } from './mcp-protected-resource'
+import { McpOAuthRateLimiter } from './mcp-oauth-rate-limit'
 import {
   InMemoryMcpOAuthRecordStore,
   mcpOAuthKey,
@@ -71,6 +74,13 @@ export class OAuthClientError extends Error {
     super(message)
   }
 }
+
+/** The client `createAccessToken` names when a direct caller passes none. */
+const UNKNOWN_TOKEN_CLIENT: McpTokenClient = Object.freeze({
+  clientId: 'unknown',
+  clientName: DEFAULT_CLIENT_NAME,
+  kind: 'registered',
+})
 
 /** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
 export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
@@ -153,9 +163,21 @@ export class McpOAuthService {
   private readonly redirectPolicy: McpRegistrationPolicy
   private readonly codes: McpOAuthCodeStore
   private readonly pending: McpOAuthPendingStore
+  /** `protectedResourceMetadata`, for the document's optional fields and headers. */
+  readonly protectedResourceMetadataOptions: McpModuleOptions['protectedResourceMetadata']
+  /** The per-instance limits on the OAuth routes (`oauthRateLimits`). */
+  readonly rateLimits: McpOAuthRateLimiter
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
+    if (!options.oauth) {
+      throw new Error(
+        '@nestledjs/mcp: the built-in authorization server needs the `oauth` option (or set ' +
+          "`externalAuthorizationServer` and `authorizationServer: 'external'`)",
+      )
+    }
     this.host = options.oauth
+    this.protectedResourceMetadataOptions = options.protectedResourceMetadata
+    this.rateLimits = new McpOAuthRateLimiter(options.oauthRateLimits)
     this.accessTokenTtlDays = options.accessTokenTtlDays
     this.resolveBaseUrl = options.resolveBaseUrl
     this.validateRegistrationHook = options.validateRegistration
@@ -292,10 +314,40 @@ export class McpOAuthService {
     get: (name: string) => string | undefined
   }) {
     const base = this.getMcpBaseUrl(req)
-    return {
-      resource: base,
-      authorization_servers: [base],
-      bearer_methods_supported: ['header'],
+    return buildProtectedResourceMetadata(base, base, this.protectedResourceMetadataOptions)
+  }
+
+  /**
+   * The client a token is being minted for, as `createAccessToken` is told it: a registration's
+   * stored name, or a metadata document's (the resolver's cache, else fetched). Never fails the
+   * exchange: a pruned registration or an unreachable document leaves the `client_id` as the name.
+   */
+  async describeTokenClient(clientId: string): Promise<McpTokenClient> {
+    if (isClientMetadataDocumentUrl(clientId)) {
+      try {
+        const document = await this.clientMetadata.resolve(clientId)
+        return {
+          clientId,
+          clientName: sanitizeClientName(document.clientName),
+          kind: 'metadata-document',
+        }
+      } catch (err) {
+        this.logger.warn(
+          `MCP client metadata document unavailable at /token (${clientId}); ` +
+            `naming the token by its client_id: ${(err as Error)?.message ?? err}`,
+        )
+        return { clientId, clientName: clientId, kind: 'metadata-document' }
+      }
+    }
+    try {
+      const client = await this.getClient(clientId)
+      return { clientId, clientName: client?.clientName ?? clientId, kind: 'registered' }
+    } catch (err) {
+      this.logger.warn(
+        `MCP client registration lookup failed at /token (${clientId}); ` +
+          `naming the token by its client_id: ${(err as Error)?.message ?? err}`,
+      )
+      return { clientId, clientName: clientId, kind: 'registered' }
     }
   }
 
@@ -489,6 +541,12 @@ export class McpOAuthService {
     return code
   }
 
+  /** The code's record without using it up, or null when it is unknown, expired or used. */
+  async findAuthCode(code: string): Promise<StoredAuthCode | null> {
+    if (typeof code !== 'string' || code.length === 0) return null
+    return this.codes.find(mcpOAuthKey(code), new Date(Date.now()))
+  }
+
   /**
    * Use up the code and return what it was issued for, or null when it is unknown, expired or
    * already used. Of concurrent redemptions of one code, on any instance, at most one succeeds.
@@ -655,7 +713,14 @@ export class McpOAuthService {
     organizationId: string | null,
     authGeneration: number,
     resource: string,
+    /**
+     * The client and scope the code was issued for, handed to the host (0.3.0). /token always
+     * passes them; a direct caller that does not gets an `unknown` client and the `openid` scope.
+     */
+    grant?: { client: McpTokenClient; scope: string },
   ): Promise<{ token: string; expiresAt: Date }> {
+    const client = grant?.client ?? UNKNOWN_TOKEN_CLIENT
+    const scope = grant?.scope ?? 'openid'
     const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
     const issued = await this.host.createAccessToken({
       userId,
@@ -663,6 +728,8 @@ export class McpOAuthService {
       authGeneration,
       resource,
       expiresAt,
+      client,
+      scope,
     })
     if (typeof issued === 'string') return { token: issued, expiresAt }
     return { token: issued.token, expiresAt: issued.expiresAt ?? expiresAt }

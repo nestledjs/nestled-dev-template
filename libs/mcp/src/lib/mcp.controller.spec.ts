@@ -281,6 +281,79 @@ describe('McpController', () => {
       expect(create).not.toHaveBeenCalled()
     })
 
+    it('adds the published scopes to the 401 challenge and can point it under the endpoint', async () => {
+      const options = createSpecOptions(
+        { data },
+        {
+          tools: [],
+          protectedResourceMetadata: { scopesSupported: ['openid', 'mcp'], location: 'endpoint' },
+        },
+      )
+      const scoped = new McpController(new McpServerFactory(options), options)
+      const { res, captured } = createResponse()
+
+      await scoped.handle(createRequest({ body: {} }), res)
+      await scoped.onModuleDestroy()
+
+      expect(captured.status).toBe(401)
+      expect(captured.headers['www-authenticate']).toBe(
+        'Bearer realm="MCP", resource_metadata="https://api.example.com/api/mcp/.well-known/oauth-protected-resource", scope="openid mcp"',
+      )
+    })
+
+    it('sends a denial code in the 403 body (0.3.0)', async () => {
+      const options = createSpecOptions(
+        { data },
+        {
+          tools: [],
+          resolveCaller: () => ({ denied: 'forbidden' as const, reason: 'No.', code: 'NO_PLAN' }),
+        },
+      )
+      const denying = new McpController(new McpServerFactory(options), options)
+      const { res, captured } = createResponse()
+
+      await denying.handle(createRequest({ body: {} }), res)
+      await denying.onModuleDestroy()
+
+      expect(JSON.parse(captured.body)).toEqual({
+        error: 'Forbidden',
+        message: 'No.',
+        code: 'NO_PLAN',
+      })
+    })
+
+    it('treats a caller without a string userId as nobody (401)', async () => {
+      for (const resolved of [{}, { userId: '' }, { userId: 42 }, true]) {
+        const options = createSpecOptions(
+          { data },
+          { tools: specTools(data), resolveCaller: () => resolved as never },
+        )
+        const resolving = new McpController(new McpServerFactory(options), options)
+        const { res, captured } = createResponse()
+        await resolving.handle(
+          createRequest({ body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          res,
+        )
+        await resolving.onModuleDestroy()
+        expect([resolved, captured.status]).toEqual([resolved, 401])
+      }
+    })
+
+    it('reads a bearer token separated by any whitespace', async () => {
+      const resolveCaller = jest.fn(() => null)
+      const options = createSpecOptions({ data }, { tools: [], resolveCaller })
+      const reading = new McpController(new McpServerFactory(options), options)
+      const { res, captured } = createResponse()
+
+      await reading.handle(
+        createRequest({ headers: { authorization: 'bearer\t fake-token' }, body: {} }),
+        res,
+      )
+      await reading.onModuleDestroy()
+
+      expect(captured.headers['www-authenticate']).toContain('error="invalid_token"')
+    })
+
     it('gives a denial without a reason a generic message, and an async resolver works too', async () => {
       const options = createSpecOptions(
         { data },
@@ -475,6 +548,17 @@ describe('McpController', () => {
       expect(limiter.take('a')).toBe(45)
       now = 60_000
       expect(limiter.take('a')).toBe(0)
+    })
+
+    it('takes a window other than a minute', () => {
+      let now = 0
+      const limiter = new McpRateLimiter(2, () => now, 3_600_000)
+      expect(limiter.take('ip')).toBe(0)
+      expect(limiter.take('ip')).toBe(0)
+      now = 600_000
+      expect(limiter.take('ip')).toBe(3000)
+      now = 3_600_000
+      expect(limiter.take('ip')).toBe(0)
     })
 
     it('keeps at most 10,000 callers, forgetting the oldest windows first', () => {
