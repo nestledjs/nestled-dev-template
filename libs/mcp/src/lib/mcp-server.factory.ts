@@ -1,11 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { McpAuthContext } from './mcp-auth'
-import { MCP_MODULE_OPTIONS, type McpModuleOptions } from './mcp-options'
+import { MCP_MODULE_OPTIONS, type McpAnyModuleOptions } from './mcp-options'
 
 @Injectable()
 export class McpServerFactory {
-  constructor(@Inject(MCP_MODULE_OPTIONS) private readonly options: McpModuleOptions) {}
+  constructor(@Inject(MCP_MODULE_OPTIONS) private readonly options: McpAnyModuleOptions) {}
 
   /**
    * A fresh server per HTTP request, built for one caller. Nothing is shared between requests, so

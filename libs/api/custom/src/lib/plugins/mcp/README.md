@@ -36,6 +36,12 @@ Authorization codes and consent requests are rows of `McpOAuthCode` and
 API instance can finish an authorization another one started. Registrations are `McpOAuthClient`
 rows. All three are `@skipCrud`.
 
+The OAuth routes keep the package's default per-instance rate limits (`oauthRateLimits`: `/token`
+30 a minute per IP and 120 per client, `/register` 20 an hour per IP, `/authorize` 60 a minute per
+IP and 300 per client, the consent decision 30 a minute per signed-in user), on top of the `signup`
+throttler on `/register` and `/authorize`. A token a client gets is named `MCP: <client name>
+(<date>)` in the user's API tokens.
+
 Register tools with `registerStrictTool` from `@nestledjs/mcp` (as `tools/*.ts` do), so an
 argument a tool does not declare is refused by name instead of being dropped.
 

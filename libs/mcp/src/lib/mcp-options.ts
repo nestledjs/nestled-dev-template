@@ -161,17 +161,7 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
    * Mint the bearer credential the token endpoint returns. It must be accepted at the MCP endpoint
    * (and, being bound to `resource`, should be refused everywhere else).
    */
-  createAccessToken(params: {
-    userId: string
-    organizationId: string | null
-    authGeneration: number
-    resource: string
-    /**
-     * When the credential must stop working ({@link McpModuleOptions.accessTokenTtlDays} from
-     * now). The token response's `expires_in` reports it, so honour it.
-     */
-    expiresAt: Date
-  }): Promise<string | McpIssuedAccessToken>
+  createAccessToken(params: McpAccessTokenParams): Promise<string | McpIssuedAccessToken>
   /** Where Dynamic Client Registrations are stored. */
   clients: McpOAuthClientStore
   /**
@@ -192,6 +182,45 @@ export interface McpOAuthHost<TClaims extends McpSessionClaims = McpSessionClaim
   apiUrl(): string | undefined
   /** The web app's origin, which serves `/login` and `/mcp-connect` (default `http://localhost:4200`). */
   siteUrl(): string | undefined
+}
+
+/** What {@link McpOAuthHost.createAccessToken} is asked to mint. */
+export interface McpAccessTokenParams {
+  userId: string
+  organizationId: string | null
+  authGeneration: number
+  /** The canonical MCP resource URI (RFC 8707) the credential must be bound to. */
+  resource: string
+  /**
+   * When the credential must stop working ({@link McpModuleOptions.accessTokenTtlDays} from
+   * now). The token response's `expires_in` reports it, so honour it.
+   */
+  expiresAt: Date
+  /**
+   * The client the code was issued to, so the host can label (or key) the credential by it.
+   * Added in 0.3.0; a host written for 0.2.0 ignores it.
+   */
+  client: McpTokenClient
+  /** The scope the code was approved for (the token response's `scope`). Added in 0.3.0. */
+  scope: string
+}
+
+/** The OAuth client a token is minted for. */
+export interface McpTokenClient {
+  /**
+   * The `client_id`: a Dynamic Client Registration's id, or the HTTPS URL of a Client ID Metadata
+   * Document. The stable identifier; prefer it for keying.
+   */
+  clientId: string
+  /**
+   * The client's self-asserted name, sanitised as the consent page showed it. Read again at
+   * `/token`: a registration's stored name, or a metadata document's `client_name` (from the
+   * resolver's cache, else fetched). When neither can be had (the registration was pruned, the
+   * document's host is down), the `client_id` itself. Never verified: a label, not an identity.
+   */
+  clientName: string
+  /** `registered` for a Dynamic Client Registration, `metadata-document` for a CIMD URL. */
+  kind: 'registered' | 'metadata-document'
 }
 
 /** A credential the host minted, with the expiry it actually set when that differs. */
@@ -217,6 +246,21 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   resolveCaller?: (req: Request) => McpCallerResolution<TAuth> | Promise<McpCallerResolution<TAuth>>
   /** The app side of the OAuth authorization server. */
   oauth: McpOAuthHost
+  /**
+   * Not set in these options: an app that runs its own authorization server passes
+   * {@link McpExternalModuleOptions} instead.
+   */
+  externalAuthorizationServer?: undefined
+  /** Optional fields of the RFC 9728 protected-resource metadata. */
+  protectedResourceMetadata?: McpProtectedResourceMetadataOptions
+  /**
+   * Per-instance rate limits on the built-in authorization server's routes, on top of the
+   * `signup` throttler on /register and GET /authorize. Each limit is a fixed window counted by
+   * each API instance separately; over it the route answers `429` with `Retry-After` and an OAuth
+   * error body (`temporarily_unavailable`). `false` turns all of them off; a route's own `false`
+   * turns that one off. Defaults: see {@link DEFAULT_MCP_OAUTH_RATE_LIMITS}.
+   */
+  oauthRateLimits?: McpOAuthRateLimits | false
   /**
    * The API's trusted public origin (`https://api.example.com`: scheme, host and port only, no
    * path; a trailing `/` is allowed) for a request. When given, it is the only source of every URL
@@ -282,11 +326,158 @@ export interface McpModuleOptions<TAuth extends McpAuthContext = McpAuthContext>
   rateLimitPerMinute?: number
 }
 
+/** The options of the built-in authorization server, which an external one does not use. */
+type McpBuiltInOnlyOption =
+  | 'oauth'
+  | 'resolveCaller'
+  | 'externalAuthorizationServer'
+  | 'allowPrivateUseRedirectSchemes'
+  | 'validateRegistration'
+  | 'accessTokenTtlDays'
+  | 'oauthRateLimits'
+
+/**
+ * The options for an endpoint protected by an authorization server the app already runs (an
+ * OIDC provider with its own registered clients and sign-in). The package then registers no OAuth
+ * routes (no /register, /authorize, /authorize/pending, /authorize/decision, /token, /jwks or
+ * authorization-server metadata, and so no Dynamic Client Registration or Client ID Metadata
+ * Documents) and keeps the protected-resource side: the RFC 9728 document (listing the external
+ * issuer in `authorization_servers`), the `401`/`403` challenges, the endpoint, the tools and the
+ * per-caller rate limit. Bearer tokens are verified by `externalAuthorizationServer`'s
+ * `verifyAccessToken`, which replaces `resolveCaller`. Define the module with
+ * `authorizationServer: 'external'` in `forRootAsync` (`forRoot` infers it).
+ */
+export type McpExternalModuleOptions<TAuth extends McpAuthContext = McpAuthContext> = Omit<
+  McpModuleOptions<TAuth>,
+  McpBuiltInOnlyOption
+> & {
+  externalAuthorizationServer: McpExternalAuthorizationServer<TAuth>
+  oauth?: undefined
+  resolveCaller?: undefined
+}
+
+/** Either form of the options: the built-in authorization server's, or an external one's. */
+export type McpAnyModuleOptions<TAuth extends McpAuthContext = McpAuthContext> =
+  McpModuleOptions<TAuth> | McpExternalModuleOptions<TAuth>
+
+/**
+ * Verifies the bearer tokens an external authorization server issued, for
+ * {@link McpModuleOptions.externalAuthorizationServer}.
+ */
+export interface McpExternalAuthorizationServer<TAuth extends McpAuthContext = McpAuthContext> {
+  /**
+   * The authorization server's issuer identifier (RFC 8414 `issuer`), listed as the only entry of
+   * the protected-resource metadata's `authorization_servers`. An absolute `https` URL (`http` on a
+   * loopback host for development), no fragment. A function is read per request, for an issuer
+   * that depends on the request or on settings; a value that is not such a URL fails the request
+   * (`500`) rather than publishing a wrong issuer.
+   */
+  issuer: string | ((req: Request) => string)
+  /**
+   * Who the bearer `token` on `req` belongs to: the caller, a denial (`{ denied: 'forbidden' }`,
+   * answered `403` `insufficient_scope`), or null (`401` with `error="invalid_token"`). Called only
+   * when the request carries a bearer token; a request without one is answered `401` without it.
+   *
+   * This is the endpoint's whole authentication, so it MUST check, before naming a caller:
+   * - the token is genuine and live: signed by (or found at) the issuer above, not revoked, and not
+   *   expired (`exp`, or the row's expiry);
+   * - it was issued for this resource: its audience, `resource` binding or client is this MCP
+   *   endpoint (`requestMcpResource(req, resolveBaseUrl)`), never a token for another API or
+   *   client of the same issuer (MCP authorization: servers must validate the audience);
+   * - the account behind it is still active and its grant not revoked.
+   * Return null for anything else; never throw for a bad token (a throw answers `500`).
+   */
+  verifyAccessToken(
+    token: string,
+    req: Request,
+  ): McpCallerResolution<TAuth> | Promise<McpCallerResolution<TAuth>>
+}
+
+/** Optional fields of the protected-resource metadata document (RFC 9728). */
+export interface McpProtectedResourceMetadataOptions {
+  /**
+   * `scopes_supported`. When set, the `401` challenge also carries `scope="<these, space
+   * separated>"` (RFC 6750 section 3), the scope a client should request.
+   */
+  scopesSupported?: string[]
+  /** `resource_name`, a human-readable name for the endpoint. */
+  resourceName?: string
+  /** `resource_documentation`, a URL of documentation for developers. */
+  resourceDocumentation?: string
+  /**
+   * Where the `401`/`403` challenge's `resource_metadata` points. `root` (default):
+   * `<origin>/.well-known/oauth-protected-resource/api/mcp`, the RFC 9728 location, served by
+   * `mcpRootWellKnownRewrite`. `endpoint`: `<origin>/api/mcp/.well-known/oauth-protected-resource`,
+   * which needs no rewrite (both URLs serve the same document).
+   */
+  location?: 'root' | 'endpoint'
+  /**
+   * Response headers for the document (`Cache-Control`, `Access-Control-Allow-Origin`, ...).
+   * Default: none. The app's CORS layer runs first and may already answer for other origins.
+   */
+  headers?: Record<string, string>
+}
+
+/** A fixed-window limit: at most `limit` requests per `windowSeconds`. */
+export interface McpRateLimitRule {
+  limit: number
+  windowSeconds: number
+}
+
+/** The built-in authorization server's rate limits; see {@link McpModuleOptions.oauthRateLimits}. */
+export interface McpOAuthRateLimits {
+  /** `POST /token` per client IP (`req.ip`). Default 30 a minute. */
+  tokenPerIp?: McpRateLimitRule | false
+  /** `POST /token` per `client_id`. Default 120 a minute. */
+  tokenPerClient?: McpRateLimitRule | false
+  /** `POST /register` per client IP. Default 20 an hour. */
+  registerPerIp?: McpRateLimitRule | false
+  /** `GET /authorize` per client IP. Default 60 a minute. */
+  authorizePerIp?: McpRateLimitRule | false
+  /**
+   * `GET /authorize` per `client_id`. Default 300 a minute: a Client ID Metadata Document client
+   * is one `client_id` for all of its users.
+   */
+  authorizePerClient?: McpRateLimitRule | false
+  /**
+   * `POST /authorize/decision` per {@link consentDecisionKey}: by default per signed-in user, and
+   * per client IP for a request without a session. Default 30 a minute.
+   */
+  consentDecision?: McpRateLimitRule | false
+  /**
+   * The bucket a consent decision counts against. `session` is the verified, current session of
+   * the request, or null. Default: `user:<userId>` with a session, else `ip:<req.ip>`, so a web
+   * server that posts every user's decision from one address does not put them in one bucket.
+   */
+  consentDecisionKey?: (req: Request, session: McpSessionClaims | null) => string
+}
+
+/** The rate limits used for every {@link McpOAuthRateLimits} entry left unset. */
+export const DEFAULT_MCP_OAUTH_RATE_LIMITS: Readonly<
+  Record<Exclude<keyof McpOAuthRateLimits, 'consentDecisionKey'>, McpRateLimitRule>
+> = Object.freeze({
+  tokenPerIp: { limit: 30, windowSeconds: 60 },
+  tokenPerClient: { limit: 120, windowSeconds: 60 },
+  registerPerIp: { limit: 20, windowSeconds: 60 * 60 },
+  authorizePerIp: { limit: 60, windowSeconds: 60 },
+  authorizePerClient: { limit: 300, windowSeconds: 60 },
+  consentDecision: { limit: 30, windowSeconds: 60 },
+})
+
+/** Which authorization server the module serves; see {@link McpModuleDefinitionOptions}. */
+export type McpAuthorizationServerMode = 'built-in' | 'external'
+
 /**
  * Set when the module is defined, not by the options factory: they decide which controllers exist
  * and what metadata they carry, which Nest reads before any provider is created.
  */
 export interface McpModuleDefinitionOptions {
+  /**
+   * `external` registers no OAuth routes (see `externalAuthorizationServer`, which the options
+   * must then set); `built-in` (default) registers them (and the options must set `oauth`).
+   * `forRoot` infers it from the options; `forRootAsync` cannot, so an external-mode app passes it.
+   */
+  authorizationServer?: McpAuthorizationServerMode
   /**
    * Decorators applied to the package's controllers (the MCP endpoint and the OAuth routes), for
    * metadata the app's guards read. An app with a fail-closed global guard passes its "public"
@@ -303,6 +494,8 @@ export interface McpModuleAsyncOptions<
   imports?: ModuleMetadata['imports']
   /** Providers passed to `useFactory`, in order. */
   inject?: FactoryProvider['inject']
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Nest's own factory signature
-  useFactory: (...args: any[]) => McpModuleOptions<TAuth> | Promise<McpModuleOptions<TAuth>>
+  useFactory: (
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Nest's own factory signature
+    ...args: any[]
+  ) => McpAnyModuleOptions<TAuth> | Promise<McpAnyModuleOptions<TAuth>>
 }

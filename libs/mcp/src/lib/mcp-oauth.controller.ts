@@ -4,6 +4,8 @@ import {
   Controller,
   Get,
   HttpCode,
+  HttpException,
+  HttpStatus,
   Logger,
   Post,
   Query,
@@ -21,6 +23,8 @@ import {
 } from './mcp-oauth.service'
 import type { McpSessionClaims } from './mcp-options'
 import { McpRegistrationError } from './mcp-registration'
+import { mcpClientIp, oauthRateLimitedBody, sendOAuthRateLimited } from './mcp-oauth-rate-limit'
+import { setProtectedResourceHeaders } from './mcp-protected-resource'
 
 interface AuthorizeQuery {
   client_id: string
@@ -50,9 +54,10 @@ const OTHER_SESSION = {
 export const MCP_REGISTER_LIMIT = 10
 export const MCP_REGISTER_WINDOW_MS = 60 * 60 * 1000
 /**
- * GET /authorize and POST /authorize/decision, each, per client IP per window (the `signup`
- * throttler, its own bucket per route). Every /authorize call by a signed-in user stores a consent
- * request and every approval a code, so both are bounded; a person connecting a client makes a few.
+ * GET /authorize per client IP per window (the `signup` throttler). Every /authorize call by a
+ * signed-in user stores a consent request, so it is bounded; a person connecting a client makes a
+ * few. Until 0.3.0 POST /authorize/decision had the same per-IP limit; it is now limited per user
+ * by the package (`oauthRateLimits.consentDecision`).
  */
 export const MCP_AUTHORIZE_LIMIT = 30
 export const MCP_AUTHORIZE_WINDOW_MS = 60 * 1000
@@ -153,7 +158,8 @@ export class McpOAuthController {
 
   /** Protected Resource Metadata — tells clients which auth server protects this resource */
   @Get('.well-known/oauth-protected-resource')
-  getProtectedResourceMetadata(@Req() req: Request) {
+  getProtectedResourceMetadata(@Req() req: Request, @Res({ passthrough: true }) res?: Response) {
+    setProtectedResourceHeaders(res, this.oauth.protectedResourceMetadataOptions)
     return this.oauth.buildProtectedResourceMetadata(req)
   }
 
@@ -171,12 +177,24 @@ export class McpOAuthController {
   // Unauthenticated, and every call stores a row, so it is rate limited per client IP: the
   // `signup` throttler AuthModule configures (SIGNUP_THROTTLE_ENABLED turns it off), with its own
   // bucket and limit for this route. Keyed on req.ip, which depends on TRUST_PROXY_HOPS being set
-  // correctly (see main.ts and GqlThrottlerGuard).
+  // correctly (see main.ts and GqlThrottlerGuard). The package's own per-IP limit
+  // (`oauthRateLimits.registerPerIp`) applies too, whether or not the app has that throttler.
   @Post('register')
   @UseGuards(ThrottlerGuard)
   @Throttle({ signup: { limit: MCP_REGISTER_LIMIT, ttl: MCP_REGISTER_WINDOW_MS } })
   @HttpCode(201)
-  async register(@Body() body: Record<string, unknown>) {
+  async register(
+    @Body() body: Record<string, unknown>,
+    @Req() req?: Request,
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    if (req) {
+      const retryAfter = this.oauth.rateLimits.take('registerPerIp', mcpClientIp(req))
+      if (retryAfter > 0) {
+        res?.setHeader('Retry-After', String(retryAfter))
+        throw new HttpException(oauthRateLimitedBody(retryAfter), HttpStatus.TOO_MANY_REQUESTS)
+      }
+    }
     // Checked after the throttle (the guard runs first): the app's validateRegistration hook, or
     // the package's default policy, then the floor no hook can relax.
     let registration
@@ -221,6 +239,13 @@ export class McpOAuthController {
   @UseGuards(ThrottlerGuard)
   @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   async authorize(@Query() query: AuthorizeQuery, @Req() req: Request, @Res() res: Response) {
+    // Before any lookup: per client IP, then per client_id (a metadata-document client is one
+    // client_id for all its users, so that limit is the higher one).
+    const retryAfter =
+      this.oauth.rateLimits.take('authorizePerIp', mcpClientIp(req)) ||
+      this.oauth.rateLimits.takeClient('authorizePerClient', query?.client_id)
+    if (retryAfter > 0) return sendOAuthRateLimited(res, retryAfter)
+
     const siteUrl = this.oauth.getSiteUrl()
     const mcpBase = this.oauth.getMcpBaseUrl(req)
 
@@ -408,10 +433,12 @@ export class McpOAuthController {
    * Returns the URL to send the browser to rather than redirecting, because the web app's consent
    * page calls it server-side.
    */
-  // Issues a code per approval: rate limited per client IP, like GET /authorize.
+  // Issues a code per approval: rate limited per signed-in user (per client IP without a session;
+  // `oauthRateLimits.consentDecision` and `consentDecisionKey`). Not per IP: the web app's consent
+  // page posts every user's decision from its own server, so an IP bucket would be shared by all
+  // of them. The decision also needs the user's session, a CSRF token bound to it and a pending
+  // request that is used up by the first attempt.
   @Post('authorize/decision')
-  @UseGuards(ThrottlerGuard)
-  @Throttle({ signup: { limit: MCP_AUTHORIZE_LIMIT, ttl: MCP_AUTHORIZE_WINDOW_MS } })
   @HttpCode(200)
   async decideAuthorization(
     @Body() body: Record<string, unknown>,
@@ -420,7 +447,16 @@ export class McpOAuthController {
   ) {
     res.setHeader('Cache-Control', 'no-store')
 
-    const requestId = typeof body['request'] === 'string' ? body['request'] : ''
+    // The session is read first, to key the limit, and checked below after the pending record is
+    // taken, so a decision without a session still uses the record up.
+    const session = await this.getSessionFromCookie(req)
+    const retryAfter = this.oauth.rateLimits.take(
+      'consentDecision',
+      this.oauth.rateLimits.consentDecisionKey(req, session),
+    )
+    if (retryAfter > 0) return sendOAuthRateLimited(res, retryAfter)
+
+    const requestId = typeof body?.['request'] === 'string' ? body['request'] : ''
     const pending = requestId ? await this.oauth.takePendingAuthorization(requestId) : null
     // A record with neither an issuer nor a resource (stored by an older version) cannot be bound
     // to this endpoint, so it is answered like an expired one and the client starts again.
@@ -429,7 +465,6 @@ export class McpOAuthController {
       return res.status(400).json(EXPIRED_REQUEST)
     }
 
-    const session = await this.getSessionFromCookie(req)
     if (!session) {
       return res
         .status(401)
@@ -507,10 +542,20 @@ export class McpOAuthController {
    * of someone who intercepted the code: letting them retry would let them guess. The client starts
    * a new authorization.
    */
+  // Rate limited per client IP and per client_id (`oauthRateLimits.tokenPerIp`/`tokenPerClient`)
+  // before the code is looked at, so a limited request does not use the code up.
   @Post('token')
   @HttpCode(200)
   async token(@Body() body: Record<string, string>, @Res() res: Response, @Req() req?: Request) {
-    const { grant_type, code, redirect_uri, code_verifier, client_id, resource } = body
+    // RFC 6749 section 5.1: a response that can carry a token must not be cached.
+    res.setHeader('Cache-Control', 'no-store')
+    res.setHeader('Pragma', 'no-cache')
+    const retryAfter =
+      (req ? this.oauth.rateLimits.take('tokenPerIp', mcpClientIp(req)) : 0) ||
+      this.oauth.rateLimits.takeClient('tokenPerClient', body?.['client_id'])
+    if (retryAfter > 0) return sendOAuthRateLimited(res, retryAfter)
+
+    const { grant_type, code, redirect_uri, code_verifier, client_id, resource } = body ?? {}
 
     if (grant_type !== 'authorization_code') {
       return res.status(400).json({ error: 'unsupported_grant_type' })
@@ -577,11 +622,13 @@ export class McpOAuthController {
     }
 
     await this.oauth.touchClient(authCode.clientId)
+    const client = await this.oauth.describeTokenClient(authCode.clientId)
     const { token: accessToken, expiresAt } = await this.oauth.createAccessToken(
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
       boundResource,
+      { client, scope: authCode.scope },
     )
     this.logger.log(
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,

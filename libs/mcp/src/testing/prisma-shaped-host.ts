@@ -297,11 +297,20 @@ export function createSpecHost(deps: SpecHostDeps): McpOAuthHost<SpecClaims> {
       })
       return !!membership
     },
-    async createAccessToken({ userId, organizationId, authGeneration, resource, expiresAt }) {
+    async createAccessToken({
+      userId,
+      organizationId,
+      authGeneration,
+      resource,
+      expiresAt,
+      client,
+    }) {
+      const clientName = client?.clientName?.trim().slice(0, 100).trim()
+      const when = new Date().toISOString()
       const result = await apiTokens.generateApiToken(
         userId,
         {
-          name: `MCP (${new Date().toISOString()})`,
+          name: clientName ? `MCP: ${clientName} (${when})` : `MCP (${when})`,
           organizationId: organizationId ?? undefined,
           expiresAt,
         },

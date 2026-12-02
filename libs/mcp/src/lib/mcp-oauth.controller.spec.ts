@@ -1768,4 +1768,335 @@ describe('McpOAuthController', () => {
       expect(codes.size).toBe(0)
     })
   })
+
+  describe('createAccessToken receives the client (0.3.0)', () => {
+    it('hands a registered client its id, stored name, kind and the scope', async () => {
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+      const redirect = await approve(await startAuthorization())
+      const res = await exchange(redirect.searchParams.get('code') as string)
+
+      expect(res.status).not.toHaveBeenCalled()
+      expect(createAccessToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-123',
+          organizationId: 'org-123',
+          resource: MCP_BASE,
+          scope: 'openid',
+          client: { clientId, clientName: 'Some MCP Client', kind: 'registered' },
+        }),
+      )
+    })
+
+    it('names a metadata-document client by its document, sanitised', async () => {
+      clientId = CIMD_CLIENT_ID
+      jest.spyOn((oauth as any).clientMetadata, 'resolve').mockResolvedValue({
+        clientId: CIMD_CLIENT_ID,
+        clientName: 'Example‮ Client',
+        redirectUris: [REDIRECT_URI],
+      })
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+      const redirect = await approve(await startAuthorization())
+      await exchange(redirect.searchParams.get('code') as string)
+
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({
+        client: {
+          clientId: CIMD_CLIENT_ID,
+          clientName: 'Example Client',
+          kind: 'metadata-document',
+        },
+      })
+    })
+
+    it('still issues the token, named by client_id, when the document cannot be read at /token', async () => {
+      clientId = CIMD_CLIENT_ID
+      const resolve = jest.spyOn((oauth as any).clientMetadata, 'resolve').mockResolvedValue({
+        clientId: CIMD_CLIENT_ID,
+        clientName: 'Example Client',
+        redirectUris: [REDIRECT_URI],
+      })
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+      const redirect = await approve(await startAuthorization())
+      resolve.mockRejectedValue(new ClientMetadataUnavailableError('down'))
+      const res = await exchange(redirect.searchParams.get('code') as string)
+
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({
+        client: { clientId: CIMD_CLIENT_ID, clientName: CIMD_CLIENT_ID, kind: 'metadata-document' },
+      })
+    })
+
+    it('names a registration pruned before the exchange by its client_id', async () => {
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+      const redirect = await approve(await startAuthorization())
+      data.mcpOAuthClient.rows.delete(clientId)
+      await exchange(redirect.searchParams.get('code') as string)
+
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({
+        client: { clientId, clientName: clientId, kind: 'registered' },
+      })
+    })
+  })
+
+  describe('protected-resource metadata options (0.3.0)', () => {
+    it('adds the optional fields and headers to the built-in document', () => {
+      const config = { get: (key: string) => (key === 'siteUrl' ? siteUrl : undefined) }
+      const described = new McpOAuthController(
+        new McpOAuthService({
+          ...createSpecOptions({ data, apiTokens, jwtService, config }),
+          protectedResourceMetadata: {
+            scopesSupported: ['openid'],
+            resourceName: 'Example',
+            headers: { 'Cache-Control': 'public, max-age=60' },
+          },
+        }),
+      )
+      const res = createResponse()
+
+      expect(described.getProtectedResourceMetadata(requestWith(), res)).toEqual({
+        resource: MCP_BASE,
+        authorization_servers: [MCP_BASE],
+        bearer_methods_supported: ['header'],
+        scopes_supported: ['openid'],
+        resource_name: 'Example',
+      })
+      expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, max-age=60')
+    })
+
+    it('leaves the document as 0.2.0 served it without them', () => {
+      expect(controller.getProtectedResourceMetadata(requestWith())).toEqual({
+        resource: MCP_BASE,
+        authorization_servers: [MCP_BASE],
+        bearer_methods_supported: ['header'],
+      })
+    })
+  })
+
+  describe('token responses are not cached (RFC 6749 5.1)', () => {
+    it('sends Cache-Control: no-store on success and on error', async () => {
+      const redirect = await approve(await startAuthorization())
+      const ok = await exchange(redirect.searchParams.get('code') as string)
+      const failed = await exchange('not-a-code')
+
+      for (const res of [ok, failed]) {
+        expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store')
+        expect(res.setHeader).toHaveBeenCalledWith('Pragma', 'no-cache')
+      }
+    })
+  })
+
+  describe('OAuth rate limits (0.3.0)', () => {
+    const fromIp = (ip: string, cookie?: string) => ({ ...requestWith(cookie), ip }) as any
+
+    function limitedController(oauthRateLimits: McpModuleOptions['oauthRateLimits']) {
+      const config = { get: (key: string) => (key === 'siteUrl' ? siteUrl : undefined) }
+      const limitedOauth = new McpOAuthService({
+        ...createSpecOptions({ data, apiTokens, jwtService, config }),
+        oauthRateLimits,
+      })
+      return { limitedOauth, limited: new McpOAuthController(limitedOauth) }
+    }
+
+    async function tokenFrom(target: McpOAuthController, ip: string, body: Record<string, string>) {
+      const res = createResponse()
+      await target.token(body, res, fromIp(ip))
+      return res
+    }
+
+    it('answers a /token flood from one address with 429, Retry-After and an OAuth error', async () => {
+      const { limited } = limitedController({ tokenPerIp: { limit: 3, windowSeconds: 60 } })
+      const body = {
+        grant_type: 'authorization_code',
+        code: 'x',
+        code_verifier: VERIFIER,
+        client_id: clientId,
+      }
+      for (let i = 0; i < 3; i++) {
+        expect((await tokenFrom(limited, '203.0.113.7', body)).status).toHaveBeenCalledWith(400)
+      }
+      const flooded = await tokenFrom(limited, '203.0.113.7', body)
+
+      expect(flooded.status).toHaveBeenCalledWith(429)
+      expect(flooded.setHeader).toHaveBeenCalledWith('Retry-After', expect.stringMatching(/^\d+$/))
+      expect(flooded.json).toHaveBeenCalledWith({
+        error: 'temporarily_unavailable',
+        error_description: expect.stringContaining('Too many requests'),
+      })
+      // Another address is not affected.
+      expect((await tokenFrom(limited, '203.0.113.8', body)).status).toHaveBeenCalledWith(400)
+    })
+
+    it('does not use a code up when the exchange is refused for the rate limit', async () => {
+      const { limitedOauth, limited } = limitedController({
+        tokenPerIp: { limit: 1, windowSeconds: 60 },
+      })
+      const id = (await limitedOauth.registerClient('Limited client', [REDIRECT_URI])).clientId
+      const code = await limitedOauth.createAuthCode({
+        userId: 'user-123',
+        authGeneration: 3,
+        organizationId: null,
+        clientId: id,
+        redirectUri: REDIRECT_URI,
+        codeChallenge: CHALLENGE,
+        codeChallengeMethod: 'S256',
+        scope: 'openid',
+        resource: MCP_BASE,
+      })
+      const body = {
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: VERIFIER,
+        client_id: id,
+      }
+      await tokenFrom(limited, '203.0.113.9', { ...body, code: 'other' })
+      expect((await tokenFrom(limited, '203.0.113.9', body)).status).toHaveBeenCalledWith(429)
+
+      const fresh = await tokenFrom(limited, '203.0.113.10', body)
+      expect(fresh.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+    })
+
+    it('limits /token per client_id across addresses', async () => {
+      const { limited } = limitedController({ tokenPerClient: { limit: 2, windowSeconds: 60 } })
+      const body = {
+        grant_type: 'authorization_code',
+        code: 'x',
+        code_verifier: VERIFIER,
+        client_id: clientId,
+      }
+      await tokenFrom(limited, '198.51.100.1', body)
+      await tokenFrom(limited, '198.51.100.2', body)
+      expect((await tokenFrom(limited, '198.51.100.3', body)).status).toHaveBeenCalledWith(429)
+      const otherClient = await tokenFrom(limited, '198.51.100.3', {
+        ...body,
+        client_id: 'f'.repeat(32),
+      })
+      expect(otherClient.status).toHaveBeenCalledWith(400)
+    })
+
+    it('limits GET /authorize per address before any lookup', async () => {
+      const { limited } = limitedController({ authorizePerIp: { limit: 1, windowSeconds: 60 } })
+      const first = createResponse()
+      await limited.authorize(authorizeQuery(), fromIp('192.0.2.1'), first)
+      expect(first.redirect).toHaveBeenCalled()
+
+      data.mcpOAuthClient.findUnique.mockClear()
+      const second = createResponse()
+      await limited.authorize(authorizeQuery(), fromIp('192.0.2.1'), second)
+      expect(second.status).toHaveBeenCalledWith(429)
+      expect(data.mcpOAuthClient.findUnique).not.toHaveBeenCalled()
+    })
+
+    it('limits /register per address with a 429 carrying Retry-After', async () => {
+      const { limited } = limitedController({ registerPerIp: { limit: 1, windowSeconds: 3600 } })
+      const body = { client_name: 'A', redirect_uris: [REDIRECT_URI] }
+      await limited.register(body, fromIp('192.0.2.2'), createResponse())
+      const res = createResponse()
+      const refused = await limited.register(body, fromIp('192.0.2.2'), res).catch(err => err)
+
+      expect(refused.getStatus()).toBe(429)
+      expect(refused.getResponse()).toEqual(
+        expect.objectContaining({ error: 'temporarily_unavailable' }),
+      )
+      expect(res.setHeader).toHaveBeenCalledWith('Retry-After', expect.stringMatching(/^\d+$/))
+    })
+
+    it('keys the consent decision by the signed-in user, not the web server address', async () => {
+      sessions['fake-session-b'] = { userId: 'user-456', sessionId: 'session-b', authGeneration: 3 }
+      const { limited } = limitedController({ consentDecision: { limit: 2, windowSeconds: 60 } })
+      const decideFrom = async (cookie: string) => {
+        const res = createResponse()
+        await limited.decideAuthorization({ request: 'unknown' }, fromIp('10.0.0.5', cookie), res)
+        return res
+      }
+      // Two decisions by user A from the web server's address use up A's bucket...
+      expect((await decideFrom(SESSION_COOKIE)).status).toHaveBeenCalledWith(400)
+      expect((await decideFrom(SESSION_COOKIE)).status).toHaveBeenCalledWith(400)
+      expect((await decideFrom(SESSION_COOKIE)).status).toHaveBeenCalledWith(429)
+      // ...but user B, posted from the same address, is unaffected.
+      expect((await decideFrom('fake-session-b')).status).toHaveBeenCalledWith(400)
+    })
+
+    it('falls back to the address for a decision without a session, and takes a custom key', async () => {
+      const consentDecisionKey = jest.fn(() => 'everyone')
+      const { limited } = limitedController({
+        consentDecision: { limit: 1, windowSeconds: 60 },
+        consentDecisionKey,
+      })
+      const res1 = createResponse()
+      await limited.decideAuthorization({ request: 'x' }, fromIp('10.0.0.6'), res1)
+      const res2 = createResponse()
+      await limited.decideAuthorization({ request: 'x' }, fromIp('10.0.0.7', SESSION_COOKIE), res2)
+
+      expect(consentDecisionKey).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ userId: 'user-123' }),
+      )
+      expect(res2.status).toHaveBeenCalledWith(429)
+    })
+
+    it('runs a whole authorize, consent and token flow under the default limits', async () => {
+      const ip = '192.0.2.50'
+      const { limited } = limitedController(undefined)
+      const id = clientId
+      const authorizeRes = createResponse()
+      await limited.authorize(
+        authorizeQuery({ client_id: id }),
+        fromIp(ip, SESSION_COOKIE),
+        authorizeRes,
+      )
+      const requestId = new URL(authorizeRes.redirect.mock.calls[0][0]).searchParams.get(
+        'request',
+      ) as string
+      const pendingRes = createResponse()
+      await limited.getPendingAuthorization(requestId, fromIp(ip, SESSION_COOKIE), pendingRes)
+      const { csrfToken } = pendingRes.json.mock.calls[0][0]
+      const decisionRes = createResponse()
+      await limited.decideAuthorization(
+        {
+          request: requestId,
+          csrf_token: csrfToken,
+          decision: 'approve',
+          organization_id: 'org-123',
+        },
+        fromIp(ip, SESSION_COOKIE),
+        decisionRes,
+      )
+      const code = new URL(decisionRes.json.mock.calls[0][0].redirect_to).searchParams.get('code')
+      const tokenRes = await tokenFrom(limited, ip, {
+        grant_type: 'authorization_code',
+        code: code as string,
+        redirect_uri: REDIRECT_URI,
+        code_verifier: VERIFIER,
+        client_id: id,
+      })
+
+      expect(tokenRes.status).not.toHaveBeenCalled()
+      expect(tokenRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ access_token: 'fake-api-token' }),
+      )
+    })
+
+    it('turns every limit off with false', async () => {
+      const { limited } = limitedController(false)
+      const body = {
+        grant_type: 'authorization_code',
+        code: 'x',
+        code_verifier: VERIFIER,
+        client_id: clientId,
+      }
+      for (let i = 0; i < 40; i++) {
+        expect((await tokenFrom(limited, '203.0.113.99', body)).status).toHaveBeenCalledWith(400)
+      }
+    })
+
+    it('refuses an unusable limit at startup', () => {
+      expect(() => limitedController({ tokenPerIp: { limit: 0, windowSeconds: 60 } })).toThrow(
+        /oauthRateLimits\.tokenPerIp/,
+      )
+    })
+  })
 })
