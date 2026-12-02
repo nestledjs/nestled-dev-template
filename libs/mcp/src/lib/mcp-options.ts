@@ -368,7 +368,7 @@ export interface McpExternalAuthorizationServer<TAuth extends McpAuthContext = M
   /**
    * The authorization server's issuer identifier (RFC 8414 `issuer`), listed as the only entry of
    * the protected-resource metadata's `authorization_servers`. An absolute `https` URL (`http` on a
-   * loopback host for development), no fragment. A function is read per request, for an issuer
+   * loopback host for development), no query or fragment (RFC 8414). A function is read per request, for an issuer
    * that depends on the request or on settings; a value that is not such a URL fails the request
    * (`500`) rather than publishing a wrong issuer.
    */

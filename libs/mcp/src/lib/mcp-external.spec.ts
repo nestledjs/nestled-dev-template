@@ -265,7 +265,13 @@ describe('external authorization server mode', () => {
     })
 
     it('an issuer that is not an https URL', async () => {
-      for (const issuer of ['http://id.example.com', 'https://id.example.com/#x', 'nope']) {
+      for (const issuer of [
+        'http://id.example.com',
+        'https://id.example.com/#x',
+        'https://id.example.com/oidc?tenant=example',
+        'https://id.example.com/oidc?',
+        'nope',
+      ]) {
         await expect(
           compile([
             McpModule.forRoot(

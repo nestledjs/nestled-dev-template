@@ -20,6 +20,7 @@ import {
   McpOAuthService,
   OAuthClientError,
   PKCE_METHOD,
+  type PendingAuthorization,
 } from './mcp-oauth.service'
 import type { McpSessionClaims } from './mcp-options'
 import { McpRegistrationError } from './mcp-registration'
@@ -465,22 +466,8 @@ export class McpOAuthController {
       return res.status(400).json(EXPIRED_REQUEST)
     }
 
-    if (!session) {
-      return res
-        .status(401)
-        .json({ error: 'login_required', error_description: 'Sign in to continue' })
-    }
-    if (session.isEmulating) {
-      return res.status(403).json(EMULATION_REFUSED)
-    }
-    if (!this.oauth.isPendingBoundTo(pending, session)) {
-      return res.status(403).json(OTHER_SESSION)
-    }
-    if (!this.oauth.isCsrfTokenValid(pending, body['csrf_token'])) {
-      return res
-        .status(403)
-        .json({ error: 'access_denied', error_description: 'Invalid or missing CSRF token' })
-    }
+    const refusal = this.decisionRefusal(session, pending, body['csrf_token'])
+    if (refusal) return res.status(refusal.status).json(refusal.body)
 
     const decision = body['decision']
     if (decision === 'deny') {
@@ -531,6 +518,32 @@ export class McpOAuthController {
     return res.json({
       redirect_to: withParams(pending.redirectUri, { code }, pending.state, binding.issuer),
     })
+  }
+
+  /**
+   * Why a decision on `pending` may not go ahead, or null: no session (401), an emulation session or
+   * another session than the request's (403), or a missing or wrong CSRF token (403).
+   */
+  private decisionRefusal(
+    session: McpSessionClaims | null,
+    pending: PendingAuthorization,
+    csrfToken: unknown,
+  ): { status: number; body: Record<string, string> } | null {
+    if (!session) {
+      return {
+        status: 401,
+        body: { error: 'login_required', error_description: 'Sign in to continue' },
+      }
+    }
+    if (session.isEmulating) return { status: 403, body: EMULATION_REFUSED }
+    if (!this.oauth.isPendingBoundTo(pending, session)) return { status: 403, body: OTHER_SESSION }
+    if (!this.oauth.isCsrfTokenValid(pending, csrfToken)) {
+      return {
+        status: 403,
+        body: { error: 'access_denied', error_description: 'Invalid or missing CSRF token' },
+      }
+    }
+    return null
   }
 
   /**

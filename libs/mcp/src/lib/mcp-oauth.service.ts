@@ -75,6 +75,13 @@ export class OAuthClientError extends Error {
   }
 }
 
+/** The client `createAccessToken` names when a direct caller passes none. */
+const UNKNOWN_TOKEN_CLIENT: McpTokenClient = Object.freeze({
+  clientId: 'unknown',
+  clientName: DEFAULT_CLIENT_NAME,
+  kind: 'registered',
+})
+
 /** How long a token issued by /token lives unless `accessTokenTtlDays` says otherwise. */
 export const DEFAULT_ACCESS_TOKEN_TTL_DAYS = 90
 // C0 and C1 controls (newlines, tabs, escape sequences) and the bidirectional embedding, override
@@ -696,11 +703,10 @@ export class McpOAuthService {
      * The client and scope the code was issued for, handed to the host (0.3.0). /token always
      * passes them; a direct caller that does not gets an `unknown` client and the `openid` scope.
      */
-    grant: { client: McpTokenClient; scope: string } = {
-      client: { clientId: 'unknown', clientName: DEFAULT_CLIENT_NAME, kind: 'registered' },
-      scope: 'openid',
-    },
+    grant?: { client: McpTokenClient; scope: string },
   ): Promise<{ token: string; expiresAt: Date }> {
+    const client = grant?.client ?? UNKNOWN_TOKEN_CLIENT
+    const scope = grant?.scope ?? 'openid'
     const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
     const issued = await this.host.createAccessToken({
       userId,
@@ -708,8 +714,8 @@ export class McpOAuthService {
       authGeneration,
       resource,
       expiresAt,
-      client: grant.client,
-      scope: grant.scope,
+      client,
+      scope,
     })
     if (typeof issued === 'string') return { token: issued, expiresAt }
     return { token: issued.token, expiresAt: issued.expiresAt ?? expiresAt }

@@ -56,7 +56,7 @@ function isLoopbackHost(hostname: string): boolean {
 
 /**
  * An external authorization server's issuer, checked: an absolute `https` URL (`http` only on a
- * loopback host), with no credentials or fragment. Returned exactly as given, because a client
+ * loopback host), with no credentials, query or fragment (RFC 8414 section 2). Returned exactly as given, because a client
  * compares the issuer in the server's own metadata with this string. Anything else throws, so a
  * misconfiguration fails loudly instead of publishing a wrong issuer.
  */
@@ -76,11 +76,13 @@ export function checkedExternalIssuer(value: unknown): string {
     !url.username &&
     !url.password &&
     !url.hash &&
-    !value.includes('#')
+    !url.search &&
+    !value.includes('#') &&
+    !value.includes('?')
   if (!acceptable) {
     throw new Error(
       '@nestledjs/mcp: externalAuthorizationServer.issuer must be an absolute https URL ' +
-        `(http only on a loopback host) with no fragment or credentials; got ${JSON.stringify(value)}`,
+        `(http only on a loopback host) with no query, fragment or credentials; got ${JSON.stringify(value)}`,
     )
   }
   return value as string

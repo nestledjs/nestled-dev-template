@@ -1791,7 +1791,7 @@ describe('McpOAuthController', () => {
       clientId = CIMD_CLIENT_ID
       jest.spyOn((oauth as any).clientMetadata, 'resolve').mockResolvedValue({
         clientId: CIMD_CLIENT_ID,
-        clientName: 'Example‮ Client',
+        clientName: 'Example\u202e Client',
         redirectUris: [REDIRECT_URI],
       })
       const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
