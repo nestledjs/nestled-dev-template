@@ -36,7 +36,10 @@ import {
   type McpSessionClaims,
   type McpStoredAuthCode,
   type McpStoredPendingAuthorization,
+  type McpTokenClient,
 } from './mcp-options'
+import { buildProtectedResourceMetadata } from './mcp-protected-resource'
+import { McpOAuthRateLimiter } from './mcp-oauth-rate-limit'
 import {
   InMemoryMcpOAuthRecordStore,
   mcpOAuthKey,
@@ -153,9 +156,21 @@ export class McpOAuthService {
   private readonly redirectPolicy: McpRegistrationPolicy
   private readonly codes: McpOAuthCodeStore
   private readonly pending: McpOAuthPendingStore
+  /** `protectedResourceMetadata`, for the document's optional fields and headers. */
+  readonly protectedResourceMetadataOptions: McpModuleOptions['protectedResourceMetadata']
+  /** The per-instance limits on the OAuth routes (`oauthRateLimits`). */
+  readonly rateLimits: McpOAuthRateLimiter
 
   constructor(@Inject(MCP_MODULE_OPTIONS) options: McpModuleOptions) {
+    if (!options.oauth) {
+      throw new Error(
+        '@nestledjs/mcp: the built-in authorization server needs the `oauth` option (or set ' +
+          "`externalAuthorizationServer` and `authorizationServer: 'external'`)",
+      )
+    }
     this.host = options.oauth
+    this.protectedResourceMetadataOptions = options.protectedResourceMetadata
+    this.rateLimits = new McpOAuthRateLimiter(options.oauthRateLimits)
     this.accessTokenTtlDays = options.accessTokenTtlDays
     this.resolveBaseUrl = options.resolveBaseUrl
     this.validateRegistrationHook = options.validateRegistration
@@ -292,11 +307,33 @@ export class McpOAuthService {
     get: (name: string) => string | undefined
   }) {
     const base = this.getMcpBaseUrl(req)
-    return {
-      resource: base,
-      authorization_servers: [base],
-      bearer_methods_supported: ['header'],
+    return buildProtectedResourceMetadata(base, base, this.protectedResourceMetadataOptions)
+  }
+
+  /**
+   * The client a token is being minted for, as `createAccessToken` is told it: a registration's
+   * stored name, or a metadata document's (the resolver's cache, else fetched). Never fails the
+   * exchange: a pruned registration or an unreachable document leaves the `client_id` as the name.
+   */
+  async describeTokenClient(clientId: string): Promise<McpTokenClient> {
+    if (isClientMetadataDocumentUrl(clientId)) {
+      try {
+        const document = await this.clientMetadata.resolve(clientId)
+        return {
+          clientId,
+          clientName: sanitizeClientName(document.clientName),
+          kind: 'metadata-document',
+        }
+      } catch (err) {
+        this.logger.warn(
+          `MCP client metadata document unavailable at /token (${clientId}); ` +
+            `naming the token by its client_id: ${(err as Error)?.message ?? err}`,
+        )
+        return { clientId, clientName: clientId, kind: 'metadata-document' }
+      }
     }
+    const client = await this.getClient(clientId)
+    return { clientId, clientName: client?.clientName ?? clientId, kind: 'registered' }
   }
 
   /**
@@ -655,6 +692,14 @@ export class McpOAuthService {
     organizationId: string | null,
     authGeneration: number,
     resource: string,
+    /**
+     * The client and scope the code was issued for, handed to the host (0.3.0). /token always
+     * passes them; a direct caller that does not gets an `unknown` client and the `openid` scope.
+     */
+    grant: { client: McpTokenClient; scope: string } = {
+      client: { clientId: 'unknown', clientName: DEFAULT_CLIENT_NAME, kind: 'registered' },
+      scope: 'openid',
+    },
   ): Promise<{ token: string; expiresAt: Date }> {
     const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
     const issued = await this.host.createAccessToken({
@@ -663,6 +708,8 @@ export class McpOAuthService {
       authGeneration,
       resource,
       expiresAt,
+      client: grant.client,
+      scope: grant.scope,
     })
     if (typeof issued === 'string') return { token: issued, expiresAt }
     return { token: issued.token, expiresAt: issued.expiresAt ?? expiresAt }

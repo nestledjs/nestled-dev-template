@@ -15,8 +15,12 @@ v2 SDK (`@modelcontextprotocol/server`). It gives an API:
   Client ID Metadata Documents (fetched with an SSRF-safe, address-pinned resolver; a document
   host that is down or answers 5xx gets `503 temporarily_unavailable` with `Retry-After`, not
   `invalid_client`), S256-only PKCE (a 43-character S256 challenge and an RFC 7636 verifier),
-  RFC 8707 resource binding, RFC 9207 `iss`, and a consent step bound to the signed-in session with
-  a CSRF token.
+  RFC 8707 resource binding, RFC 9207 `iss`, a consent step bound to the signed-in session with
+  a CSRF token, and per-instance rate limits on every OAuth route.
+- **Or, for an app that already runs its own authorization server** (an OIDC provider with its own
+  registered clients), the protected-resource side only: the RFC 9728 document naming that server,
+  the `401` challenge, and bearer verification through the app's callback. See External
+  authorization server.
 
 The app supplies what only it knows: its tools, who a request is from, and its accounts.
 
@@ -32,13 +36,14 @@ pnpm add @nestledjs/mcp
   `@modelcontextprotocol/server` 2.4+. The typings use Express request types, so a TypeScript app
   also needs `@types/express` 5 (with Nest's Express platform, `express` 5 is already there). Both are
   optional peers because nothing from them is loaded at runtime.
-- **`ThrottlerModule` with a throttler named `signup`.** `POST /api/mcp/register` is
-  `@UseGuards(ThrottlerGuard)` with `@Throttle({ signup: { limit: MCP_REGISTER_LIMIT, ttl:
-MCP_REGISTER_WINDOW_MS } })`, and `GET /api/mcp/authorize` and `POST /api/mcp/authorize/decision`
-  each with `MCP_AUTHORIZE_LIMIT` per `MCP_AUTHORIZE_WINDOW_MS` (30 a minute) on the same throttler,
-  each route in its own bucket per client IP. Without `ThrottlerModule.forRoot(...)` in the app, the
-  guard cannot be resolved. Without a `signup` throttler, those routes are not rate limited by it.
-  Behind a proxy, set Express's `trust proxy` so that `req.ip` is the client's address.
+- **`ThrottlerModule` with a throttler named `signup`** (built-in authorization server only).
+  `POST /api/mcp/register` is `@UseGuards(ThrottlerGuard)` with `@Throttle({ signup: { limit:
+MCP_REGISTER_LIMIT, ttl: MCP_REGISTER_WINDOW_MS } })`, and `GET /api/mcp/authorize` with
+  `MCP_AUTHORIZE_LIMIT` per `MCP_AUTHORIZE_WINDOW_MS` (30 a minute) on the same throttler, each route
+  in its own bucket per client IP. Without `ThrottlerModule.forRoot(...)` in the app, the guard
+  cannot be resolved. Without a `signup` throttler, those routes are not rate limited by it; the
+  package's own limits (`oauthRateLimits`) apply either way. Behind a proxy, set Express's
+  `trust proxy` so that `req.ip` is the client's address: every per-IP limit reads it.
 - **An Express app with the global prefix `api`**, a JSON body parser, and bearer-token middleware
   bound to `McpController` (see Use).
 - **A test of the routes in your app.** The controllers are inside this package, so static checks
@@ -113,25 +118,127 @@ The endpoint lives at `/mcp` below the app's global prefix and assumes that pref
 
 ### `McpModuleOptions<TAuth>`
 
-| Option                           | Type                                                              | Notes                                                                                                                                                                                  |
-| -------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverInfo`                     | `{ name: string; version: string }`                               | Reported by `initialize` and `server/discover`.                                                                                                                                        |
-| `realm`                          | `string`                                                          | The `401` challenge's realm. Default `MCP`.                                                                                                                                            |
-| `tools`                          | `McpToolRegistrar<TAuth>[]`                                       | Registered in order on the server built for each request.                                                                                                                              |
-| `resolveCaller`                  | `(req) => McpCallerResolution<TAuth>` (or a Promise)              | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies).                                      |
-| `oauth`                          | `McpOAuthHost`                                                    | The app side of the authorization server.                                                                                                                                              |
-| `accessTokenTtlDays`             | `number \| (() => number \| Promise<number>)`                     | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                                                             |
-| `maxBodyBytes`                   | `number`                                                          | Largest body served; larger answers `413`. Default 1 MB. The app's JSON body parser limit (Express: 100 kB) applies first.                                                             |
-| `rateLimitPerMinute`             | `number`                                                          | Requests per caller (user id) per minute, per instance; over it `429` with `Retry-After`. Default: no limit.                                                                           |
-| `resolveBaseUrl`                 | `(req) => string`                                                 | The API's trusted public origin; the only source of every URL the package emits or compares. Default: the request's origin. See below.                                                 |
-| `allowPrivateUseRedirectSchemes` | `boolean`                                                         | Accept native apps' private-use redirect URIs (`com.example.app:/cb`, `someapp://host/cb`) on every path: registration, metadata documents and `/authorize`. Default false. See below. |
-| `validateRegistration`           | `(body, defaults) => { clientName, redirectUris }` (or a Promise) | Checks a Dynamic Client Registration before it is stored. Default: `validateMcpClientRegistration`. See below.                                                                         |
+| Option                           | Type                                                              | Notes                                                                                                                                                                                    |
+| -------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverInfo`                     | `{ name: string; version: string }`                               | Reported by `initialize` and `server/discover`.                                                                                                                                          |
+| `realm`                          | `string`                                                          | The `401` challenge's realm. Default `MCP`.                                                                                                                                              |
+| `tools`                          | `McpToolRegistrar<TAuth>[]`                                       | Registered in order on the server built for each request.                                                                                                                                |
+| `resolveCaller`                  | `(req) => McpCallerResolution<TAuth>` (or a Promise)              | The caller; null answers `401`; `{ denied: 'forbidden', reason? }` answers `403` `insufficient_scope`. Default `resolveMcpCaller` (never denies).                                        |
+| `oauth`                          | `McpOAuthHost`                                                    | The app side of the authorization server.                                                                                                                                                |
+| `oauthRateLimits`                | `McpOAuthRateLimits \| false`                                     | Per-instance limits on the OAuth routes (`429` + `Retry-After`). On by default; see OAuth rate limits.                                                                                   |
+| `protectedResourceMetadata`      | `McpProtectedResourceMetadataOptions`                             | `scopesSupported` (also the `401` challenge's `scope`), `resourceName`, `resourceDocumentation`, `location` of the challenge's URL, response `headers`. See Protected-resource metadata. |
+| `accessTokenTtlDays`             | `number \| (() => number \| Promise<number>)`                     | Days a `/token` credential lives (`expires_in`). Default 90; a function is read per token.                                                                                               |
+| `maxBodyBytes`                   | `number`                                                          | Largest body served; larger answers `413`. Default 1 MB. The app's JSON body parser limit (Express: 100 kB) applies first.                                                               |
+| `rateLimitPerMinute`             | `number`                                                          | Requests per caller (user id) per minute, per instance; over it `429` with `Retry-After`. Default: no limit.                                                                             |
+| `resolveBaseUrl`                 | `(req) => string`                                                 | The API's trusted public origin; the only source of every URL the package emits or compares. Default: the request's origin. See below.                                                   |
+| `allowPrivateUseRedirectSchemes` | `boolean`                                                         | Accept native apps' private-use redirect URIs (`com.example.app:/cb`, `someapp://host/cb`) on every path: registration, metadata documents and `/authorize`. Default false. See below.   |
+| `validateRegistration`           | `(body, defaults) => { clientName, redirectUris }` (or a Promise) | Checks a Dynamic Client Registration before it is stored. Default: `validateMcpClientRegistration`. See below.                                                                           |
 
-`McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above).
-Both forms take `classDecorators?: ClassDecorator[]`, applied to `McpController` and
-`McpOAuthController` when the module is defined (before Nest reads their metadata). Use it for the
+`McpModuleAsyncOptions` adds `imports`, `inject` and `useFactory` (returning the options above, or
+`McpExternalModuleOptions`). Both forms take `classDecorators?: ClassDecorator[]`, applied to the
+module's controllers (`McpController` and `McpOAuthController`, or `McpProtectedResourceController`
+in external mode) when the module is defined (before Nest reads their metadata). Use it for the
 marker your global guard reads: the endpoint authenticates bearer tokens itself and the OAuth routes
-are pre-authentication.
+are pre-authentication. Both forms also take `authorizationServer?: 'built-in' | 'external'`, which
+decides which controllers exist; `forRoot` infers it from the options, `forRootAsync` needs it for
+external mode. A mismatch between it and the options fails at startup.
+
+### External authorization server (`externalAuthorizationServer`)
+
+An app that already runs an OAuth/OIDC authorization server (its users sign in through it, and its
+MCP client is a registration there) keeps it, and uses the package for the resource side only. Pass
+`McpExternalModuleOptions`: the common options (`serverInfo`, `realm`, `tools`, `resolveBaseUrl`,
+`maxBodyBytes`, `rateLimitPerMinute`, `protectedResourceMetadata`) and
+
+```ts
+externalAuthorizationServer: {
+  issuer: string | ((req: Request) => string)
+  verifyAccessToken(token: string, req: Request): McpCallerResolution<TAuth> | Promise<...>
+}
+```
+
+with no `oauth` and no `resolveCaller` (both refused at startup). The module then registers
+`McpController` and `McpProtectedResourceController` only: no `/register`, `/authorize`,
+`/authorize/pending`, `/authorize/decision`, `/token`, `/jwks` or authorization-server metadata, so
+no Dynamic Client Registration, Client ID Metadata Documents, consent page or session cookie. What
+stays:
+
+- **The protected-resource metadata** at `/api/mcp/.well-known/oauth-protected-resource` (and the
+  root URL through `mcpRootWellKnownRewrite`): `resource` is `<origin>/api/mcp` (from
+  `resolveBaseUrl` when set), `authorization_servers` is `[issuer]`, exactly as given. A function
+  issuer is read per request. An issuer must be an absolute `https` URL (`http` on a loopback host),
+  with no fragment or credentials; a bad static one fails at startup, a bad per-request one answers
+  `500` instead of publishing it.
+- **The challenge.** A request without a bearer token is answered `401` without calling the
+  verifier; `verifyAccessToken` returning null is `401` with `error="invalid_token"`; a denial
+  (`{ denied: 'forbidden', reason?, code? }`) is `403` `insufficient_scope`, with `code` in the body.
+- **The endpoint, tools, body cap and `rateLimitPerMinute`**, unchanged.
+
+`verifyAccessToken` is the endpoint's whole authentication. Before it names a caller it **must**
+check that the token is genuine and live (signed by or found at the issuer, not revoked, not
+expired), that it was issued for this resource (its audience, `resource` binding or client is this
+MCP endpoint, not another API or client of the same issuer: the MCP authorization spec requires
+the audience check), and that the account and grant behind it are still active. Return null for
+anything else, and do not throw for a bad token (a throw is a `500`). It receives every bearer
+token, so an app that also accepts its own API tokens at the endpoint tells them apart there.
+
+```ts
+McpModule.forRootAsync({
+  authorizationServer: 'external',
+  imports: [OidcModule],
+  inject: [OidcTokens, Config],
+  useFactory: (tokens: OidcTokens, config: Config): McpExternalModuleOptions => ({
+    serverInfo: { name: 'my-api', version: '1.0.0' },
+    tools: [staffTools()],
+    resolveBaseUrl: () => config.apiOrigin,
+    externalAuthorizationServer: {
+      issuer: () => config.oidcIssuer,
+      verifyAccessToken: (token, req) => tokens.callerFor(token, req),
+    },
+    protectedResourceMetadata: { scopesSupported: ['openid', 'mcp'], location: 'endpoint' },
+  }),
+  classDecorators: [Public()],
+})
+```
+
+### Protected-resource metadata (`protectedResourceMetadata`)
+
+Optional, in either mode. `scopesSupported`, `resourceName` and `resourceDocumentation` become the
+document's `scopes_supported`, `resource_name` and `resource_documentation`; with
+`scopesSupported`, the `401` challenge also carries `scope="<scopes, space separated>"` (RFC 6750
+section 3). `location` chooses the URL the challenge's `resource_metadata` names: `root` (default),
+`<origin>/.well-known/oauth-protected-resource/api/mcp` (RFC 9728's location, which needs
+`mcpRootWellKnownRewrite`), or `endpoint`, `<origin>/api/mcp/.well-known/oauth-protected-resource`.
+Both URLs serve the document. `headers` are set on the document's response (for example
+`Cache-Control`); the app's CORS layer runs first. Without these options the document and challenge
+are as in 0.2.0.
+
+### OAuth rate limits (`oauthRateLimits`)
+
+The built-in authorization server's routes are rate limited by the package, per API instance (a
+fixed window in memory; behind N instances a client can make N times the limit), on top of the
+`signup` throttler on `/register` and `GET /authorize`. Over a limit the route answers `429` with
+`Retry-After` and an OAuth JSON body, `{ "error": "temporarily_unavailable", "error_description":
+"Too many requests; retry after N seconds" }`; `/register` answers through a Nest `HttpException`
+with the same body. A limited `/token` request is refused before the code is read, so the code is not
+used up.
+
+| Limit                | Route                      | Key                                                                        | Default      |
+| -------------------- | -------------------------- | -------------------------------------------------------------------------- | ------------ |
+| `tokenPerIp`         | `POST /token`              | client IP (`req.ip`)                                                       | 30 a minute  |
+| `tokenPerClient`     | `POST /token`              | `client_id`                                                                | 120 a minute |
+| `registerPerIp`      | `POST /register`           | client IP                                                                  | 20 an hour   |
+| `authorizePerIp`     | `GET /authorize`           | client IP                                                                  | 60 a minute  |
+| `authorizePerClient` | `GET /authorize`           | `client_id`                                                                | 300 a minute |
+| `consentDecision`    | `POST /authorize/decision` | `consentDecisionKey(req, session)`: the signed-in user, else the client IP | 30 a minute  |
+
+Each is `{ limit, windowSeconds }` or `false` (off); `oauthRateLimits: false` turns all of them off.
+An unusable value fails at startup. Per-client limits are higher because a Client ID Metadata
+Document client is one `client_id` for all of its users. The consent decision is keyed by user
+because the web app's consent page posts every user's decision from its own server: a per-IP
+bucket would be shared by all of them. Pass `consentDecisionKey` to key it otherwise.
+`GET /authorize/pending` (session-bound and read-only) and the discovery documents are not limited.
+`DEFAULT_MCP_OAUTH_RATE_LIMITS` holds the defaults.
 
 ### Public origin (`resolveBaseUrl`)
 
@@ -262,21 +369,21 @@ superadmin can fail. Tools may test either flag, and a superadmin must pass both
 
 ### `McpOAuthHost`
 
-| Member                                                                               | Used for                                                                                                                                                                                     |
-| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessionTokens(req)`                                                                 | The request's session tokens (all values of the session cookie), newest first, unverified.                                                                                                   |
-| `verifySessionToken(token)`                                                          | The claims (`McpSessionClaims`) when the token verifies; null or a throw when it does not.                                                                                                   |
-| `isSessionCurrent(claims)`                                                           | Whether verified claims still hold (not revoked, account active). The first current one wins.                                                                                                |
-| `isUserActive(userId)`                                                               | Checked again by `/token` before it issues a credential.                                                                                                                                     |
-| `listUserOrganizations(userId)`                                                      | The consent page's organization choice, oldest membership first.                                                                                                                             |
-| `getAccountSummary(userId)`                                                          | The consent page's `{ name, email }`.                                                                                                                                                        |
-| `validateOrgMembership(userId, organizationId)`                                      | An `org=` on `/authorize`, and again at `/token` for the code's organization.                                                                                                                |
-| `createAccessToken({ userId, organizationId, authGeneration, resource, expiresAt })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint) and expire it at `expiresAt`; return the token, or `{ token, expiresAt }` when the host set another expiry. |
-| `clients`                                                                            | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`.                                                                           |
-| `codes?`                                                                             | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).                                                                                |
-| `pending?`                                                                           | `McpOAuthPendingStore`: `/authorize` requests waiting for consent. Default in memory (one instance only).                                                                                    |
-| `apiUrl()`                                                                           | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                                                                                           |
-| `siteUrl()`                                                                          | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                                                                                                    |
+| Member                                                                                              | Used for                                                                                                                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionTokens(req)`                                                                                | The request's session tokens (all values of the session cookie), newest first, unverified.                                                                                                                                                                                                                          |
+| `verifySessionToken(token)`                                                                         | The claims (`McpSessionClaims`) when the token verifies; null or a throw when it does not.                                                                                                                                                                                                                          |
+| `isSessionCurrent(claims)`                                                                          | Whether verified claims still hold (not revoked, account active). The first current one wins.                                                                                                                                                                                                                       |
+| `isUserActive(userId)`                                                                              | Checked again by `/token` before it issues a credential.                                                                                                                                                                                                                                                            |
+| `listUserOrganizations(userId)`                                                                     | The consent page's organization choice, oldest membership first.                                                                                                                                                                                                                                                    |
+| `getAccountSummary(userId)`                                                                         | The consent page's `{ name, email }`.                                                                                                                                                                                                                                                                               |
+| `validateOrgMembership(userId, organizationId)`                                                     | An `org=` on `/authorize`, and again at `/token` for the code's organization.                                                                                                                                                                                                                                       |
+| `createAccessToken({ userId, organizationId, authGeneration, resource, expiresAt, client, scope })` | The bearer credential `/token` returns. Bind it to `resource` (the MCP endpoint) and expire it at `expiresAt`; return the token, or `{ token, expiresAt }` when the host set another expiry. `client` (0.3.0) is `{ clientId, clientName, kind }` for labelling or keying the token; `scope` is the approved scope. |
+| `clients`                                                                                           | `McpOAuthClientStore`: `create`, `find`, `touch(id, usedAt)`, `prune({ neverUsedCreatedBefore, lastUsedBefore })`.                                                                                                                                                                                                  |
+| `codes?`                                                                                            | `McpOAuthCodeStore`: authorization codes between consent and `/token`. Default in memory (one instance only).                                                                                                                                                                                                       |
+| `pending?`                                                                                          | `McpOAuthPendingStore`: `/authorize` requests waiting for consent. Default in memory (one instance only).                                                                                                                                                                                                           |
+| `apiUrl()`                                                                                          | The API origin, for the MCP base URL when no request is at hand (default `http://localhost:3000`).                                                                                                                                                                                                                  |
+| `siteUrl()`                                                                                         | The web app origin serving `/login` and `/mcp-connect` (default `http://localhost:4200`).                                                                                                                                                                                                                           |
 
 `McpSessionClaims` is `{ userId, sessionId?, authGeneration?, isEmulating? }`. Only a
 session-bound token authorizes a client: claims without a `sessionId` are treated as no session
@@ -298,6 +405,8 @@ backs both with a table (nestled-template's adapter uses `McpOAuthCode` and
   handed to the store.
 - `take` must be atomic: of concurrent takes of one key, on any instance, at most one gets the
   record (a `DELETE ... RETURNING` does this). An expired record is removed and not returned.
+- Keep `take` a single delete of the row's own columns: no relation `include` in it. With one,
+  Prisma reads the row before deleting it, and two concurrent redemptions can both read it.
 - After every write the package calls `prune` with the current time, the writing user's cap
   (`user: { userId, keepNewest }`; `MAX_PENDING_AUTH_CODES_PER_USER` and
   `MAX_PENDING_AUTHORIZATIONS_PER_USER`, 20 each) and a global backstop (`MAX_PENDING_AUTH_CODES`,
@@ -306,10 +415,67 @@ backs both with a table (nestled-template's adapter uses `McpOAuthCode` and
   account cannot crowd out others and the table cannot grow without bound. A failed prune is
   logged and does not fail the request.
 
+A Prisma reference implementation, with the two models an app adds (the app writes its own
+migration), is `src/testing/prisma-record-store.ts` in the package's repository
+(nestled-dev-template, `libs/mcp`), and is what nestled-template's adapter does. Its spec redeems
+one code from ten concurrent `take`s and checks that exactly one gets it. The models:
+
+```prisma
+model McpOAuthCode {
+  codeHash            String   @id // mcpOAuthKey(code)
+  createdAt           DateTime @default(now())
+  expiresAt           DateTime
+  userId              String
+  authGeneration      Int
+  organizationId      String?
+  clientId            String
+  redirectUri         String
+  codeChallenge       String
+  codeChallengeMethod String
+  scope               String
+  resource            String
+
+  @@index([expiresAt])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
+
+model McpOAuthPendingAuthorization {
+  idHash                  String   @id // mcpOAuthKey(request id)
+  createdAt               DateTime @default(now())
+  expiresAt               DateTime
+  csrfToken               String
+  userId                  String
+  sessionId               String?
+  authGeneration          Int
+  clientId                String
+  clientName              String
+  redirectUri             String
+  state                   String?
+  codeChallenge           String
+  scope                   String
+  requestedOrganizationId String?
+  issuer                  String
+  resource                String
+
+  @@index([expiresAt])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
+```
+
+`create` writes the record's fields plus the key column; `find` and `take` select exactly the
+record's fields (`MCP_OAUTH_CODE_SELECT`, `MCP_OAUTH_PENDING_SELECT` in the reference); `take` is
+`delete({ where: { codeHash }, select })`, and Prisma's `P2025` (nothing to delete) means another
+request got it first.
+
 ## Exports
 
 `McpModule`, `McpController`, `McpOAuthController`, `McpOAuthService`, `McpServerFactory`,
-`MCP_MODULE_OPTIONS`, `resolveMcpCaller`, `mcpRootWellKnownRewrite`, `MCP_ROOT_WELL_KNOWN_ROUTES`,
+`McpProtectedResourceController`, `checkMcpModuleOptions`, `MCP_MODULE_OPTIONS`, `resolveMcpCaller`,
+the protected-resource helpers (`buildProtectedResourceMetadata`, `mcpResourceMetadataUrl`,
+`checkedExternalIssuer`), the rate-limit helpers (`DEFAULT_MCP_OAUTH_RATE_LIMITS`,
+`defaultConsentDecisionKey`, `mcpClientIp`), `mcpRootWellKnownRewrite`, `MCP_ROOT_WELL_KNOWN_ROUTES`,
 the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
 `requestMcpResource`, `mcpPublicOrigin`, `trustedMcpOrigin`, `mcpResourceForOrigin`,
 `isSameResource`, `firstForwardedValue`) for the app's token middleware, the registration helpers
@@ -318,6 +484,42 @@ the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegister
 `isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
+
+### 0.3.0
+
+New, all optional and backward compatible for 0.2.0 hosts:
+
+- **External authorization server** (`externalAuthorizationServer`, `McpExternalModuleOptions`,
+  `authorizationServer: 'external'`): no OAuth routes; the protected-resource document lists the
+  app's issuer, and `verifyAccessToken(token, req)` authenticates bearer tokens.
+- **`createAccessToken` receives `client`** (`{ clientId, clientName, kind }`) and `scope`, so a
+  host can label or key the token by its client without a request-scoped store.
+- **`protectedResourceMetadata`**: `scopes_supported` (and the challenge's `scope`),
+  `resource_name`, `resource_documentation`, the challenge URL's `location`, response headers.
+- **A denial's `code`** is sent in the `403` body.
+- **Reference Prisma stores** for codes and consent requests, and the table shapes, for apps that
+  run more than one instance (see Code and consent stores). The store interface is unchanged.
+
+Behaviour changes:
+
+- **OAuth routes are rate limited by the package** (`oauthRateLimits`, on by default; see OAuth rate
+  limits): `/token` (which had no limit), `/register`, `GET /authorize` and the consent decision.
+  `oauthRateLimits: false` restores 0.2.0's behaviour on those routes.
+- **The consent decision is limited per signed-in user**, not per IP. It no longer has
+  `@UseGuards(ThrottlerGuard)`/`@Throttle({ signup })`; a spec in the app that pins the route's
+  guards changes accordingly. An app that skipped the `signup` throttle on it (with `SkipThrottle`
+  on `McpOAuthController.prototype.decideAuthorization`) can drop that: it is harmless but no
+  longer needed.
+- **The consent decision reads the session before it takes the pending request** (to key the
+  limit). The answers and their order are unchanged, and a request without a session still uses the
+  pending record up.
+- **`/token` responses carry `Cache-Control: no-store` and `Pragma: no-cache`** (RFC 6749 section
+  5.1; they were missing).
+- **A bearer token is read after any whitespace** following `Bearer` (it required one space).
+- `McpOAuthController.register` takes the request and response as optional second and third
+  arguments; `getProtectedResourceMetadata` the response as an optional second.
+- `McpOAuthService.createAccessToken` takes `{ client, scope }` as an optional fifth argument.
+- `forRoot` provides the options through a factory that checks them (it used `useValue`).
 
 ### 0.2.0
 
@@ -365,7 +567,8 @@ Unchanged: `registerStrictTool`, the stores and their TTLs and caps, the body ca
 Not yet in the package; the option types are shaped so these can be added without breaking changes:
 
 - `oauth: false`, for an endpoint that accepts only the app's own tokens (no OAuth routes or
-  `resource_metadata`).
+  `resource_metadata`). External mode covers an app with its own authorization server.
+- A shared (Redis) store for the OAuth rate limits, so they count across instances.
 - Per-tool authorization and handler wrappers (audit, error mapping, budgets) around registrars.
 - Standard Schema input helpers and a shared tool catalog.
 - A configurable endpoint path and throttler name.
