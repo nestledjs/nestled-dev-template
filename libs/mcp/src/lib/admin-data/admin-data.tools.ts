@@ -25,6 +25,7 @@ import {
   selectOf,
   serializeRow,
 } from './admin-data.input'
+import { compareCodeUnits } from './admin-data.confirm'
 import { hasMcpScope, MCP_ADMIN_DATA_SCOPE, MCP_ADMIN_DATA_WRITE_SCOPE } from './admin-data.scopes'
 import type {
   McpAdminAuditRecord,
@@ -42,6 +43,12 @@ const WRITE_ATTEMPTS = 3
 const BULK_TRANSACTION = { maxWait: 10_000, timeout: 60_000 }
 
 /** The data tool names, read tools first. */
+/** Prisma's P2002 `target`: the constraint's fields (an array) or its name. */
+function uniqueTarget(target: unknown): string {
+  if (Array.isArray(target)) return target.length > 0 ? ` on ${target.map(String).join(', ')}` : ''
+  return typeof target === 'string' && target ? ` on ${target}` : ''
+}
+
 export const MCP_ADMIN_DATA_READ_TOOLS = [
   'data_models',
   'data_list',
@@ -120,7 +127,7 @@ function describeError(err: unknown): string | null {
     case 'P2025':
       return 'No matching row (it may have been deleted)'
     case 'P2002':
-      return `A unique constraint failed${meta?.['target'] ? ` on ${String(meta['target'])}` : ''}`
+      return `A unique constraint failed${uniqueTarget(meta?.['target'])}`
     case 'P2003':
       return 'A foreign key constraint failed: a referenced row does not exist, or other rows still reference this one'
     case 'P2034':
@@ -244,7 +251,7 @@ const dataArg = (description: string) => ({ type: 'object', minProperties: 1, de
 const dryRunArg = { type: 'boolean', description: 'Check and preview without writing' }
 
 function registerReadTools(server: McpServer, ctx: ToolContext): void {
-  const names = [...ctx.catalog.models.keys()].sort()
+  const names = [...ctx.catalog.models.keys()].sort(compareCodeUnits)
   if (names.length === 0) return
   const { maxTake } = ctx.catalog.limits
 
@@ -273,7 +280,7 @@ function registerReadTools(server: McpServer, ctx: ToolContext): void {
                 redactedFields: model.redactedFields,
               }
             }),
-            hiddenModels: [...ctx.catalog.hidden].sort(),
+            hiddenModels: [...ctx.catalog.hidden].sort(compareCodeUnits),
             limits: ctx.catalog.limits,
           }
         }
@@ -822,18 +829,18 @@ export function createMcpAdminDataTools(options: McpAdminDataOptions): McpToolRe
   const secret = confirmSecretBytes(options.confirmSecret)
   for (const name of ['isPlatformSuperAdmin', 'writeAudit'] as const) {
     if (typeof options[name] !== 'function') {
-      throw new Error(`@nestledjs/mcp admin data: ${name} is required`)
+      throw new TypeError(`@nestledjs/mcp admin data: ${name} is required`)
     }
   }
   if (typeof options.client?.$transaction !== 'function') {
-    throw new Error('@nestledjs/mcp admin data: client must be a Prisma client')
+    throw new TypeError('@nestledjs/mcp admin data: client must be a Prisma client')
   }
   const catalog = buildAdminDataCatalog(options.models, options.policy, options.limits)
   const now = options.now ?? (() => new Date())
   const writable = [...catalog.models.values()]
     .filter(model => model.access === 'writable')
     .map(model => model.name)
-    .sort()
+    .sort(compareCodeUnits)
 
   return {
     register(server, auth) {

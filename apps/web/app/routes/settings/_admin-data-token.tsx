@@ -88,7 +88,7 @@ export function AdminDataTokenCard() {
         className="grid gap-4 sm:grid-cols-[1fr_auto_auto_auto] sm:items-end"
       >
         <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
-          Name
+          <span>Name</span>
           <input
             type="text"
             value={name}
@@ -99,7 +99,7 @@ export function AdminDataTokenCard() {
           />
         </label>
         <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
-          Access
+          <span>Access</span>
           <select
             value={write ? 'write' : 'read'}
             onChange={event => setWrite(event.target.value === 'write')}
@@ -110,7 +110,7 @@ export function AdminDataTokenCard() {
           </select>
         </label>
         <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300">
-          Days
+          <span>Days</span>
           <input
             type="number"
             min={1}
