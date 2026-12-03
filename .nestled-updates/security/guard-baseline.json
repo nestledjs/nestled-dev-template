@@ -153,6 +153,8 @@
     "organizationFiles": ["GqlAuthGuard"]
   },
   "libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.resolver.ts": {
-    "mintAdminDataToken": ["AccessPolicyGuard", "GqlAuthAdminGuard"]
+    "mintAdminDataToken": ["AccessPolicyGuard", "GqlAuthAdminGuard"],
+    "adminRevokeApiToken": ["AccessPolicyGuard", "GqlAuthAdminGuard"],
+    "adminApiTokens": ["AccessPolicyGuard", "GqlAuthAdminGuard"]
   }
 }

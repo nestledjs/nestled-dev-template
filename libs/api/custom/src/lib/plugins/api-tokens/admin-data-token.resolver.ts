@@ -1,9 +1,9 @@
 import { ForbiddenException, UseGuards } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
-import { Args, Context, Mutation, Resolver } from '@nestjs/graphql'
+import { Args, Context, Mutation, Query, Resolver } from '@nestjs/graphql'
 import { requestMcpResource } from '@nestledjs/mcp'
 import { PublicUrlService } from '@nestled-template/api/config'
-import { ApiToken, User } from '@nestled-template/api/core/models'
+import { User } from '@nestled-template/api/core/models'
 import {
   AdminOnly,
   CtxUser,
@@ -12,11 +12,14 @@ import {
   RequirePlatformPermissionUnderClassGuard,
 } from '@nestled-template/api/utils'
 import { ApiTokensService } from './api-tokens.service'
-import { GenerateApiTokenOutput, MintAdminDataTokenInput } from './dto'
+import { GenerateApiTokenOutput, MintAdminDataTokenInput, ApiToken } from './dto'
 
 type RequestUser = User & { authGeneration?: number; isEmulating?: boolean }
 
 /**
+ * Superadmin API-token operations: minting tokens for the MCP superadmin data tools, and listing
+ * and revoking any user's tokens (ApiToken has no generated CRUD).
+ *
  * Minting tokens for the MCP superadmin data tools. Guarded like generated CRUD (a platform
  * superadmin, `platform.data-browser.manage`), and only from a signed-in session: never with an
  * API token (a token must not mint a stronger token) and never while emulating another user.
@@ -33,6 +36,23 @@ export class AdminDataTokenResolver {
   ) {
     // Built like McpModule builds it (mcp.module.ts), so the token is bound to the same origin.
     this.publicUrl = new PublicUrlService(config)
+  }
+
+  /** Any user's API tokens, newest first (generated CRUD has no ApiToken listing). */
+  @Query(() => [ApiToken])
+  @RequirePlatformPermissionUnderClassGuard('platform.data-browser.manage')
+  async adminApiTokens(@Args('userId') userId: string): Promise<ApiToken[]> {
+    return this.service.listApiTokens(userId)
+  }
+
+  /** Revoke any user's API token. One way: a revoked token is never restored. */
+  @Mutation(() => ApiToken)
+  @RequirePlatformPermissionUnderClassGuard('platform.data-browser.manage')
+  async adminRevokeApiToken(
+    @CtxUser() user: RequestUser,
+    @Args('tokenId') tokenId: string,
+  ): Promise<ApiToken> {
+    return this.service.adminRevokeApiToken(user.id, tokenId)
   }
 
   @Mutation(() => GenerateApiTokenOutput)

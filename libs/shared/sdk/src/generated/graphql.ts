@@ -263,7 +263,6 @@ export type AdminUserDetails = {
   activeOrganizationId?: Maybe<Scalars['String']['output']>
   activeSessions: Array<AdminUserSession>
   addresses?: Maybe<Array<Address>>
-  apiTokens?: Maybe<Array<ApiToken>>
   avatar?: Maybe<StoredFile>
   avatarId?: Maybe<Scalars['String']['output']>
   bio?: Maybe<Scalars['String']['output']>
@@ -338,71 +337,11 @@ export type ApiToken = {
   id: Scalars['String']['output']
   lastUsedAt?: Maybe<Scalars['DateTime']['output']>
   name: Scalars['String']['output']
-  organization?: Maybe<Organization>
   organizationId?: Maybe<Scalars['String']['output']>
   revoked: Scalars['Boolean']['output']
   scopes: Array<Scalars['String']['output']>
   updatedAt: Scalars['DateTime']['output']
-  user?: Maybe<User>
   userId: Scalars['String']['output']
-}
-
-export type ApiTokenFilterInput = {
-  AND?: InputMaybe<Array<ApiTokenFilterInput2>>
-  NOT?: InputMaybe<Array<ApiTokenFilterInput2>>
-  OR?: InputMaybe<Array<ApiTokenFilterInput2>>
-  createdAt?: InputMaybe<DateTimeFilterInput>
-  expiresAt?: InputMaybe<DateTimeFilterInput>
-  id?: InputMaybe<StringFilterInput>
-  lastUsedAt?: InputMaybe<DateTimeFilterInput>
-  name?: InputMaybe<StringFilterInput>
-  organization?: InputMaybe<OrganizationRelationFilterInput>
-  organizationId?: InputMaybe<StringFilterInput>
-  revoked?: InputMaybe<BooleanFilterInput>
-  updatedAt?: InputMaybe<DateTimeFilterInput>
-  user?: InputMaybe<UserRelationFilterInput>
-  userId?: InputMaybe<StringFilterInput>
-}
-
-export type ApiTokenFilterInput2 = {
-  AND?: InputMaybe<Array<ApiTokenFilterInput3>>
-  NOT?: InputMaybe<Array<ApiTokenFilterInput3>>
-  OR?: InputMaybe<Array<ApiTokenFilterInput3>>
-  createdAt?: InputMaybe<DateTimeFilterInput>
-  expiresAt?: InputMaybe<DateTimeFilterInput>
-  id?: InputMaybe<StringFilterInput>
-  lastUsedAt?: InputMaybe<DateTimeFilterInput>
-  name?: InputMaybe<StringFilterInput>
-  organization?: InputMaybe<OrganizationRelationFilterInput2>
-  organizationId?: InputMaybe<StringFilterInput>
-  revoked?: InputMaybe<BooleanFilterInput>
-  updatedAt?: InputMaybe<DateTimeFilterInput>
-  user?: InputMaybe<UserRelationFilterInput2>
-  userId?: InputMaybe<StringFilterInput>
-}
-
-export type ApiTokenFilterInput3 = {
-  createdAt?: InputMaybe<DateTimeFilterInput>
-  expiresAt?: InputMaybe<DateTimeFilterInput>
-  id?: InputMaybe<StringFilterInput>
-  lastUsedAt?: InputMaybe<DateTimeFilterInput>
-  name?: InputMaybe<StringFilterInput>
-  organizationId?: InputMaybe<StringFilterInput>
-  revoked?: InputMaybe<BooleanFilterInput>
-  updatedAt?: InputMaybe<DateTimeFilterInput>
-  userId?: InputMaybe<StringFilterInput>
-}
-
-export type ApiTokenListRelationFilterInput = {
-  every?: InputMaybe<ApiTokenFilterInput2>
-  none?: InputMaybe<ApiTokenFilterInput2>
-  some?: InputMaybe<ApiTokenFilterInput2>
-}
-
-export type ApiTokenListRelationFilterInput2 = {
-  every?: InputMaybe<ApiTokenFilterInput3>
-  none?: InputMaybe<ApiTokenFilterInput3>
-  some?: InputMaybe<ApiTokenFilterInput3>
 }
 
 export type AuditLog = {
@@ -643,18 +582,6 @@ export type CreateAddressInput = {
   userId?: InputMaybe<Scalars['String']['input']>
 }
 
-export type CreateApiTokenInput = {
-  createdAt?: InputMaybe<Scalars['DateTime']['input']>
-  expiresAt?: InputMaybe<Scalars['DateTime']['input']>
-  id?: InputMaybe<Scalars['String']['input']>
-  lastUsedAt?: InputMaybe<Scalars['DateTime']['input']>
-  name: Scalars['String']['input']
-  organizationId?: InputMaybe<Scalars['String']['input']>
-  revoked?: InputMaybe<Scalars['Boolean']['input']>
-  updatedAt?: InputMaybe<Scalars['DateTime']['input']>
-  userId: Scalars['String']['input']
-}
-
 export type CreateAuditLogInput = {
   action: Scalars['String']['input']
   changes?: InputMaybe<Scalars['JSON']['input']>
@@ -751,7 +678,6 @@ export type CreateOrganizationInput = {
   AuditLogIds?: InputMaybe<Array<Scalars['String']['input']>>
   TeamIds?: InputMaybe<Array<Scalars['String']['input']>>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
   emailsIds?: InputMaybe<Array<Scalars['String']['input']>>
   id?: InputMaybe<Scalars['String']['input']>
@@ -914,7 +840,6 @@ export type CreateUserInput = {
   UserPreferenceIds?: InputMaybe<Array<Scalars['String']['input']>>
   activeOrganizationId?: InputMaybe<Scalars['String']['input']>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   avatarId?: InputMaybe<Scalars['String']['input']>
   bio?: InputMaybe<Scalars['String']['input']>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
@@ -1329,26 +1254,6 @@ export type ListAddressInput = {
   userId?: InputMaybe<Scalars['String']['input']>
 }
 
-export type ListApiTokenInput = {
-  createdAt?: InputMaybe<Scalars['DateTime']['input']>
-  expiresAt?: InputMaybe<Scalars['DateTime']['input']>
-  filters?: InputMaybe<ApiTokenFilterInput>
-  id?: InputMaybe<Scalars['String']['input']>
-  lastUsedAt?: InputMaybe<Scalars['DateTime']['input']>
-  name?: InputMaybe<Scalars['String']['input']>
-  orderBy?: InputMaybe<Scalars['String']['input']>
-  orderDirection?: InputMaybe<Scalars['String']['input']>
-  organizationId?: InputMaybe<Scalars['String']['input']>
-  revoked?: InputMaybe<Scalars['Boolean']['input']>
-  scopes?: InputMaybe<Array<Scalars['String']['input']>>
-  search?: InputMaybe<Scalars['String']['input']>
-  searchFields?: InputMaybe<Array<Scalars['String']['input']>>
-  skip?: InputMaybe<Scalars['Float']['input']>
-  take?: InputMaybe<Scalars['Float']['input']>
-  updatedAt?: InputMaybe<Scalars['DateTime']['input']>
-  userId?: InputMaybe<Scalars['String']['input']>
-}
-
 export type ListAuditLogInput = {
   action?: InputMaybe<Scalars['String']['input']>
   changes?: InputMaybe<Scalars['JSON']['input']>
@@ -1491,7 +1396,6 @@ export type ListOrganizationInput = {
   AuditLogIds?: InputMaybe<Array<Scalars['String']['input']>>
   TeamIds?: InputMaybe<Array<Scalars['String']['input']>>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
   emailsIds?: InputMaybe<Array<Scalars['String']['input']>>
   filters?: InputMaybe<OrganizationFilterInput>
@@ -1718,7 +1622,6 @@ export type ListUserInput = {
   UserPreferenceIds?: InputMaybe<Array<Scalars['String']['input']>>
   activeOrganizationId?: InputMaybe<Scalars['String']['input']>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   avatarId?: InputMaybe<Scalars['String']['input']>
   bio?: InputMaybe<Scalars['String']['input']>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
@@ -1865,6 +1768,7 @@ export type Mutation = {
   adminActivateUser: User
   adminDeactivateUser: User
   adminForcePasswordReset: User
+  adminRevokeApiToken: ApiToken
   adminVerifyEmail: User
   assignPlatformAccessRole: PlatformAccessRole
   cancelOrganizationInvitation: Scalars['Boolean']['output']
@@ -1873,7 +1777,6 @@ export type Mutation = {
   changePassword: Scalars['Boolean']['output']
   complete2FALogin?: Maybe<UserToken>
   createAddress?: Maybe<Address>
-  createApiToken?: Maybe<ApiToken>
   createAuditLog?: Maybe<AuditLog>
   createCheckoutSession: Scalars['String']['output']
   createCountry?: Maybe<Country>
@@ -1899,7 +1802,6 @@ export type Mutation = {
   createUser?: Maybe<User>
   createUserPreference?: Maybe<UserPreference>
   deleteAddress?: Maybe<Address>
-  deleteApiToken?: Maybe<ApiToken>
   deleteAuditLog?: Maybe<AuditLog>
   deleteCountry?: Maybe<Country>
   deleteEmail?: Maybe<Email>
@@ -1961,7 +1863,6 @@ export type Mutation = {
   unlinkOAuthAccount: Scalars['Boolean']['output']
   unlockAccount: User
   updateAddress?: Maybe<Address>
-  updateApiToken?: Maybe<ApiToken>
   updateAuditLog?: Maybe<AuditLog>
   updateCountry?: Maybe<Country>
   updateEmail?: Maybe<Email>
@@ -2022,6 +1923,10 @@ export type MutationAdminForcePasswordResetArgs = {
   userId: Scalars['String']['input']
 }
 
+export type MutationAdminRevokeApiTokenArgs = {
+  tokenId: Scalars['String']['input']
+}
+
 export type MutationAdminVerifyEmailArgs = {
   emailId: Scalars['String']['input']
   userId: Scalars['String']['input']
@@ -2050,10 +1955,6 @@ export type MutationComplete2FaLoginArgs = {
 
 export type MutationCreateAddressArgs = {
   input: CreateAddressInput
-}
-
-export type MutationCreateApiTokenArgs = {
-  input: CreateApiTokenInput
 }
 
 export type MutationCreateAuditLogArgs = {
@@ -2150,10 +2051,6 @@ export type MutationCreateUserPreferenceArgs = {
 
 export type MutationDeleteAddressArgs = {
   addressId: Scalars['String']['input']
-}
-
-export type MutationDeleteApiTokenArgs = {
-  apiTokenId: Scalars['String']['input']
 }
 
 export type MutationDeleteAuditLogArgs = {
@@ -2361,11 +2258,6 @@ export type MutationUnlockAccountArgs = {
 export type MutationUpdateAddressArgs = {
   addressId: Scalars['String']['input']
   input: UpdateAddressInput
-}
-
-export type MutationUpdateApiTokenArgs = {
-  apiTokenId: Scalars['String']['input']
-  input: UpdateApiTokenInput
 }
 
 export type MutationUpdateAuditLogArgs = {
@@ -2618,7 +2510,6 @@ export type Organization = {
   AuditLog?: Maybe<Array<AuditLog>>
   Team?: Maybe<Array<Team>>
   addresses?: Maybe<Array<Address>>
-  apiTokens?: Maybe<Array<ApiToken>>
   createdAt: Scalars['DateTime']['output']
   emails?: Maybe<Array<Email>>
   id: Scalars['String']['output']
@@ -2642,7 +2533,6 @@ export type OrganizationFilterInput = {
   OR?: InputMaybe<Array<OrganizationFilterInput2>>
   Team?: InputMaybe<TeamListRelationFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput>
   createdAt?: InputMaybe<DateTimeFilterInput>
   emails?: InputMaybe<EmailListRelationFilterInput>
   id?: InputMaybe<StringFilterInput>
@@ -2666,7 +2556,6 @@ export type OrganizationFilterInput2 = {
   OR?: InputMaybe<Array<OrganizationFilterInput3>>
   Team?: InputMaybe<TeamListRelationFilterInput2>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput2>
   createdAt?: InputMaybe<DateTimeFilterInput>
   emails?: InputMaybe<EmailListRelationFilterInput2>
   id?: InputMaybe<StringFilterInput>
@@ -2762,7 +2651,6 @@ export type OrganizationRelationFilterInput = {
   OR?: InputMaybe<Array<OrganizationFilterInput3>>
   Team?: InputMaybe<TeamListRelationFilterInput2>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput2>
   createdAt?: InputMaybe<DateTimeFilterInput>
   emails?: InputMaybe<EmailListRelationFilterInput2>
   id?: InputMaybe<StringFilterInput>
@@ -3085,6 +2973,7 @@ export type Query = {
   addresses?: Maybe<Array<Address>>
   addressesCount?: Maybe<CorePaging>
   adminAnalytics: AdminAnalytics
+  adminApiTokens: Array<ApiToken>
   adminAuditLogFacets: AdminAuditLogFacets
   adminAuditLogs: AdminAuditLogsResponse
   adminBillingPlans: Array<Plan>
@@ -3094,9 +2983,6 @@ export type Query = {
   adminSecurityEvents: AdminSecurityEventsResponse
   adminUserDetails: AdminUserDetails
   adminUsers: AdminUsersResponse
-  apiToken?: Maybe<ApiToken>
-  apiTokens?: Maybe<Array<ApiToken>>
-  apiTokensCount?: Maybe<CorePaging>
   auditLog?: Maybe<AuditLog>
   auditLogs?: Maybe<Array<AuditLog>>
   auditLogsCount?: Maybe<CorePaging>
@@ -3199,6 +3085,10 @@ export type QueryAddressesCountArgs = {
   input?: InputMaybe<ListAddressInput>
 }
 
+export type QueryAdminApiTokensArgs = {
+  userId: Scalars['String']['input']
+}
+
 export type QueryAdminAuditLogsArgs = {
   filters?: InputMaybe<AdminAuditLogFiltersInput>
 }
@@ -3221,18 +3111,6 @@ export type QueryAdminUserDetailsArgs = {
 
 export type QueryAdminUsersArgs = {
   filters?: InputMaybe<AdminUserFiltersInput>
-}
-
-export type QueryApiTokenArgs = {
-  apiTokenId: Scalars['String']['input']
-}
-
-export type QueryApiTokensArgs = {
-  input?: InputMaybe<ListApiTokenInput>
-}
-
-export type QueryApiTokensCountArgs = {
-  input?: InputMaybe<ListApiTokenInput>
 }
 
 export type QueryAuditLogArgs = {
@@ -4331,18 +4209,6 @@ export type UpdateAddressInput = {
   userId?: InputMaybe<Scalars['String']['input']>
 }
 
-export type UpdateApiTokenInput = {
-  createdAt?: InputMaybe<Scalars['DateTime']['input']>
-  expiresAt?: InputMaybe<Scalars['DateTime']['input']>
-  id?: InputMaybe<Scalars['String']['input']>
-  lastUsedAt?: InputMaybe<Scalars['DateTime']['input']>
-  name?: InputMaybe<Scalars['String']['input']>
-  organizationId?: InputMaybe<Scalars['String']['input']>
-  revoked?: InputMaybe<Scalars['Boolean']['input']>
-  updatedAt?: InputMaybe<Scalars['DateTime']['input']>
-  userId?: InputMaybe<Scalars['String']['input']>
-}
-
 export type UpdateAuditLogInput = {
   action?: InputMaybe<Scalars['String']['input']>
   changes?: InputMaybe<Scalars['JSON']['input']>
@@ -4445,7 +4311,6 @@ export type UpdateOrganizationInput = {
   AuditLogIds?: InputMaybe<Array<Scalars['String']['input']>>
   TeamIds?: InputMaybe<Array<Scalars['String']['input']>>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
   emailsIds?: InputMaybe<Array<Scalars['String']['input']>>
   id?: InputMaybe<Scalars['String']['input']>
@@ -4610,7 +4475,6 @@ export type UpdateUserInput = {
   UserPreferenceIds?: InputMaybe<Array<Scalars['String']['input']>>
   activeOrganizationId?: InputMaybe<Scalars['String']['input']>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
-  apiTokensIds?: InputMaybe<Array<Scalars['String']['input']>>
   avatarId?: InputMaybe<Scalars['String']['input']>
   bio?: InputMaybe<Scalars['String']['input']>
   createdAt?: InputMaybe<Scalars['DateTime']['input']>
@@ -4675,7 +4539,6 @@ export type User = {
   UserPreference?: Maybe<Array<UserPreference>>
   activeOrganizationId?: Maybe<Scalars['String']['output']>
   addresses?: Maybe<Array<Address>>
-  apiTokens?: Maybe<Array<ApiToken>>
   avatar?: Maybe<StoredFile>
   avatarId?: Maybe<Scalars['String']['output']>
   bio?: Maybe<Scalars['String']['output']>
@@ -4723,7 +4586,6 @@ export type UserFilterInput = {
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput>
   avatar?: InputMaybe<StoredFileRelationFilterInput>
   avatarId?: InputMaybe<StringFilterInput>
   bio?: InputMaybe<StringFilterInput>
@@ -4765,7 +4627,6 @@ export type UserFilterInput2 = {
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput2>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput2>
   avatar?: InputMaybe<StoredFileRelationFilterInput2>
   avatarId?: InputMaybe<StringFilterInput>
   bio?: InputMaybe<StringFilterInput>
@@ -4889,7 +4750,6 @@ export type UserRelationFilterInput = {
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput2>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
-  apiTokens?: InputMaybe<ApiTokenListRelationFilterInput2>
   avatar?: InputMaybe<StoredFileRelationFilterInput2>
   avatarId?: InputMaybe<StringFilterInput>
   bio?: InputMaybe<StringFilterInput>
@@ -5159,166 +5019,6 @@ export type __AdminAddressPaginationQueryVariables = Exact<{
 }>
 
 export type __AdminAddressPaginationQuery = {
-  __typename?: 'Query'
-  counters?: {
-    __typename?: 'CorePaging'
-    count?: number | null
-    take?: number | null
-    page?: number | null
-    skip?: number | null
-    total?: number | null
-    filteredTotal?: number | null
-    pages?: number | null
-    hasNext?: boolean | null
-    hasPrev?: boolean | null
-  } | null
-}
-
-export type __AdminApiTokenSummaryFragment = {
-  __typename?: 'ApiToken'
-  id: string
-  createdAt: any
-  updatedAt: any
-  userId: string
-  name: string
-  expiresAt?: any | null
-  lastUsedAt?: any | null
-  revoked: boolean
-  organizationId?: string | null
-  user?: { __typename?: 'User'; id: string } | null
-  organization?: { __typename?: 'Organization'; id: string } | null
-}
-
-export type __AdminApiTokenDetailsFragment = {
-  __typename?: 'ApiToken'
-  id: string
-  createdAt: any
-  updatedAt: any
-  userId: string
-  name: string
-  expiresAt?: any | null
-  lastUsedAt?: any | null
-  revoked: boolean
-  organizationId?: string | null
-  user?: { __typename?: 'User'; id: string } | null
-  organization?: { __typename?: 'Organization'; id: string } | null
-}
-
-export type __AdminCreateApiTokenMutationVariables = Exact<{
-  input: CreateApiTokenInput
-}>
-
-export type __AdminCreateApiTokenMutation = {
-  __typename?: 'Mutation'
-  createApiToken?: {
-    __typename?: 'ApiToken'
-    id: string
-    createdAt: any
-    updatedAt: any
-    userId: string
-    name: string
-    expiresAt?: any | null
-    lastUsedAt?: any | null
-    revoked: boolean
-    organizationId?: string | null
-    user?: { __typename?: 'User'; id: string } | null
-    organization?: { __typename?: 'Organization'; id: string } | null
-  } | null
-}
-
-export type __AdminDeleteApiTokenMutationVariables = Exact<{
-  apiTokenId: Scalars['String']['input']
-}>
-
-export type __AdminDeleteApiTokenMutation = {
-  __typename?: 'Mutation'
-  deleteApiToken?: { __typename?: 'ApiToken'; id: string } | null
-}
-
-export type __AdminUpdateApiTokenMutationVariables = Exact<{
-  apiTokenId: Scalars['String']['input']
-  input: UpdateApiTokenInput
-}>
-
-export type __AdminUpdateApiTokenMutation = {
-  __typename?: 'Mutation'
-  updateApiToken?: {
-    __typename?: 'ApiToken'
-    id: string
-    createdAt: any
-    updatedAt: any
-    userId: string
-    name: string
-    expiresAt?: any | null
-    lastUsedAt?: any | null
-    revoked: boolean
-    organizationId?: string | null
-    user?: { __typename?: 'User'; id: string } | null
-    organization?: { __typename?: 'Organization'; id: string } | null
-  } | null
-}
-
-export type __AdminApiTokenQueryVariables = Exact<{
-  apiTokenId: Scalars['String']['input']
-}>
-
-export type __AdminApiTokenQuery = {
-  __typename?: 'Query'
-  apiToken?: {
-    __typename?: 'ApiToken'
-    id: string
-    createdAt: any
-    updatedAt: any
-    userId: string
-    name: string
-    expiresAt?: any | null
-    lastUsedAt?: any | null
-    revoked: boolean
-    organizationId?: string | null
-    user?: { __typename?: 'User'; id: string } | null
-    organization?: { __typename?: 'Organization'; id: string } | null
-  } | null
-}
-
-export type __AdminApiTokensQueryVariables = Exact<{
-  input?: InputMaybe<ListApiTokenInput>
-}>
-
-export type __AdminApiTokensQuery = {
-  __typename?: 'Query'
-  apiTokens?: Array<{
-    __typename?: 'ApiToken'
-    id: string
-    createdAt: any
-    updatedAt: any
-    userId: string
-    name: string
-    expiresAt?: any | null
-    lastUsedAt?: any | null
-    revoked: boolean
-    organizationId?: string | null
-    user?: { __typename?: 'User'; id: string } | null
-    organization?: { __typename?: 'Organization'; id: string } | null
-  }> | null
-  counters?: {
-    __typename?: 'CorePaging'
-    count?: number | null
-    take?: number | null
-    page?: number | null
-    skip?: number | null
-    total?: number | null
-    filteredTotal?: number | null
-    pages?: number | null
-    hasNext?: boolean | null
-    hasPrev?: boolean | null
-  } | null
-}
-
-export type __AdminApiTokenPaginationQueryVariables = Exact<{
-  input?: InputMaybe<ListApiTokenInput>
-}>
-
-export type __AdminApiTokenPaginationQuery = {
   __typename?: 'Query'
   counters?: {
     __typename?: 'CorePaging'
@@ -9234,11 +8934,51 @@ export type MintAdminDataTokenMutation = {
   }
 }
 
+export type AdminRevokeApiTokenMutationVariables = Exact<{
+  tokenId: Scalars['String']['input']
+}>
+
+export type AdminRevokeApiTokenMutation = {
+  __typename?: 'Mutation'
+  adminRevokeApiToken: {
+    __typename?: 'ApiToken'
+    id: string
+    createdAt: any
+    updatedAt: any
+    name: string
+    expiresAt?: any | null
+    lastUsedAt?: any | null
+    revoked: boolean
+    organizationId?: string | null
+    scopes: Array<string>
+  }
+}
+
 export type ListApiTokensQueryVariables = Exact<{ [key: string]: never }>
 
 export type ListApiTokensQuery = {
   __typename?: 'Query'
   listApiTokens: Array<{
+    __typename?: 'ApiToken'
+    id: string
+    createdAt: any
+    updatedAt: any
+    name: string
+    expiresAt?: any | null
+    lastUsedAt?: any | null
+    revoked: boolean
+    organizationId?: string | null
+    scopes: Array<string>
+  }>
+}
+
+export type AdminApiTokensQueryVariables = Exact<{
+  userId: Scalars['String']['input']
+}>
+
+export type AdminApiTokensQuery = {
+  __typename?: 'Query'
+  adminApiTokens: Array<{
     __typename?: 'ApiToken'
     id: string
     createdAt: any
@@ -11535,97 +11275,6 @@ export const __AdminAddressDetailsFragmentDoc = {
     },
   ],
 } as unknown as DocumentNode<__AdminAddressDetailsFragment, unknown>
-export const __AdminApiTokenSummaryFragmentDoc = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminApiTokenSummaryFragment, unknown>
-export const __AdminApiTokenDetailsFragmentDoc = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenSummary' } },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminApiTokenDetailsFragment, unknown>
 export const __AdminAuditLogSummaryFragmentDoc = {
   kind: 'Document',
   definitions: [
@@ -14877,496 +14526,6 @@ export const __AdminAddressPagination = {
     },
   ],
 } as unknown as DocumentNode<__AdminAddressPaginationQuery, __AdminAddressPaginationQueryVariables>
-export const __AdminCreateApiToken = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'mutation',
-      name: { kind: 'Name', value: '__AdminCreateApiToken' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-          type: {
-            kind: 'NonNullType',
-            type: { kind: 'NamedType', name: { kind: 'Name', value: 'CreateApiTokenInput' } },
-          },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'createApiToken' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'input' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenDetails' } },
-              ],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenSummary' } },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminCreateApiTokenMutation, __AdminCreateApiTokenMutationVariables>
-export const __AdminDeleteApiToken = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'mutation',
-      name: { kind: 'Name', value: '__AdminDeleteApiToken' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-          type: {
-            kind: 'NonNullType',
-            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
-          },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'deleteApiToken' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'apiTokenId' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminDeleteApiTokenMutation, __AdminDeleteApiTokenMutationVariables>
-export const __AdminUpdateApiToken = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'mutation',
-      name: { kind: 'Name', value: '__AdminUpdateApiToken' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-          type: {
-            kind: 'NonNullType',
-            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
-          },
-        },
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-          type: {
-            kind: 'NonNullType',
-            type: { kind: 'NamedType', name: { kind: 'Name', value: 'UpdateApiTokenInput' } },
-          },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'updateApiToken' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'apiTokenId' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-              },
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'input' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenDetails' } },
-              ],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenSummary' } },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminUpdateApiTokenMutation, __AdminUpdateApiTokenMutationVariables>
-export const __AdminApiToken = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'query',
-      name: { kind: 'Name', value: '__AdminApiToken' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-          type: {
-            kind: 'NonNullType',
-            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
-          },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'apiToken' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'apiTokenId' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'apiTokenId' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenDetails' } },
-              ],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenSummary' } },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminApiTokenQuery, __AdminApiTokenQueryVariables>
-export const __AdminApiTokens = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'query',
-      name: { kind: 'Name', value: '__AdminApiTokens' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-          type: { kind: 'NamedType', name: { kind: 'Name', value: 'ListApiTokenInput' } },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'apiTokens' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'input' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: '__AdminApiTokenSummary' } },
-              ],
-            },
-          },
-          {
-            kind: 'Field',
-            alias: { kind: 'Name', value: 'counters' },
-            name: { kind: 'Name', value: 'apiTokensCount' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'input' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'CorePagingDetails' } },
-              ],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: '__AdminApiTokenSummary' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'userId' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'user' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-          {
-            kind: 'Field',
-            name: { kind: 'Name', value: 'organization' },
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [{ kind: 'Field', name: { kind: 'Name', value: 'id' } }],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: 'CorePagingDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'CorePaging' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'count' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'take' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'page' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'skip' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'total' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'filteredTotal' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'pages' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'hasNext' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'hasPrev' } },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<__AdminApiTokensQuery, __AdminApiTokensQueryVariables>
-export const __AdminApiTokenPagination = {
-  kind: 'Document',
-  definitions: [
-    {
-      kind: 'OperationDefinition',
-      operation: 'query',
-      name: { kind: 'Name', value: '__AdminApiTokenPagination' },
-      variableDefinitions: [
-        {
-          kind: 'VariableDefinition',
-          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-          type: { kind: 'NamedType', name: { kind: 'Name', value: 'ListApiTokenInput' } },
-        },
-      ],
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          {
-            kind: 'Field',
-            alias: { kind: 'Name', value: 'counters' },
-            name: { kind: 'Name', value: 'apiTokensCount' },
-            arguments: [
-              {
-                kind: 'Argument',
-                name: { kind: 'Name', value: 'input' },
-                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
-              },
-            ],
-            selectionSet: {
-              kind: 'SelectionSet',
-              selections: [
-                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'CorePagingDetails' } },
-              ],
-            },
-          },
-        ],
-      },
-    },
-    {
-      kind: 'FragmentDefinition',
-      name: { kind: 'Name', value: 'CorePagingDetails' },
-      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'CorePaging' } },
-      selectionSet: {
-        kind: 'SelectionSet',
-        selections: [
-          { kind: 'Field', name: { kind: 'Name', value: 'count' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'take' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'page' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'skip' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'total' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'filteredTotal' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'pages' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'hasNext' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'hasPrev' } },
-        ],
-      },
-    },
-  ],
-} as unknown as DocumentNode<
-  __AdminApiTokenPaginationQuery,
-  __AdminApiTokenPaginationQueryVariables
->
 export const __AdminCreateAuditLog = {
   kind: 'Document',
   definitions: [
@@ -27066,6 +26225,76 @@ export const MintAdminDataToken = {
     },
   ],
 } as unknown as DocumentNode<MintAdminDataTokenMutation, MintAdminDataTokenMutationVariables>
+export const AdminRevokeApiToken = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'AdminRevokeApiToken' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'tokenId' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'adminRevokeApiToken' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'tokenId' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'tokenId' } },
+              },
+            ],
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'ApiTokenDetails' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'ApiTokenList' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'ApiTokenDetails' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [{ kind: 'FragmentSpread', name: { kind: 'Name', value: 'ApiTokenList' } }],
+      },
+    },
+  ],
+} as unknown as DocumentNode<AdminRevokeApiTokenMutation, AdminRevokeApiTokenMutationVariables>
 export const ListApiTokens = {
   kind: 'Document',
   definitions: [
@@ -27110,6 +26339,67 @@ export const ListApiTokens = {
     },
   ],
 } as unknown as DocumentNode<ListApiTokensQuery, ListApiTokensQueryVariables>
+export const AdminApiTokens = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'query',
+      name: { kind: 'Name', value: 'AdminApiTokens' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'userId' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'adminApiTokens' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'userId' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'userId' } },
+              },
+            ],
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'ApiTokenList' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'ApiTokenList' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<AdminApiTokensQuery, AdminApiTokensQueryVariables>
 export const ExportUserData = {
   kind: 'Document',
   definitions: [

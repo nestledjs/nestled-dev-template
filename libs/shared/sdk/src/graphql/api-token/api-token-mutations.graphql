@@ -22,3 +22,10 @@ mutation MintAdminDataToken($input: MintAdminDataTokenInput!) {
     ...GeneratedApiToken
   }
 }
+
+# Superadmin only: revoke any user's token (generated CRUD has no ApiToken mutations).
+mutation AdminRevokeApiToken($tokenId: String!) {
+  adminRevokeApiToken(tokenId: $tokenId) {
+    ...ApiTokenDetails
+  }
+}
