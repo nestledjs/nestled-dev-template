@@ -56,7 +56,7 @@ export function createMcpModuleOptions(
     resolveBaseUrl: req => publicUrl.origin(req),
     tools: templateMcpTools(
       data as PrismaClient,
-      templateAdminDataTools(data, config.get<string>('JWT_SECRET') ?? process.env['JWT_SECRET']),
+      templateAdminDataTools(data, config.get<string>('JWT_SECRET')),
     ),
     oauth: new TemplateMcpHost(data, apiTokens, jwtService, config),
     // MCP_TOKEN_TTL_DAYS (default 90), read for each token issued.
