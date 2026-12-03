@@ -32,6 +32,7 @@ describe('AdminDataTokenResolver', () => {
   beforeEach(() => {
     service.mintAdminDataToken.mockClear()
     service.adminRevokeApiToken.mockClear()
+    service.listApiTokens.mockClear()
   })
 
   it('is guarded like generated CRUD: superadmin class gate plus the data-browser permission', () => {
@@ -83,7 +84,9 @@ describe('AdminDataTokenResolver', () => {
       scope: 'platform',
       permissions: ['platform.data-browser.manage'],
     })
-    await expect(resolver.adminRevokeApiToken(superadmin, 'token-9')).resolves.toMatchObject({
+    await expect(
+      resolver.adminRevokeApiToken(superadmin, context(), 'token-9'),
+    ).resolves.toMatchObject({
       revoked: true,
     })
     expect(service.adminRevokeApiToken).toHaveBeenCalledWith('admin-1', 'token-9')
@@ -94,7 +97,38 @@ describe('AdminDataTokenResolver', () => {
     expect(Reflect.getMetadata(ACCESS_POLICY_KEY, method)).toMatchObject({
       permissions: ['platform.data-browser.manage'],
     })
-    await expect(resolver.adminApiTokens('user-2')).resolves.toEqual([{ id: 'token-9' }])
+    await expect(resolver.adminApiTokens(superadmin, context(), 'user-2')).resolves.toEqual([
+      { id: 'token-9' },
+    ])
     expect(service.listApiTokens).toHaveBeenCalledWith('user-2')
+  })
+  describe.each([
+    [
+      'mintAdminDataToken',
+      (user: never, ctx: never) => resolver.mintAdminDataToken(user, ctx, { name: 'x' }),
+    ],
+    ['adminApiTokens', (user: never, ctx: never) => resolver.adminApiTokens(user, ctx, 'user-2')],
+    [
+      'adminRevokeApiToken',
+      (user: never, ctx: never) => resolver.adminRevokeApiToken(user, ctx, 'token-9'),
+    ],
+  ])('%s, from a signed-in session only', (_name, call) => {
+    const emulating = { id: 'admin-1', isSuperAdmin: true, isEmulating: true } as never
+
+    it('refuses API-token authentication, before the service', async () => {
+      await expect(call(superadmin, context({ apiTokenId: 'token-1' }))).rejects.toThrow(
+        /signed-in session, not an API token/,
+      )
+      expect(service.mintAdminDataToken).not.toHaveBeenCalled()
+      expect(service.listApiTokens).not.toHaveBeenCalled()
+      expect(service.adminRevokeApiToken).not.toHaveBeenCalled()
+    })
+
+    it('refuses while emulating, before the service', async () => {
+      await expect(call(emulating, context())).rejects.toThrow(/while emulating a user/)
+      expect(service.mintAdminDataToken).not.toHaveBeenCalled()
+      expect(service.listApiTokens).not.toHaveBeenCalled()
+      expect(service.adminRevokeApiToken).not.toHaveBeenCalled()
+    })
   })
 })

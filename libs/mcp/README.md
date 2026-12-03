@@ -402,7 +402,8 @@ What they cannot reach, whatever the policy says:
   `Email` and `Invite`, plus `policy.readOnlyModels`. `Email` and `Invite` are identity tables: a
   sign-in, password reset or OAuth link finds an account by any `Email` row, and a resent
   invitation mails its link to `Invite.email`, so writing either would let a token take over an
-  account or redirect an invitation.
+  account or redirect an invitation. These defaults match by model name only; an app's identity
+  table under another name needs `readOnlyModels`.
 - **Redacted fields** (never returned, filtered, sorted or written): any field whose name matches
   `password|passwd|secret|token|hash|salt|recovery|otp|api_key|private_key|credential`, plus
   `policy.redactFields`. `unredactFields` lifts only the name pattern for an exact `Model.field`.

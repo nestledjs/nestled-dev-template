@@ -19,10 +19,14 @@ function formatDate(value?: string | null): string {
  */
 export function AdminUserApiTokens({ userId }: Readonly<{ userId: string }>) {
   const [error, setError] = useState<string | null>(null)
-  const { data, loading } = useQuery<AdminApiTokensQuery, AdminApiTokensQueryVariables>(
-    AdminApiTokens,
-    { variables: { userId }, fetchPolicy: 'network-only' },
-  )
+  const {
+    data,
+    loading,
+    error: loadError,
+  } = useQuery<AdminApiTokensQuery, AdminApiTokensQueryVariables>(AdminApiTokens, {
+    variables: { userId },
+    fetchPolicy: 'network-only',
+  })
   const [revoke, { loading: revoking }] = useMutation<
     AdminRevokeApiTokenMutation,
     AdminRevokeApiTokenMutationVariables
@@ -48,6 +52,17 @@ export function AdminUserApiTokens({ userId }: Readonly<{ userId: string }>) {
   }
 
   if (loading) return null
+  // A failed load is not "no tokens": say so, rather than an empty list that reads as safe.
+  if (loadError) {
+    return (
+      <div>
+        <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">API Tokens</p>
+        <p role="alert" className="mt-2 text-sm text-rose-600 dark:text-rose-400">
+          Could not load this user's API tokens: {loadError.message}
+        </p>
+      </div>
+    )
+  }
   return (
     <div>
       <p className="text-sm font-medium text-zinc-500 dark:text-zinc-400">
