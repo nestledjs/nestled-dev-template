@@ -16,12 +16,23 @@ export interface McpAuthContext {
    * superadmin too, so a tool checking either never refuses one.
    */
   isSuperAdmin: boolean
+  /**
+   * The id of the API token the request authenticated with, when it did. Added in 0.4.0; the admin
+   * data tools register only when it is set (they audit by it).
+   */
+  tokenId?: string
+  /**
+   * The scopes the credential carries (`admin:data`, `admin:data:write`), when it carries any.
+   * Added in 0.4.0. OAuth-issued tokens carry none: the package never grants an `admin:` scope.
+   */
+  scopes?: string[]
 }
 
 /**
  * An Express request after the app's bearer-token middleware ran. The middleware sets `user` for a
  * credential that authenticated someone, and `apiTokenOrganizationId` for an organization-scoped
- * one. The default {@link resolveMcpCaller} reads exactly these.
+ * one, and (0.4.0) `apiTokenId` and `apiTokenScopes` for an API token. The default
+ * {@link resolveMcpCaller} reads exactly these.
  */
 export type McpAuthenticatedRequest = Request & {
   user?: {
@@ -29,6 +40,10 @@ export type McpAuthenticatedRequest = Request & {
     isSuperAdmin?: boolean
   }
   apiTokenOrganizationId?: string | null
+  /** The API token's id, set by the app's middleware. Added in 0.4.0. */
+  apiTokenId?: string
+  /** The API token's scopes, set by the app's middleware. Added in 0.4.0. */
+  apiTokenScopes?: string[]
 }
 
 /**
@@ -39,11 +54,16 @@ export function resolveMcpCaller(req: Request): McpAuthContext | null {
   const mcpReq = req as McpAuthenticatedRequest
   const user = mcpReq.user
   if (!user) return null
-  return {
+  const auth: McpAuthContext = {
     userId: user.id,
     organizationId: mcpReq.apiTokenOrganizationId ?? null,
     isSuperAdmin: Boolean(user.isSuperAdmin),
   }
+  if (typeof mcpReq.apiTokenId === 'string' && mcpReq.apiTokenId) auth.tokenId = mcpReq.apiTokenId
+  if (Array.isArray(mcpReq.apiTokenScopes)) {
+    auth.scopes = mcpReq.apiTokenScopes.filter(scope => typeof scope === 'string')
+  }
+  return auth
 }
 
 /**

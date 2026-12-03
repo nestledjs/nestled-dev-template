@@ -24,6 +24,7 @@ import {
 } from './mcp-oauth.service'
 import type { McpSessionClaims } from './mcp-options'
 import { McpRegistrationError } from './mcp-registration'
+import { stripReservedScopes } from './admin-data/admin-data.scopes'
 import { mcpClientIp, oauthRateLimitedBody, sendOAuthRateLimited } from './mcp-oauth-rate-limit'
 import { setProtectedResourceHeaders } from './mcp-protected-resource'
 
@@ -291,7 +292,9 @@ export class McpOAuthController {
       redirectUri,
       state: state ?? null,
       codeChallenge: query.code_challenge,
-      scope: scope ?? 'openid',
+      // An `admin:` scope is never granted through OAuth consent (0.4.0): dropped before it is
+      // stored, so the consent page, the code and the token never carry it.
+      scope: stripReservedScopes(scope),
       requestedOrganizationId: orgId ?? null,
       issuer: mcpBase,
       resource: checked.resource,
@@ -650,12 +653,14 @@ export class McpOAuthController {
       clientName: authCode.clientId,
       kind: 'registered' as const,
     }
+    // Dropped again here, for a code stored before 0.4.0 (or by a store that kept it).
+    const scope = stripReservedScopes(authCode.scope)
     const { token: accessToken, expiresAt } = await this.oauth.createAccessToken(
       authCode.userId,
       authCode.organizationId,
       authCode.authGeneration,
       boundResource,
-      { client: tokenClient, scope: authCode.scope },
+      { client: tokenClient, scope },
     )
     this.logger.log(
       `MCP OAuth token issued for user ${authCode.userId} org=${authCode.organizationId}`,
@@ -666,7 +671,7 @@ export class McpOAuthController {
       token_type: 'bearer',
       // Without this a finite credential reads to the client as a surprise 401.
       expires_in: Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000)),
-      scope: authCode.scope,
+      scope,
     })
   }
 

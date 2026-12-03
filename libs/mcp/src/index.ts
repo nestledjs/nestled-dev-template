@@ -27,3 +27,46 @@ export {
   type RedirectUriPolicy,
 } from './lib/mcp-client-metadata'
 export * from './lib/mcp-strict-tool'
+export * from './lib/admin-data/admin-data.types'
+export * from './lib/admin-data/admin-data.scopes'
+export {
+  buildAdminDataCatalog,
+  deleteEffects,
+  resolveAdminDataLimits,
+  MCP_ADMIN_DATA_DEFAULT_LIMITS,
+  MCP_ADMIN_DATA_HIDDEN_MODELS,
+  MCP_ADMIN_DATA_MAX_BULK_ROW_CEILING,
+  MCP_ADMIN_DATA_READ_ONLY_MODELS,
+  MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN,
+  type AdminDataCatalog,
+  type AdminDataField,
+  type AdminDataModel,
+  type AdminDataRelation,
+} from './lib/admin-data/admin-data.catalog'
+export {
+  McpAdminDataInputError,
+  MCP_ADMIN_DATA_MAX_LIST_VALUES,
+  MCP_ADMIN_DATA_MAX_WHERE_BYTES,
+  sanitizeWhere,
+} from './lib/admin-data/admin-data.where'
+export {
+  coerceId,
+  sanitizeOrderBy,
+  sanitizeSelect,
+  sanitizeWriteData,
+  serializeRow,
+} from './lib/admin-data/admin-data.input'
+export {
+  canonicalHash,
+  canonicalJson,
+  signConfirm,
+  verifyConfirm,
+  type McpAdminConfirmClaims,
+  type McpAdminConfirmFailure,
+} from './lib/admin-data/admin-data.confirm'
+export {
+  createMcpAdminDataTools,
+  mcpAdminDataAccess,
+  MCP_ADMIN_DATA_READ_TOOLS,
+  MCP_ADMIN_DATA_WRITE_TOOLS,
+} from './lib/admin-data/admin-data.tools'
