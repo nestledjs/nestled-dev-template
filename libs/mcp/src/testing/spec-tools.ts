@@ -4,7 +4,7 @@
  * specs that moved here keep their expectations. The template's real tools are covered by their
  * own specs in libs/api/custom.
  */
-import { z } from 'zod-v4'
+import { z } from 'zod'
 import type { McpToolRegistrar } from '../lib/mcp-options'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mocks of an app's Prisma client */
