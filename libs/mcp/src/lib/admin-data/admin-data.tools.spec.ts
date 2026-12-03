@@ -387,6 +387,67 @@ describe('createMcpAdminDataTools', () => {
       ).toMatch(/No User with id nope/)
     })
 
+    it('refuses every write to Email: an added address would take over its account', async () => {
+      const email = {
+        name: 'Email',
+        modelPropertyName: 'email',
+        fields: [
+          { name: 'id', kind: 'scalar', type: 'String', isId: true, hasDefaultValue: true },
+          { name: 'email', kind: 'scalar', type: 'String', isUnique: true },
+          { name: 'userId', kind: 'scalar', type: 'String', isOptional: true, isReadOnly: true },
+          {
+            name: 'user',
+            kind: 'object',
+            type: 'User',
+            isOptional: true,
+            relationFromFields: ['userId'],
+            relationToFields: ['id'],
+          },
+        ],
+      }
+      const { connect, client, audits } = setup({ models: [...SPEC_MODELS, email] })
+      const session = await connect()
+      const calls: [string, Record<string, unknown>][] = [
+        [
+          'data_create',
+          { model: 'Email', data: { email: 'attacker@example.com', userId: 'u-0000' } },
+        ],
+        ['data_update', { model: 'Email', id: 'e-1', data: { userId: 'u-0000' } }],
+        ['data_delete', { model: 'Email', id: 'e-1' }],
+        [
+          'data_update_many',
+          { model: 'Email', where: { userId: 'u-0001' }, data: { userId: 'u-0000' }, dryRun: true },
+        ],
+        ['data_delete_many', { model: 'Email', where: { userId: 'u-0001' }, dryRun: true }],
+      ]
+      for (const [tool, args] of calls) {
+        const result = await session.call(tool, args)
+        expect(result.isError).toBe(true)
+        // Refused by the tool's own input schema: Email is not one of the writable models.
+        expect(result.text).toMatch(/model must be equal to one of the allowed values/)
+      }
+      const tools = await session.tools()
+      for (const name of [
+        'data_create',
+        'data_update',
+        'data_delete',
+        'data_update_many',
+        'data_delete_many',
+      ]) {
+        const tool = tools.find((t: { name: string }) => t.name === name)
+        expect(tool.inputSchema.properties.model.enum).not.toContain('Email')
+      }
+      expect(
+        tools.find((t: { name: string }) => t.name === 'data_list').inputSchema.properties.model
+          .enum,
+      ).toContain('Email')
+      expect(client.$transaction).not.toHaveBeenCalled()
+      expect(audits).toHaveLength(0)
+      // Still listed, as a read-only model.
+      const models = await session.call('data_models', {})
+      expect(JSON.stringify(models.json)).toContain('Email')
+    })
+
     it('deletes, lists the cascades and audits the readable before values', async () => {
       const { connect, client, audits } = setup()
       const session = await connect()

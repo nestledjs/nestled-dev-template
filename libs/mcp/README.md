@@ -399,7 +399,10 @@ What they cannot reach, whatever the policy says:
   password history, the MCP OAuth tables and the platform role tables, plus `policy.hiddenModels`,
   and any model without a single `id` field.
 - **Read-only models**: `ApiToken`, `AuditLog`, `OAuthAccount`, `SecurityEvent`, `LoginAttempt`,
-  plus `policy.readOnlyModels`.
+  `Email` and `Invite`, plus `policy.readOnlyModels`. `Email` and `Invite` are identity tables: a
+  sign-in, password reset or OAuth link finds an account by any `Email` row, and a resent
+  invitation mails its link to `Invite.email`, so writing either would let a token take over an
+  account or redirect an invitation.
 - **Redacted fields** (never returned, filtered, sorted or written): any field whose name matches
   `password|passwd|secret|token|hash|salt|recovery|otp|api_key|private_key|credential`, plus
   `policy.redactFields`. `unredactFields` lifts only the name pattern for an exact `Model.field`.
@@ -420,9 +423,15 @@ second call re-reads the ids, refuses if they changed, writes only those ids and
 count differs, with one audit record per row sharing a `batchId`. Over `bulkRowCeiling` the dry
 run refuses.
 
-The app must review its own schema for credential-bearing models or fields the default name
-pattern misses (a webhook signing key stored as `signingKey`, a column of OAuth refresh values
-named `refresh`) and add them to `policy`.
+The app must review its own schema and add to `policy`:
+
+- **`readOnlyModels`: every table that proves identity or receives an auth link or code**, that
+  is anything a sign-in, password reset, invitation, magic link, email or phone verification,
+  2FA or account-linking flow looks a person up by (an alternate-email or username table, a phone
+  number used for SMS codes, a pending-signup or verification-request table, an SSO identity
+  mapping). Writing such a row is an account takeover, whatever its fields are called.
+- **`hiddenModels` or `redactFields`: credentials the default name pattern misses** (a webhook
+  signing key stored as `signingKey`, a column of OAuth refresh values named `refresh`).
 
 ### `McpAuthContext`
 

@@ -119,9 +119,20 @@ verification:
 
 agentHints:
   - >-
+    Identity tables first. Add to `TEMPLATE_ADMIN_DATA_POLICY.readOnlyModels` (admin-data.ts) every
+    table of the project's own that proves identity or receives an auth link or code: anything a
+    sign-in, password reset, invitation, magic link, email or phone verification, 2FA or
+    account-linking flow looks a person up by (an alternate-email or username table, a phone number
+    used for SMS codes, a pending-signup or verification table, an SSO identity mapping). Writing
+    such a row is an account takeover however its fields are named: an extra Email row on a
+    superadmin, followed by a password reset, is a superadmin web session. The package already makes
+    the template's Email and Invite read-only. Grep the auth, invitation and OAuth services for every
+    `findFirst`/`findUnique` they do on a non-User model and list each one in the ledger with your
+    decision.
+  - >-
     Review the project's own schema before enabling the tools. The package hides sessions, password
     history, the MCP OAuth and platform role tables, makes ApiToken, AuditLog, OAuthAccount,
-    SecurityEvent and LoginAttempt read-only, and redacts fields named like a password, secret,
+    SecurityEvent, LoginAttempt, Email and Invite read-only, and redacts fields named like a password, secret,
     token, hash, salt, recovery code, OTP, API key, private key or credential. Add to
     `TEMPLATE_ADMIN_DATA_POLICY` (admin-data.ts) every model or field that holds a credential or
     secret under another name (a webhook signing key, a stored refresh value, an integration's

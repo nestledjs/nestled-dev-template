@@ -43,7 +43,16 @@ describe('buildAdminDataCatalog', () => {
   })
 
   it('keeps the default read-only models read-only and adds the policy ones', () => {
-    const names = ['ApiToken', 'AuditLog', 'OAuthAccount', 'SecurityEvent', 'LoginAttempt', 'Plan']
+    const names = [
+      'ApiToken',
+      'AuditLog',
+      'OAuthAccount',
+      'SecurityEvent',
+      'LoginAttempt',
+      'Email',
+      'Invite',
+      'Plan',
+    ]
     const built = buildAdminDataCatalog(
       names.map(name => model(name)),
       {
@@ -51,6 +60,21 @@ describe('buildAdminDataCatalog', () => {
       },
     )
     for (const name of names) expect(built.models.get(name)?.access).toBe('read-only')
+  })
+
+  it('keeps Email and Invite read-only whatever the policy says', () => {
+    // There is no policy key that makes a model writable; unredacting its fields does not either.
+    const built = buildAdminDataCatalog([model('Email'), model('Invite')], {
+      readOnlyModels: [],
+      hiddenModels: [],
+      unredactFields: ['Email.id', 'Invite.id'],
+    } as never)
+    expect(built.models.get('Email')?.access).toBe('read-only')
+    expect(built.models.get('Invite')?.access).toBe('read-only')
+    for (const name of ['Email', 'Invite']) {
+      const fields = [...built.models.get(name)!.fields.values()]
+      expect(fields.some(field => field.writableOnCreate || field.writableOnUpdate)).toBe(false)
+    }
   })
 
   it('adds the policy hidden models, with a prefix wildcard', () => {
