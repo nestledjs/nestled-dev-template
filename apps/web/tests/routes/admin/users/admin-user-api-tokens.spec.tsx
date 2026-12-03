@@ -74,4 +74,11 @@ describe('AdminUserApiTokens', () => {
     await userEvent.click(screen.getAllByRole('button', { name: 'Revoke' })[0])
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/already revoked/))
   })
+  it('shows a failed load as an error, never as "No API tokens."', () => {
+    mockUseQuery.mockReturnValue({ data: undefined, loading: false, error: new Error('Forbidden') })
+    render(<AdminUserApiTokens userId="user-2" />)
+    expect(screen.getByRole('alert').textContent).toMatch(/Could not load .*Forbidden/)
+    expect(screen.queryByText('No API tokens.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+  })
 })

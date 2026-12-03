@@ -160,7 +160,11 @@ agentHints:
     used for SMS codes, a pending-signup or verification table, an SSO identity mapping). Writing
     such a row is an account takeover however its fields are named: an extra Email row on a
     superadmin, followed by a password reset, is a superadmin web session. The package already makes
-    the template's Email and Invite read-only. Grep the auth, invitation and OAuth services for every
+    the template's Email and Invite read-only, but those defaults match by model NAME only: a
+    project whose identity table is called anything else (`UserEmail`, `EmailAddress`,
+    `Invitation`, `Identity`...) gets no protection from them. Add every such table, and every
+    table a sign-in, password reset, invitation, verification or 2FA flow reads, to
+    `readOnlyModels` yourself. Grep the auth, invitation and OAuth services for every
     `findFirst`/`findUnique` they do on a non-User model and list each one in the ledger with your
     decision.
   - >-
