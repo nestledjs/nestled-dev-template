@@ -1,10 +1,15 @@
-import { Injectable, BadRequestException, ForbiddenException, Logger } from '@nestjs/common'
+import {
+  Injectable,
+  BadRequestException,
+  ForbiddenException,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common'
 import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
 import { SecurityEventsService } from '../security/security-events.service'
 import { randomBytes, createHash } from 'node:crypto'
 import { MCP_ADMIN_DATA_SCOPE, MCP_ADMIN_DATA_WRITE_SCOPE } from '@nestledjs/mcp'
-import { GenerateApiTokenInput, RotateApiTokenInput, GenerateApiTokenOutput } from './dto'
-import { ApiToken } from '@nestled-template/api/core/models'
+import { GenerateApiTokenInput, RotateApiTokenInput, GenerateApiTokenOutput, ApiToken } from './dto'
 
 /** How long an admin data token lives when the request does not say, and at most. */
 export const ADMIN_DATA_TOKEN_DEFAULT_DAYS = 30
@@ -178,6 +183,30 @@ export class ApiTokensService {
       where: { userId },
       orderBy: { createdAt: 'desc' },
     })
+  }
+
+  /**
+   * A platform superadmin revokes any user's token (ApiToken has no generated CRUD). One
+   * way only: nothing un-revokes a token. Recorded as the owner's API_TOKEN_REVOKED event, naming
+   * the admin who did it.
+   */
+  async adminRevokeApiToken(adminId: string, tokenId: string): Promise<ApiToken> {
+    const token = await this.data.apiToken.findUnique({ where: { id: tokenId } })
+    if (!token) {
+      throw new NotFoundException('API token not found')
+    }
+    if (token.revoked) {
+      throw new BadRequestException('API token is already revoked')
+    }
+    const revokedToken = await this.data.apiToken.update({
+      where: { id: tokenId },
+      data: { revoked: true },
+    })
+    await this.securityEvents.logEvent(token.userId, 'API_TOKEN_REVOKED', {
+      metadata: { tokenId, tokenName: token.name, revokedBy: adminId },
+    })
+    this.logger.log(`API token ${tokenId} of user ${token.userId} revoked by admin ${adminId}`)
+    return revokedToken
   }
 
   /**

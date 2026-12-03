@@ -82,10 +82,9 @@ describe('the template admin data tools', () => {
       readable: true,
       writableOnUpdate: false,
     })
-    const token = catalog.models.get('ApiToken')!
-    expect(token.access).toBe('read-only')
-    expect(token.fields.has('tokenHash')).toBe(false)
-    expect(token.fields.get('scopes')).toMatchObject({ readable: true, writableOnCreate: false })
+    // ApiToken is @skipCrud: not in the catalog at all, nor reachable from User.
+    expect(catalog.models.has('ApiToken')).toBe(false)
+    expect(user.fields.has('apiTokens')).toBe(false)
     expect(catalog.models.get('AuditLog')!.access).toBe('read-only')
     expect(catalog.models.get('SecurityEvent')!.access).toBe('read-only')
     // Sign-in, reset and OAuth find a user by any Email row, and an invitation's resend mails

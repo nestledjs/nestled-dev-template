@@ -86,7 +86,12 @@ refuses a request authenticated with an API token or made while emulating a user
 - has scope `admin:data`, plus `admin:data:write` when `write` is true;
 - is user-wide (no organization), expires in `expiresInDays` (default 30, at most 90), and is
   bound to this API's `/api/mcp`: every other route refuses it with `403`;
-- cannot be rotated (revoke it and mint another); creating it is a security event.
+- cannot be rotated (revoke it and mint another); creating it is a security event;
+- cannot be extended, reassigned, re-scoped or un-revoked anywhere: `ApiToken` is `@skipCrud`,
+  so neither the admin data browser nor these data tools list or change tokens. A superadmin lists
+  a user's tokens with `adminApiTokens(userId)` and revokes any of them with
+  `adminRevokeApiToken(tokenId)` (the API Tokens panel in the admin user details); revocation is
+  logged as the owner's `API_TOKEN_REVOKED` event.
 
 Add it to an MCP client as a bearer header, for example `.mcp.json` for Claude Code:
 

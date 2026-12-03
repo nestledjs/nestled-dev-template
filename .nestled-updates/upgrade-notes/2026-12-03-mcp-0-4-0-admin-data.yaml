@@ -69,6 +69,22 @@ intent: >
   labelled in the list. The SDK gains the `MintAdminDataToken` mutation and `scopes` on
   `ApiTokenList`.
 
+  8. ApiToken leaves generated CRUD (a behaviour change). The model is now `/// @skipCrud` (and
+  `userId`, `expiresAt`, `revoked`, `organizationId`, `lastUsedAt` are `/// @crudReadOnly` as well,
+  should CRUD ever return), so the admin data browser and the MCP data tools no longer list or
+  change tokens. Through generated `updateApiToken` a superadmin session could extend a token past
+  its lifetime, un-revoke it, hand it to another user (whose identity it then carries, with its
+  writes audited under that user), widen an organization-scoped token to user-wide, or rewrite its
+  last use; `apiTokensIds` on the User and Organization inputs could reassign tokens too. Generated
+  create never worked for ApiToken (no `tokenHash`), and with the owner read-only it would not
+  compile, so `@crudReadOnly` alone is not enough with generators 4.0.0. The GraphQL `ApiToken` type
+  is now hand-written (`api-tokens/dto/api-token.output.ts`, same name and fields, plus `scopes`;
+  it loses the `user` and `organization` relation fields), and the generated `ApiToken` model class
+  and `__admin/api-token` SDK documents are gone. Superadmins get `adminApiTokens(userId)` and
+  `adminRevokeApiToken(tokenId)` (generated CRUD's guards; revocation is one way and logged as the
+  owner's `API_TOKEN_REVOKED` with `revokedBy`), used by an API Tokens panel in the admin user
+  details. Regenerate CRUD, models, SDK and the API schema; no migration (annotations only).
+
 why: >
   Operators reached production data through public database proxies to inspect and repair it,
   which exposes the database to the internet and records nothing. MCP data tools on the API keep
@@ -81,6 +97,15 @@ affectedPaths:
   - libs/api/custom/src/lib/plugins/api-tokens/api-tokens.service.ts
   - libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.resolver.ts
   - libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.module.ts
+  - libs/api/custom/src/lib/plugins/api-tokens/dto/api-token.output.ts
+  - libs/api/generated-crud/data-access/src/lib/dto/index.ts
+  - libs/api/generated-crud/data-access/src/lib/api-crud-data-access.service.ts
+  - libs/api/generated-crud/feature/src/lib/api-token.resolver.ts
+  - libs/api/core/models/src/lib/models/models.ts
+  - libs/shared/sdk/src/graphql/api-token/api-token-queries.graphql
+  - apps/web/app/routes/admin/users/_index.tsx
+  - apps/web/app/routes/admin/users/_admin-user-api-tokens.tsx
+  - api-schema.graphql
   - libs/api/custom/src/lib/plugins/api-tokens/dto/mint-admin-data-token.input.ts
   - libs/api/custom/src/lib/middleware/api-token-auth.middleware.ts
   - libs/api/custom/src/lib/plugins/auth/strategies/jwt.strategy.ts
@@ -118,6 +143,15 @@ verification:
     MCP OAuth token list no data_ tools.
 
 agentHints:
+  - >-
+    ApiToken leaves generated CRUD. Import `ApiToken` from the api-tokens plugin (`./dto`), not from
+    core models, wherever the project's own code used the generated class. If the project's admin UI,
+    scripts or GraphQL documents used `createApiToken`/`updateApiToken`/`deleteApiToken`, the
+    `__admin` ApiToken documents, `apiTokensIds`, or `ApiToken.user`/`ApiToken.organization`, move
+    listing to `adminApiTokens(userId)` and revocation to `adminRevokeApiToken`; there is
+    deliberately no replacement for extending, reassigning, re-scoping or un-revoking. A project
+    whose ApiToken has more fields keeps them out of the hand-written type unless they are safe to
+    show, and never exposes the hash, auth generation or resource.
   - >-
     Identity tables first. Add to `TEMPLATE_ADMIN_DATA_POLICY.readOnlyModels` (admin-data.ts) every
     table of the project's own that proves identity or receives an auth link or code: anything a

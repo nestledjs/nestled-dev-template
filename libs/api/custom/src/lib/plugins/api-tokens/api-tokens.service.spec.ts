@@ -780,4 +780,34 @@ describe('ApiTokensService', () => {
       })
     })
   })
+  describe('adminRevokeApiToken', () => {
+    it("revokes any user's token and records it as the owner's event, naming the admin", async () => {
+      mockData.apiToken.findUnique.mockResolvedValue({
+        id: 'token-9',
+        userId: 'user-2',
+        name: 'CI',
+        revoked: false,
+      })
+      mockData.apiToken.update.mockResolvedValue({ id: 'token-9', revoked: true })
+
+      await expect(service.adminRevokeApiToken('admin-1', 'token-9')).resolves.toMatchObject({
+        revoked: true,
+      })
+      expect(mockData.apiToken.update).toHaveBeenCalledWith({
+        where: { id: 'token-9' },
+        data: { revoked: true },
+      })
+      expect(mockSecurityEvents.logEvent).toHaveBeenCalledWith('user-2', 'API_TOKEN_REVOKED', {
+        metadata: { tokenId: 'token-9', tokenName: 'CI', revokedBy: 'admin-1' },
+      })
+    })
+
+    it('refuses an unknown or already revoked token, writing nothing', async () => {
+      mockData.apiToken.findUnique.mockResolvedValueOnce(null)
+      await expect(service.adminRevokeApiToken('admin-1', 'nope')).rejects.toThrow(/not found/)
+      mockData.apiToken.findUnique.mockResolvedValueOnce({ id: 't', userId: 'u', revoked: true })
+      await expect(service.adminRevokeApiToken('admin-1', 't')).rejects.toThrow(/already revoked/)
+      expect(mockData.apiToken.update).not.toHaveBeenCalled()
+    })
+  })
 })

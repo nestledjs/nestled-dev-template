@@ -126,7 +126,7 @@ type Table = Map<string, Record<string, any>>
 function matches(row: Record<string, any>, where: Record<string, any> | undefined): boolean {
   if (!where) return true
   return Object.entries(where).every(([key, value]) => {
-    if (key === 'AND') return (value as any[]).every(w => matches(row, w))
+    if (key === 'AND') return (value as Record<string, any>[]).every(w => matches(row, w))
     if (value && typeof value === 'object' && 'in' in value) return value.in.includes(row[key])
     if (value && typeof value === 'object') return true
     return row[key] === value
@@ -251,7 +251,7 @@ export async function connectTools(registrar: McpToolRegistrar, auth: McpAuthCon
   })
   let requestId = 1
   const request = async (method: string, params: unknown): Promise<any> =>
-    (await transport.handleBody({ jsonrpc: '2.0', id: requestId++, method, params })) as any
+    transport.handleBody({ jsonrpc: '2.0', id: requestId++, method, params })
   return {
     async list(): Promise<string[]> {
       const response = await request('tools/list', {})

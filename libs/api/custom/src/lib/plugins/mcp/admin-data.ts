@@ -2,7 +2,6 @@ import { hkdfSync } from 'node:crypto'
 import {
   createMcpAdminDataTools,
   type McpAdminAuditRecord,
-  type McpAdminDataClient,
   type McpAdminDataPolicy,
   type McpToolRegistrar,
 } from '@nestledjs/mcp'
@@ -72,7 +71,7 @@ export function templateAdminDataTools(
   const logger = new Logger('McpAdminData')
   return createMcpAdminDataTools({
     models: DATABASE_MODELS,
-    client: data as unknown as McpAdminDataClient,
+    client: data,
     isPlatformSuperAdmin: async userId => {
       const user = await data.user.findUnique({
         where: { id: userId },

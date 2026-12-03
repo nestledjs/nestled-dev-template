@@ -9,7 +9,11 @@ import {
 import { AdminDataTokenResolver } from './admin-data-token.resolver'
 
 describe('AdminDataTokenResolver', () => {
-  const service = { mintAdminDataToken: jest.fn().mockResolvedValue({ token: 't' }) }
+  const service = {
+    mintAdminDataToken: jest.fn().mockResolvedValue({ token: 't' }),
+    adminRevokeApiToken: jest.fn().mockResolvedValue({ id: 'token-9', revoked: true }),
+    listApiTokens: jest.fn().mockResolvedValue([{ id: 'token-9' }]),
+  }
   const config = {
     get: jest.fn((key: string) => (key === 'apiUrl' ? 'https://api.example.com' : undefined)),
   }
@@ -25,7 +29,10 @@ describe('AdminDataTokenResolver', () => {
       },
     }) as never
 
-  beforeEach(() => service.mintAdminDataToken.mockClear())
+  beforeEach(() => {
+    service.mintAdminDataToken.mockClear()
+    service.adminRevokeApiToken.mockClear()
+  })
 
   it('is guarded like generated CRUD: superadmin class gate plus the data-browser permission', () => {
     expect(Reflect.getMetadata(GUARDS_METADATA, AdminDataTokenResolver)).toContain(
@@ -68,5 +75,26 @@ describe('AdminDataTokenResolver', () => {
       /emulating/,
     )
     expect(service.mintAdminDataToken).not.toHaveBeenCalled()
+  })
+  it('adminRevokeApiToken: same superadmin and data-browser guards, revoking as the session user', async () => {
+    const method = AdminDataTokenResolver.prototype.adminRevokeApiToken
+    expect(Reflect.getMetadata(GUARDS_METADATA, method)).toContain(AccessPolicyGuard)
+    expect(Reflect.getMetadata(ACCESS_POLICY_KEY, method)).toMatchObject({
+      scope: 'platform',
+      permissions: ['platform.data-browser.manage'],
+    })
+    await expect(resolver.adminRevokeApiToken(superadmin, 'token-9')).resolves.toMatchObject({
+      revoked: true,
+    })
+    expect(service.adminRevokeApiToken).toHaveBeenCalledWith('admin-1', 'token-9')
+  })
+  it("adminApiTokens: same guards, any user's tokens", async () => {
+    const method = AdminDataTokenResolver.prototype.adminApiTokens
+    expect(Reflect.getMetadata(GUARDS_METADATA, method)).toContain(AccessPolicyGuard)
+    expect(Reflect.getMetadata(ACCESS_POLICY_KEY, method)).toMatchObject({
+      permissions: ['platform.data-browser.manage'],
+    })
+    await expect(resolver.adminApiTokens('user-2')).resolves.toEqual([{ id: 'token-9' }])
+    expect(service.listApiTokens).toHaveBeenCalledWith('user-2')
   })
 })
