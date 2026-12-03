@@ -27,7 +27,7 @@ This package requires a Nestled framework project with:
 
 - **Apollo Client v4+** for GraphQL operations
 - **React Router v7+** for routing
-- **@nestledjs/forms 0.8+** for form generation
+- **@nestledjs/forms 0.9 or 0.10** for form generation
 - **Prisma** for database models
 - **Generated GraphQL SDK** with admin CRUD operations
 - **A form theme** compatible with `@nestledjs/forms`
@@ -37,8 +37,8 @@ This package requires a Nestled framework project with:
 ```json
 {
   "@apollo/client": "^4.0.0",
-  "@nestledjs/forms": "0.8.0",
-  "@nestledjs/forms-core": "0.8.0",
+  "@nestledjs/forms": "^0.9.0 || ^0.10.0",
+  "@nestledjs/forms-core": "^0.9.0 || ^0.10.0",
   "react": "^19.0.0",
   "react-router": "^7.0.0"
 }
