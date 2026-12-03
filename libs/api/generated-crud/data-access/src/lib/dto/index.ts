@@ -4676,6 +4676,9 @@ export class ListApiTokenInput extends CorePagingInput {
 
   @Field({ nullable: true })
   organizationId?: string
+
+  @Field(() => [String], { nullable: true })
+  scopes?: string[]
 }
 
 @InputType()

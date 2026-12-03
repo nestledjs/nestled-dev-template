@@ -1,0 +1,340 @@
+import type {
+  McpAdminDataLimits,
+  McpAdminDataPolicy,
+  McpAdminDataResolvedLimits,
+  McpDataField,
+  McpDataModel,
+} from './admin-data.types'
+
+/**
+ * Models the data tools never show, read or write, whatever the app's policy says. Credentials,
+ * sessions, OAuth state and the platform role grants. A trailing `*` matches a name prefix.
+ */
+export const MCP_ADMIN_DATA_HIDDEN_MODELS: readonly string[] = Object.freeze([
+  'UserSession',
+  'Session',
+  'PasswordHistory',
+  'McpOAuthClient',
+  'McpOAuthCode',
+  'McpOAuthPendingAuthorization',
+  'PlatformRole*',
+  'PlatformPermission',
+])
+
+/** Models the data tools may read but never write, whatever the app's policy says. */
+export const MCP_ADMIN_DATA_READ_ONLY_MODELS: readonly string[] = Object.freeze([
+  'ApiToken',
+  'AuditLog',
+  'OAuthAccount',
+  'SecurityEvent',
+  'LoginAttempt',
+])
+
+/**
+ * Scalar field names that are redacted (never returned, filtered or written) unless the app lifts
+ * one by name with `unredactFields`.
+ */
+export const MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN =
+  /(password|passwd|secret|token|hash|salt|recovery|otp|api_?key|private_?key|credential)/i
+
+/** Fields never written, on any model. */
+const NEVER_WRITTEN_FIELDS = new Set(['updatedAt'])
+
+export const MCP_ADMIN_DATA_DEFAULT_LIMITS: McpAdminDataResolvedLimits = Object.freeze({
+  maxTake: 100,
+  bulkRowCeiling: 1000,
+  wideModelFields: 30,
+  confirmTtlSeconds: 300,
+  maxRelationHops: 3,
+  maxWhereNodes: 200,
+})
+
+/** The ceiling `bulkRowCeiling` may be raised to. */
+export const MCP_ADMIN_DATA_MAX_BULK_ROW_CEILING = 10_000
+
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const PROPERTY_NAME = /^[A-Za-z_$][\w$]*$/
+
+/** Whether `key` may name a property on an object the tools build (never a prototype key). */
+export function isSafeKey(key: string): boolean {
+  return !UNSAFE_KEYS.has(key)
+}
+
+/** A relation field's link to another model. */
+export interface AdminDataRelation {
+  target: string
+  toMany: boolean
+  /** The scalars on THIS model holding the key (empty on the side without the foreign key). */
+  fromFields: string[]
+  onDelete?: string
+}
+
+/** One field as the tools treat it. */
+export interface AdminDataField {
+  name: string
+  type: string
+  kind: 'scalar' | 'enum' | 'object' | 'unsupported'
+  isList: boolean
+  isOptional: boolean
+  isId: boolean
+  isUnique: boolean
+  /** Set on relation fields. */
+  relation?: AdminDataRelation
+  /** A scalar holding a foreign key: the relation it belongs to. */
+  foreignKeyOf?: string
+  /** Returned by reads. Scalars and enums only, never a redacted field. */
+  readable: boolean
+  redacted: boolean
+  /** Usable in `where`: a readable non-Json scalar, or a relation into a visible model. */
+  filterable: boolean
+  writableOnCreate: boolean
+  writableOnUpdate: boolean
+}
+
+export interface AdminDataModel {
+  name: string
+  property: string
+  access: 'read-only' | 'writable'
+  fields: Map<string, AdminDataField>
+  idField: AdminDataField
+  /** Readable scalar and enum fields, in schema order. */
+  readableFields: string[]
+  /** Fields redacted on this model (names only). */
+  redactedFields: string[]
+  /** More readable fields than `wideModelFields`: `select` is required. */
+  wide: boolean
+}
+
+export interface AdminDataCatalog {
+  /** Every model the tools may see, by name. */
+  models: Map<string, AdminDataModel>
+  /** Names the catalog had but the tools hide. */
+  hidden: Set<string>
+  limits: McpAdminDataResolvedLimits
+}
+
+function matchesModel(patterns: readonly string[], name: string): boolean {
+  return patterns.some(pattern =>
+    pattern.endsWith('*') ? name.startsWith(pattern.slice(0, -1)) : pattern === name,
+  )
+}
+
+function positiveInteger(value: unknown, name: string): number | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new Error(`@nestledjs/mcp admin data: limits.${name} must be a positive integer`)
+  }
+  return value
+}
+
+/** The limits in force: defaults, with each given value clamped to its ceiling. */
+export function resolveAdminDataLimits(
+  limits: McpAdminDataLimits = {},
+): McpAdminDataResolvedLimits {
+  const d = MCP_ADMIN_DATA_DEFAULT_LIMITS
+  const pick = (name: keyof McpAdminDataLimits, ceiling: number) =>
+    Math.min(positiveInteger(limits[name], name) ?? d[name], ceiling)
+  return {
+    maxTake: pick('maxTake', d.maxTake),
+    bulkRowCeiling: pick('bulkRowCeiling', MCP_ADMIN_DATA_MAX_BULK_ROW_CEILING),
+    wideModelFields: pick('wideModelFields', d.wideModelFields),
+    confirmTtlSeconds: pick('confirmTtlSeconds', d.confirmTtlSeconds),
+    maxRelationHops: pick('maxRelationHops', d.maxRelationHops),
+    maxWhereNodes: pick('maxWhereNodes', d.maxWhereNodes),
+  }
+}
+
+function fieldKind(field: McpDataField): AdminDataField['kind'] {
+  if (field.kind === 'object' || field.kind === 'enum' || field.kind === 'scalar') return field.kind
+  return field.kind === undefined ? 'scalar' : 'unsupported'
+}
+
+interface FieldRules {
+  model: McpDataModel
+  writableModel: boolean
+  visible: (model: string) => boolean
+  isRedacted: (field: McpDataField) => boolean
+  foreignKeys: Map<string, AdminDataRelation & { field: string }>
+}
+
+function buildField(field: McpDataField, rules: FieldRules): AdminDataField {
+  const kind = fieldKind(field)
+  const isScalar = kind === 'scalar' || kind === 'enum'
+  const redacted = (isScalar || kind === 'object') && rules.isRedacted(field)
+  const fk = rules.foreignKeys.get(field.name)
+  const relation: AdminDataRelation | undefined =
+    kind === 'object'
+      ? {
+          target: field.type,
+          toMany: Boolean(field.isList),
+          fromFields: field.relationFromFields ?? [],
+          onDelete: field.relationOnDelete,
+        }
+      : undefined
+
+  const readable = isScalar && !redacted
+  const filterable =
+    kind === 'object'
+      ? !redacted && rules.visible(field.type)
+      : readable && field.type !== 'Json' && field.type !== 'Bytes'
+
+  // Prisma marks foreign-key scalars `isReadOnly`; the generator marks `@crudReadOnly` fields both
+  // ways. A foreign key is writable (the tools write scalars, never relation objects) when it
+  // points into a visible model; any other `isReadOnly` field is not.
+  const fkWritable = fk ? rules.visible(fk.target) : false
+  const writable =
+    rules.writableModel &&
+    readable &&
+    !field.isCrudReadOnly &&
+    !field.isUpdatedAt &&
+    !field.isGenerated &&
+    !NEVER_WRITTEN_FIELDS.has(field.name) &&
+    (fk ? fkWritable : !field.isReadOnly)
+
+  return {
+    name: field.name,
+    type: field.type,
+    kind,
+    isList: Boolean(field.isList),
+    isOptional: Boolean(field.isOptional),
+    isId: Boolean(field.isId),
+    isUnique: Boolean(field.isUnique),
+    relation,
+    foreignKeyOf: fk?.field,
+    readable,
+    redacted,
+    filterable,
+    writableOnCreate: writable,
+    writableOnUpdate: writable && !field.isId,
+  }
+}
+
+function redactionRule(policy: McpAdminDataPolicy) {
+  const explicit = new Set(policy.redactFields ?? [])
+  const unredact = new Set((policy.unredactFields ?? []).filter(name => !name.startsWith('*.')))
+  return (model: string, field: McpDataField): boolean => {
+    if (explicit.has(`${model}.${field.name}`) || explicit.has(`*.${field.name}`)) return true
+    if (field.kind === 'object') return false
+    return (
+      MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN.test(field.name) &&
+      !unredact.has(`${model}.${field.name}`)
+    )
+  }
+}
+
+/**
+ * The catalog the tools work from: each model visible (read-only or writable) or hidden, and each
+ * field readable, redacted, filterable and writable or not. The package's defaults cannot be
+ * removed by the app's policy, only added to; `unredactFields` lifts the name pattern for the
+ * fields it names exactly.
+ *
+ * A model is hidden when the defaults or the policy hide it, and also when the tools could not
+ * address it safely: no single `@id` field, or a client property that is not a plain identifier.
+ */
+export function buildAdminDataCatalog(
+  models: readonly McpDataModel[],
+  policy: McpAdminDataPolicy = {},
+  limits: McpAdminDataLimits = {},
+): AdminDataCatalog {
+  const resolved = resolveAdminDataLimits(limits)
+  const hiddenPatterns = [...MCP_ADMIN_DATA_HIDDEN_MODELS, ...(policy.hiddenModels ?? [])]
+  const readOnlyPatterns = [...MCP_ADMIN_DATA_READ_ONLY_MODELS, ...(policy.readOnlyModels ?? [])]
+  const isRedacted = redactionRule(policy)
+
+  const hidden = new Set<string>()
+  const candidates = new Map<string, McpDataModel>()
+  for (const model of models) {
+    const ids = model.fields.filter(field => field.isId)
+    const addressable =
+      ids.length === 1 &&
+      PROPERTY_NAME.test(model.modelPropertyName) &&
+      isSafeKey(model.modelPropertyName) &&
+      isSafeKey(model.name)
+    if (!addressable || matchesModel(hiddenPatterns, model.name) || candidates.has(model.name)) {
+      hidden.add(model.name)
+      candidates.delete(model.name)
+    } else {
+      candidates.set(model.name, model)
+    }
+  }
+  const visible = (name: string) => candidates.has(name)
+
+  const catalog = new Map<string, AdminDataModel>()
+  for (const model of candidates.values()) {
+    const foreignKeys = new Map<string, AdminDataRelation & { field: string }>()
+    for (const field of model.fields) {
+      if (field.kind !== 'object') continue
+      for (const from of field.relationFromFields ?? []) {
+        foreignKeys.set(from, {
+          field: field.name,
+          target: field.type,
+          toMany: Boolean(field.isList),
+          fromFields: field.relationFromFields ?? [],
+        })
+      }
+    }
+    const rules: FieldRules = {
+      model,
+      writableModel: !matchesModel(readOnlyPatterns, model.name),
+      visible,
+      isRedacted: field => isRedacted(model.name, field),
+      foreignKeys,
+    }
+    const fields = new Map<string, AdminDataField>()
+    for (const field of model.fields) {
+      if (!isSafeKey(field.name) || fields.has(field.name)) continue
+      fields.set(field.name, buildField(field, rules))
+    }
+    const idField = [...fields.values()].find(field => field.isId)
+    if (!idField || idField.redacted) {
+      hidden.add(model.name)
+      continue
+    }
+    const readableFields = [...fields.values()].filter(f => f.readable).map(f => f.name)
+    catalog.set(model.name, {
+      name: model.name,
+      property: model.modelPropertyName,
+      access: rules.writableModel ? 'writable' : 'read-only',
+      fields,
+      idField,
+      readableFields,
+      redactedFields: [...fields.values()].filter(f => f.redacted).map(f => f.name),
+      wide: readableFields.length > resolved.wideModelFields,
+    })
+  }
+  return { models: catalog, hidden, limits: resolved }
+}
+
+/**
+ * The relations elsewhere in the catalog whose rows a delete of one `model` row takes with it
+ * (`Cascade`) or clears (`SetNull`). Only models the catalog lists; a hidden or `@skipCrud` model
+ * can cascade too, unseen.
+ */
+export function deleteEffects(
+  catalog: AdminDataCatalog,
+  model: string,
+): { model: string; field: string; foreignKey: string; effect: 'cascade' | 'set-null' }[] {
+  const effects: {
+    model: string
+    field: string
+    foreignKey: string
+    effect: 'cascade' | 'set-null'
+  }[] = []
+  for (const other of catalog.models.values()) {
+    for (const field of other.fields.values()) {
+      const relation = field.relation
+      if (!relation || relation.target !== model || relation.fromFields.length !== 1) continue
+      const onDelete = relation.onDelete?.toLowerCase()
+      const effect = onDelete === 'cascade' ? 'cascade' : onDelete === 'setnull' ? 'set-null' : null
+      if (effect) {
+        effects.push({
+          model: other.name,
+          field: field.name,
+          foreignKey: relation.fromFields[0],
+          effect,
+        })
+      }
+    }
+  }
+  return effects
+}

@@ -52,6 +52,11 @@ model ApiToken {
   // and for MCP tokens issued before binding existed, which keep working everywhere.
   /// @graphqlOmit
   resource       String?
+  // Scopes beyond the owner's normal access (`admin:data`, `admin:data:write` for the MCP
+  // superadmin data tools). Empty on every token a user creates or MCP OAuth issues; set only by
+  // the superadmin-only mintAdminDataToken mutation, and never writable through generic CRUD.
+  /// @crudReadOnly
+  scopes         String[]      @default([])
 }
 
 /// @skipCrud

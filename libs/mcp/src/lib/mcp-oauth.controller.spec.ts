@@ -2207,4 +2207,66 @@ describe('McpOAuthController', () => {
       )
     })
   })
+
+  describe('admin: scopes are never granted through OAuth (0.4.0)', () => {
+    it('drops admin:data:write from the requested scope: stored, handed to the host and echoed as openid', async () => {
+      const createAccessToken = jest.spyOn((oauth as any).host, 'createAccessToken')
+      const createPending = jest.spyOn(oauth, 'createPendingAuthorization')
+      const requestId = await startAuthorization(SESSION_COOKIE, {
+        scope: 'openid admin:data:write',
+      })
+      expect(createPending.mock.calls[0][0]).toMatchObject({ scope: 'openid' })
+
+      const redirect = await approve(requestId)
+      const res = await exchange(redirect.searchParams.get('code') as string)
+
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({ scope: 'openid' })
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ scope: 'openid' }))
+    })
+
+    it('keeps other scopes and falls back to openid when only admin: scopes were asked for', async () => {
+      const createPending = jest.spyOn(oauth, 'createPendingAuthorization')
+      await startAuthorization(SESSION_COOKIE, { scope: 'ADMIN:data profile admin:anything' })
+      await startAuthorization(SESSION_COOKIE, { scope: 'admin:data' })
+
+      expect(createPending.mock.calls[0][0]).toMatchObject({ scope: 'profile' })
+      expect(createPending.mock.calls[1][0]).toMatchObject({ scope: 'openid' })
+    })
+
+    it('drops them at /token from a code stored with one', async () => {
+      const codes = new InMemoryMcpOAuthRecordStore<McpStoredAuthCode>()
+      const config = { get: jest.fn((key: string) => (key === 'siteUrl' ? siteUrl : undefined)) }
+      const options = createSpecOptions({ data, apiTokens, jwtService, config })
+      options.oauth = { ...options.oauth, codes }
+      const service = new McpOAuthService(options)
+      const stored = new McpOAuthController(service)
+      const createAccessToken = jest.spyOn((service as any).host, 'createAccessToken')
+      await codes.create(mcpOAuthKey('old-code'), {
+        userId: 'user-123',
+        authGeneration: 3,
+        organizationId: null,
+        clientId,
+        redirectUri: REDIRECT_URI,
+        codeChallenge: CHALLENGE,
+        codeChallengeMethod: 'S256',
+        scope: 'openid admin:data admin:data:write',
+        resource: MCP_BASE,
+        expiresAt: new Date(Date.now() + 60_000),
+      })
+      const res = createResponse()
+      await stored.token(
+        {
+          grant_type: 'authorization_code',
+          code: 'old-code',
+          redirect_uri: REDIRECT_URI,
+          code_verifier: VERIFIER,
+          client_id: clientId,
+        },
+        res,
+      )
+
+      expect(createAccessToken.mock.calls[0][0]).toMatchObject({ scope: 'openid' })
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ scope: 'openid' }))
+    })
+  })
 })

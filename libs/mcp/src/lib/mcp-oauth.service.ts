@@ -47,6 +47,7 @@ import {
   type McpOAuthRecord,
   type McpOAuthRecordStore,
 } from './mcp-oauth-store'
+import { stripReservedScopes } from './admin-data/admin-data.scopes'
 
 /** The generation a token was issued under. Missing or malformed reads as 0. */
 export function claimedAuthGeneration(value: unknown): number {
@@ -720,7 +721,8 @@ export class McpOAuthService {
     grant?: { client: McpTokenClient; scope: string },
   ): Promise<{ token: string; expiresAt: Date }> {
     const client = grant?.client ?? UNKNOWN_TOKEN_CLIENT
-    const scope = grant?.scope ?? 'openid'
+    // Never an `admin:` scope: those are only on credentials the app mints itself (0.4.0).
+    const scope = stripReservedScopes(grant?.scope)
     const expiresAt = new Date(Date.now() + (await this.accessTokenTtlMs()))
     const issued = await this.host.createAccessToken({
       userId,

@@ -100,6 +100,9 @@ export class ApiToken {
 
   @Field(() => Organization, { nullable: true })
   organization?: Partial<Organization> | null
+
+  @Field(() => [String])
+  scopes!: string[]
 }
 
 @ObjectType({ description: undefined })

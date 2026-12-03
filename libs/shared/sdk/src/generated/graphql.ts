@@ -341,6 +341,7 @@ export type ApiToken = {
   organization?: Maybe<Organization>
   organizationId?: Maybe<Scalars['String']['output']>
   revoked: Scalars['Boolean']['output']
+  scopes: Array<Scalars['String']['output']>
   updatedAt: Scalars['DateTime']['output']
   user?: Maybe<User>
   userId: Scalars['String']['output']
@@ -1339,6 +1340,7 @@ export type ListApiTokenInput = {
   orderDirection?: InputMaybe<Scalars['String']['input']>
   organizationId?: InputMaybe<Scalars['String']['input']>
   revoked?: InputMaybe<Scalars['Boolean']['input']>
+  scopes?: InputMaybe<Array<Scalars['String']['input']>>
   search?: InputMaybe<Scalars['String']['input']>
   searchFields?: InputMaybe<Array<Scalars['String']['input']>>
   skip?: InputMaybe<Scalars['Float']['input']>
@@ -1850,6 +1852,12 @@ export type LoginInput = {
   remember?: InputMaybe<Scalars['Boolean']['input']>
 }
 
+export type MintAdminDataTokenInput = {
+  expiresInDays?: InputMaybe<Scalars['Int']['input']>
+  name: Scalars['String']['input']
+  write?: InputMaybe<Scalars['Boolean']['input']>
+}
+
 export type Mutation = {
   __typename?: 'Mutation'
   acceptOrganizationInvitation: Organization
@@ -1926,6 +1934,7 @@ export type Mutation = {
   linkOAuthAccount: Scalars['Boolean']['output']
   login?: Maybe<UserToken>
   logout?: Maybe<Scalars['Boolean']['output']>
+  mintAdminDataToken: GenerateApiTokenOutput
   register?: Maybe<UserToken>
   registerWithInvitation?: Maybe<UserToken>
   rejectOrganizationInvitation: Scalars['Boolean']['output']
@@ -2265,6 +2274,10 @@ export type MutationLinkOAuthAccountArgs = {
 
 export type MutationLoginArgs = {
   input: LoginInput
+}
+
+export type MutationMintAdminDataTokenArgs = {
+  input: MintAdminDataTokenInput
 }
 
 export type MutationRegisterArgs = {
@@ -9096,6 +9109,7 @@ export type ApiTokenListFragment = {
   lastUsedAt?: any | null
   revoked: boolean
   organizationId?: string | null
+  scopes: Array<string>
 }
 
 export type ApiTokenDetailsFragment = {
@@ -9108,6 +9122,7 @@ export type ApiTokenDetailsFragment = {
   lastUsedAt?: any | null
   revoked: boolean
   organizationId?: string | null
+  scopes: Array<string>
 }
 
 export type GeneratedApiTokenFragment = {
@@ -9123,6 +9138,7 @@ export type GeneratedApiTokenFragment = {
     lastUsedAt?: any | null
     revoked: boolean
     organizationId?: string | null
+    scopes: Array<string>
   }
 }
 
@@ -9145,6 +9161,7 @@ export type GenerateApiTokenMutation = {
       lastUsedAt?: any | null
       revoked: boolean
       organizationId?: string | null
+      scopes: Array<string>
     }
   }
 }
@@ -9168,6 +9185,7 @@ export type RotateApiTokenMutation = {
       lastUsedAt?: any | null
       revoked: boolean
       organizationId?: string | null
+      scopes: Array<string>
     }
   }
 }
@@ -9188,6 +9206,31 @@ export type RevokeApiTokenMutation = {
     lastUsedAt?: any | null
     revoked: boolean
     organizationId?: string | null
+    scopes: Array<string>
+  }
+}
+
+export type MintAdminDataTokenMutationVariables = Exact<{
+  input: MintAdminDataTokenInput
+}>
+
+export type MintAdminDataTokenMutation = {
+  __typename?: 'Mutation'
+  mintAdminDataToken: {
+    __typename?: 'GenerateApiTokenOutput'
+    token: string
+    apiToken: {
+      __typename?: 'ApiToken'
+      id: string
+      createdAt: any
+      updatedAt: any
+      name: string
+      expiresAt?: any | null
+      lastUsedAt?: any | null
+      revoked: boolean
+      organizationId?: string | null
+      scopes: Array<string>
+    }
   }
 }
 
@@ -9205,6 +9248,7 @@ export type ListApiTokensQuery = {
     lastUsedAt?: any | null
     revoked: boolean
     organizationId?: string | null
+    scopes: Array<string>
   }>
 }
 
@@ -13309,6 +13353,7 @@ export const ApiTokenListFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -13341,6 +13386,7 @@ export const ApiTokenDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -13385,6 +13431,7 @@ export const GeneratedApiTokenFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -26731,6 +26778,7 @@ export const GenerateApiToken = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -26821,6 +26869,7 @@ export const RotateApiToken = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -26911,6 +26960,7 @@ export const RevokeApiToken = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
@@ -26925,6 +26975,97 @@ export const RevokeApiToken = {
     },
   ],
 } as unknown as DocumentNode<RevokeApiTokenMutation, RevokeApiTokenMutationVariables>
+export const MintAdminDataToken = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'MintAdminDataToken' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'MintAdminDataTokenInput' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'mintAdminDataToken' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'input' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+            ],
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'GeneratedApiToken' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'ApiTokenList' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'name' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'ApiTokenDetails' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'ApiToken' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [{ kind: 'FragmentSpread', name: { kind: 'Name', value: 'ApiTokenList' } }],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'GeneratedApiToken' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'GenerateApiTokenOutput' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'apiToken' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'ApiTokenDetails' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<MintAdminDataTokenMutation, MintAdminDataTokenMutationVariables>
 export const ListApiTokens = {
   kind: 'Document',
   definitions: [
@@ -26963,6 +27104,7 @@ export const ListApiTokens = {
           { kind: 'Field', name: { kind: 'Name', value: 'lastUsedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'revoked' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'scopes' } },
         ],
       },
     },
