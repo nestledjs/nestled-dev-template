@@ -355,6 +355,73 @@ JSON Schema the tool publishes and advertise `additionalProperties: false`; `_`-
 (protocol metadata), unions and passthrough or catchall objects are left alone. Tools registered
 with `server.registerTool` directly keep the library's behaviour.
 
+### Superadmin data tools (`createMcpAdminDataTools`, 0.4.0)
+
+A registrar of generic data tools over the app's Prisma client, for a platform superadmin: read
+any model the app's generated CRUD exposes, across organizations, and (with write access) create,
+update and delete rows. They exist so an operator can inspect and repair data from an MCP client
+without a database proxy.
+
+| Tool                                        | Scope              | Does                                                                     |
+| ------------------------------------------- | ------------------ | ------------------------------------------------------------------------ |
+| `data_models`                               | `admin:data`       | The catalog: models, their readable and writable fields, read-only ones. |
+| `data_list`, `data_get`, `data_count`       | `admin:data`       | Read, with a checked `where`, `select`, `orderBy`, cursor and `take`.    |
+| `data_create`, `data_update`, `data_delete` | `admin:data:write` | One row, in a transaction with its audit record.                         |
+| `data_update_many`, `data_delete_many`      | `admin:data:write` | Many rows: a dry run first, then the write with its confirm token.       |
+
+```ts
+createMcpAdminDataTools({
+  models: DATABASE_MODELS, // the generator's catalog: no @skipCrud model, no @graphqlOmit field
+  client: prisma, // anything with $transaction and the model delegates
+  isPlatformSuperAdmin: async userId => /* read the flag and active account now */,
+  writeAudit: async (tx, records) => tx.auditLog.createMany({ data: records.map(toRow) }),
+  confirmSecret, // at least 32 bytes; derive it (HKDF) rather than reuse a signing key
+  policy: { hiddenModels, readOnlyModels, redactFields, unredactFields }, // optional, additive
+  limits: { maxTake, bulkRowCeiling, ... }, // optional, may only be lowered (bulkRowCeiling: up to 10000)
+  logger, // optional; unexpected errors are logged, the caller sees a generic message
+})
+```
+
+Who gets them. The registrar registers nothing unless the caller is a platform superadmin
+(`isSuperAdmin`), unscoped (`organizationId: null`), has a `tokenId`, and has the `admin:data`
+scope; the four write tools also need `admin:data:write`. Every call then awaits
+`isPlatformSuperAdmin(userId)` before any query, so a user demoted after the token was minted is
+refused on their next call. Scopes come from `McpAuthContext.scopes` (set by `resolveMcpCaller`
+from `req.apiTokenScopes`); the app mints scoped tokens itself, from a signed-in session.
+
+`admin:` scopes are reserved: the OAuth server strips every `admin:` scope at `/authorize` and
+`/token`, and passes `createAccessToken` the stripped scope, so no OAuth client can obtain one
+(`stripReservedScopes`, `isReservedMcpScope`, `MCP_RESERVED_SCOPE_PREFIX`).
+
+What they cannot reach, whatever the policy says:
+
+- **Hidden models** (not listed, read or written, nor reachable through a relation): sessions,
+  password history, the MCP OAuth tables and the platform role tables, plus `policy.hiddenModels`,
+  and any model without a single `id` field.
+- **Read-only models**: `ApiToken`, `AuditLog`, `OAuthAccount`, `SecurityEvent`, `LoginAttempt`,
+  plus `policy.readOnlyModels`.
+- **Redacted fields** (never returned, filtered, sorted or written): any field whose name matches
+  `password|passwd|secret|token|hash|salt|recovery|otp|api_key|private_key|credential`, plus
+  `policy.redactFields`. `unredactFields` lifts only the name pattern for an exact `Model.field`.
+- **Never written**: ids, `@updatedAt`, `@crudReadOnly` fields (such as `isSuperAdmin`), and
+  foreign keys to hidden models. A foreign key to a visible model is writable.
+
+Each call is bounded: `take` at most 100, `select` required on models with more than 30 readable
+fields, a `where` of at most 16 KB, 200 keys and values, 3 relation hops and 500 values in a list,
+no `Json` or `Bytes` filters, no raw SQL and no field references. Prototype keys are refused.
+
+Writes. A single-row write reads the row, writes it and calls `writeAudit` in one transaction; if
+the audit fails the write is rolled back. A bulk write is two calls: `dryRun: true` returns the
+count, a sample of 10, what a delete would cascade to or set to null, and a confirm token (HMAC-signed,
+5 minutes, bound to the user, token, model, `where`, `data` and the exact set of matched ids). The
+second call re-reads the ids, refuses if they changed, writes only those ids and rolls back if the
+count differs, with one audit record per row sharing a `batchId`. Over `bulkRowCeiling` the dry
+run refuses.
+
+The app must review its own schema for credential-bearing models or fields the default name
+pattern misses (a webhook signing key stored as `signingKey`, a column of OAuth refresh values
+named `refresh`) and add them to `policy`.
+
 ### `McpAuthContext`
 
 ```ts
@@ -362,6 +429,8 @@ interface McpAuthContext {
   userId: string
   organizationId: string | null // the organization the credential is scoped to
   isSuperAdmin: boolean
+  tokenId?: string // 0.4.0: the API token's id, for audit
+  scopes?: readonly string[] // 0.4.0: the token's scopes (admin:data, admin:data:write)
 }
 ```
 
@@ -486,10 +555,30 @@ the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
 `requestMcpResource`, `mcpPublicOrigin`, `trustedMcpOrigin`, `mcpResourceForOrigin`,
 `isSameResource`, `firstForwardedValue`) for the app's token middleware, the registration helpers
 (`validateMcpClientRegistration`, `assertRegistrationFloor`, `McpRegistrationError` and the limits),
-the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegisteredRedirectUri`,
+the superadmin data tools (`createMcpAdminDataTools`, `mcpAdminDataAccess`,
+`MCP_ADMIN_DATA_READ_TOOLS`, `MCP_ADMIN_DATA_WRITE_TOOLS`, `buildAdminDataCatalog`, the scope
+constants and helpers, the confirm-token helpers and the types), the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegisteredRedirectUri`,
 `isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
+
+### 0.4.0
+
+New, backward compatible for 0.3.0 hosts:
+
+- **Superadmin data tools** (`createMcpAdminDataTools`; see Superadmin data tools). Nothing
+  changes until an app registers them and mints scoped tokens.
+- **`McpAuthContext.tokenId` and `.scopes`**, filled by `resolveMcpCaller` from
+  `req.apiTokenId` and `req.apiTokenScopes`. An app on an external authorization server sets them
+  in `verifyAccessToken` if it wants the data tools.
+- **Scope constants**: `MCP_ADMIN_DATA_SCOPE`, `MCP_ADMIN_DATA_WRITE_SCOPE`,
+  `MCP_RESERVED_SCOPE_PREFIX`, `isReservedMcpScope`, `stripReservedScopes`, `hasMcpScope`.
+
+Behaviour change:
+
+- **The OAuth server strips `admin:` scopes** at `/authorize` and `/token`; `createAccessToken`
+  receives the stripped scope (falling back to `openid` when nothing is left). A client that asked
+  for an `admin:` scope gets a token without it rather than an error.
 
 ### 0.3.0
 
@@ -575,7 +664,7 @@ Not yet in the package; the option types are shaped so these can be added withou
 - `oauth: false`, for an endpoint that accepts only the app's own tokens (no OAuth routes or
   `resource_metadata`). External mode covers an app with its own authorization server.
 - A shared (Redis) store for the OAuth rate limits, so they count across instances.
-- Per-tool authorization and handler wrappers (audit, error mapping, budgets) around registrars.
+- Per-tool authorization and handler wrappers (audit, error mapping, budgets) around app registrars.
 - Standard Schema input helpers and a shared tool catalog.
 - A configurable endpoint path and throttler name.
 

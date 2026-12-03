@@ -1,0 +1,64 @@
+import { ForbiddenException, UseGuards } from '@nestjs/common'
+import { ConfigService } from '@nestjs/config'
+import { Args, Context, Mutation, Resolver } from '@nestjs/graphql'
+import { requestMcpResource } from '@nestledjs/mcp'
+import { PublicUrlService } from '@nestled-template/api/config'
+import { ApiToken, User } from '@nestled-template/api/core/models'
+import {
+  AdminOnly,
+  CtxUser,
+  GqlAuthAdminGuard,
+  type NestContextType,
+  RequirePlatformPermissionUnderClassGuard,
+} from '@nestled-template/api/utils'
+import { ApiTokensService } from './api-tokens.service'
+import { GenerateApiTokenOutput, MintAdminDataTokenInput } from './dto'
+
+type RequestUser = User & { authGeneration?: number; isEmulating?: boolean }
+
+/**
+ * Minting tokens for the MCP superadmin data tools. Guarded like generated CRUD (a platform
+ * superadmin, `platform.data-browser.manage`), and only from a signed-in session: never with an
+ * API token (a token must not mint a stronger token) and never while emulating another user.
+ */
+@Resolver(() => ApiToken)
+@UseGuards(GqlAuthAdminGuard)
+@AdminOnly()
+export class AdminDataTokenResolver {
+  private readonly publicUrl: PublicUrlService
+
+  constructor(
+    private readonly service: ApiTokensService,
+    config: ConfigService,
+  ) {
+    // Built like McpModule builds it (mcp.module.ts), so the token is bound to the same origin.
+    this.publicUrl = new PublicUrlService(config)
+  }
+
+  @Mutation(() => GenerateApiTokenOutput)
+  @RequirePlatformPermissionUnderClassGuard('platform.data-browser.manage')
+  async mintAdminDataToken(
+    @CtxUser() user: RequestUser,
+    @Context() context: NestContextType,
+    @Args('input') input: MintAdminDataTokenInput,
+  ): Promise<GenerateApiTokenOutput> {
+    const req = context.req as NestContextType['req'] & { apiTokenId?: string }
+    if (req.apiTokenId) {
+      throw new ForbiddenException(
+        'Admin data tokens are minted from a signed-in session, not an API token',
+      )
+    }
+    if (user.isEmulating) {
+      throw new ForbiddenException('Admin data tokens cannot be minted while emulating a user')
+    }
+    // The MCP endpoint on the API's public origin, the same one ApiTokenAuthMiddleware checks
+    // bound tokens against: the token is accepted at /api/mcp and refused everywhere else.
+    const resource = requestMcpResource(req, r => this.publicUrl.origin(r))
+    return this.service.mintAdminDataToken(
+      user.id,
+      { name: input.name, write: input.write ?? false, expiresInDays: input.expiresInDays },
+      user.authGeneration,
+      resource,
+    )
+  }
+}

@@ -3,6 +3,26 @@
 All notable changes to `@nestledjs/mcp`. The README's "Changes" section has the details and the
 behaviour changes for each version.
 
+## 0.4.0
+
+### Added
+
+- Superadmin data tools: `createMcpAdminDataTools` registers `data_models`, `data_list`,
+  `data_get`, `data_count` (scope `admin:data`) and `data_create`, `data_update`, `data_delete`,
+  `data_update_many`, `data_delete_many` (scope `admin:data:write`) for an unscoped platform
+  superadmin token. Hidden, read-only and redacted defaults that a policy can add to but not
+  remove; writes audited through the host's `writeAudit` in the write's transaction; bulk writes
+  behind a dry run and an HMAC confirm token bound to the matched ids.
+- Scope constants and helpers: `MCP_ADMIN_DATA_SCOPE`, `MCP_ADMIN_DATA_WRITE_SCOPE`,
+  `MCP_RESERVED_SCOPE_PREFIX`, `isReservedMcpScope`, `stripReservedScopes`, `hasMcpScope`.
+- `McpAuthContext.tokenId` and `McpAuthContext.scopes`; `resolveMcpCaller` copies them from
+  `req.apiTokenId` and `req.apiTokenScopes`.
+
+### Changed
+
+- OAuth never grants an `admin:` scope: `/authorize` and `/token` strip them, and
+  `createAccessToken` receives the stripped scope.
+
 ## 0.3.0
 
 ### Added

@@ -301,6 +301,7 @@ type ApiToken {
   organization: Organization
   organizationId: String
   revoked: Boolean!
+  scopes: [String!]!
   updatedAt: DateTime!
   user: User
   userId: String!
@@ -1308,6 +1309,7 @@ input ListApiTokenInput {
   orderDirection: String
   organizationId: String
   revoked: Boolean
+  scopes: [String!]
   search: String
   searchFields: [String!]
   skip: Float = 0
@@ -1818,6 +1820,12 @@ input LoginInput {
   remember: Boolean
 }
 
+input MintAdminDataTokenInput {
+  expiresInDays: Int = 30
+  name: String!
+  write: Boolean = false
+}
+
 type Mutation {
   acceptOrganizationInvitation(input: AcceptInvitationInput!): Organization!
   addOrganizationMember(input: AddOrganizationMemberInput!): Boolean!
@@ -1893,6 +1901,7 @@ type Mutation {
   linkOAuthAccount(input: LinkOAuthInput!): Boolean!
   login(input: LoginInput!): UserToken
   logout: Boolean
+  mintAdminDataToken(input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
   register(input: RegisterInput!): UserToken
   registerWithInvitation(input: RegisterWithInvitationInput!): UserToken
   rejectOrganizationInvitation(input: RejectInvitationInput!): Boolean!
