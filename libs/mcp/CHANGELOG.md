@@ -11,7 +11,7 @@ behaviour changes for each version.
   `data_get`, `data_count` (scope `admin:data`) and `data_create`, `data_update`, `data_delete`,
   `data_update_many`, `data_delete_many` (scope `admin:data:write`) for an unscoped platform
   superadmin token. Hidden, read-only and redacted defaults that a policy can add to but not
-  remove; writes audited through the host's `writeAudit` in the write's transaction; bulk writes
+  remove; writes audited through the host's `writeAudit` in the write's Serializable transaction; bulk writes
   behind a dry run and an HMAC confirm token bound to the matched ids.
 - Scope constants and helpers: `MCP_ADMIN_DATA_SCOPE`, `MCP_ADMIN_DATA_WRITE_SCOPE`,
   `MCP_RESERVED_SCOPE_PREFIX`, `isReservedMcpScope`, `stripReservedScopes`, `hasMcpScope`.

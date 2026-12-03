@@ -307,7 +307,7 @@ export function buildAdminDataCatalog(
 
 /**
  * The relations elsewhere in the catalog whose rows a delete of one `model` row takes with it
- * (`Cascade`) or clears (`SetNull`). Only models the catalog lists; a hidden or `@skipCrud` model
+ * (`Cascade`) or clears (`SetNull`, also Prisma's default for an optional relation). Only models the catalog lists; a hidden or `@skipCrud` model
  * can cascade too, unseen.
  */
 export function deleteEffects(
@@ -324,7 +324,11 @@ export function deleteEffects(
     for (const field of other.fields.values()) {
       const relation = field.relation
       if (!relation || relation.target !== model || relation.fromFields.length !== 1) continue
-      const onDelete = relation.onDelete?.toLowerCase()
+      // No explicit onDelete: Prisma's default is SetNull for an optional relation and Restrict
+      // (no effect: the delete fails) for a required one.
+      const onDelete = (
+        relation.onDelete ?? (field.isOptional ? 'SetNull' : 'Restrict')
+      ).toLowerCase()
       let effect: 'cascade' | 'set-null' | null = null
       if (onDelete === 'cascade') effect = 'cascade'
       else if (onDelete === 'setnull') effect = 'set-null'

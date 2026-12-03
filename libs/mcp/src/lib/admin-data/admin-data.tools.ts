@@ -153,9 +153,12 @@ async function inTransaction<R>(
   fn: (tx: object) => Promise<R>,
   options?: { maxWait?: number; timeout?: number },
 ): Promise<R> {
+  // Serializable: under READ COMMITTED another writer could commit between the read of `before`
+  // (and the matched ids) and the write, so the audit would record values that were not the ones
+  // overwritten. A conflict is P2034, retried here.
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await client.$transaction(fn, options)
+      return await client.$transaction(fn, { ...options, isolationLevel: 'Serializable' })
     } catch (err) {
       if (prismaCode(err) !== 'P2034' || attempt >= WRITE_ATTEMPTS) throw err
     }

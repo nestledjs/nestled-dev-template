@@ -410,9 +410,11 @@ Each call is bounded: `take` at most 100, `select` required on models with more 
 fields, a `where` of at most 16 KB, 200 keys and values, 3 relation hops and 500 values in a list,
 no `Json` or `Bytes` filters, no raw SQL and no field references. Prototype keys are refused.
 
-Writes. A single-row write reads the row, writes it and calls `writeAudit` in one transaction; if
+Writes. Every write transaction is Serializable (a conflict, Prisma `P2034`, is retried up to three
+times), so the `before` values audited are the ones overwritten. A single-row write reads the row, writes it and calls `writeAudit` in one transaction; if
 the audit fails the write is rolled back. A bulk write is two calls: `dryRun: true` returns the
-count, a sample of 10, what a delete would cascade to or set to null, and a confirm token (HMAC-signed,
+count, a sample of 10, what a delete would cascade to or set to null (Prisma's default `SetNull` for an optional
+relation without `onDelete` included), and a confirm token (HMAC-signed,
 5 minutes, bound to the user, token, model, `where`, `data` and the exact set of matched ids). The
 second call re-reads the ids, refuses if they changed, writes only those ids and rolls back if the
 count differs, with one audit record per row sharing a `batchId`. Over `bulkRowCeiling` the dry
