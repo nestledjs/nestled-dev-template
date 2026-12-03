@@ -23,12 +23,21 @@ export interface McpAdminConfirmClaims {
   exp: number
 }
 
+/**
+ * Orders strings by UTF-16 code unit, the same on every machine. Not localeCompare: a confirm
+ * token's hashes must not depend on the server's locale.
+ */
+export function compareCodeUnits(a: string, b: string): number {
+  if (a < b) return -1
+  return a > b ? 1 : 0
+}
+
 function canonical(value: unknown): unknown {
   if (typeof value === 'bigint') return value.toString()
   if (Array.isArray(value)) return value.map(canonical)
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value).sort()) {
+    for (const key of Object.keys(value).sort(compareCodeUnits)) {
       out[key] = canonical((value as Record<string, unknown>)[key])
     }
     return out
@@ -48,7 +57,7 @@ export function canonicalHash(value: unknown): string {
 
 /** The hash of an id set, whatever order the rows came back in. */
 export function idSetHash(ids: readonly unknown[]): string {
-  return canonicalHash(ids.map(id => String(id)).sort())
+  return canonicalHash(ids.map(String).sort(compareCodeUnits))
 }
 
 /** The secret as a Buffer, refusing one shorter than 32 bytes. */

@@ -1,6 +1,7 @@
 import {
   canonicalHash,
   canonicalJson,
+  compareCodeUnits,
   confirmSecretBytes,
   idSetHash,
   signConfirm,
@@ -83,6 +84,12 @@ describe('confirm tokens', () => {
     expect(idSetHash(['b', 'a'])).toBe(idSetHash(['a', 'b']))
     expect(idSetHash(['a'])).not.toBe(idSetHash(['a', 'b']))
     expect(canonicalJson(undefined)).toBe('null')
+  })
+
+  it('sorts by code unit, not locale, so hashes match on every server', () => {
+    expect(['b', 'a', 'B', 'é', 'Z'].sort(compareCodeUnits)).toEqual(['B', 'Z', 'a', 'b', 'é'])
+    expect(compareCodeUnits('a', 'a')).toBe(0)
+    expect(idSetHash(['é', 'e'])).toBe(idSetHash(['e', 'é']))
   })
 
   it('refuses a secret under 32 bytes', () => {

@@ -325,7 +325,9 @@ export function deleteEffects(
       const relation = field.relation
       if (!relation || relation.target !== model || relation.fromFields.length !== 1) continue
       const onDelete = relation.onDelete?.toLowerCase()
-      const effect = onDelete === 'cascade' ? 'cascade' : onDelete === 'setnull' ? 'set-null' : null
+      let effect: 'cascade' | 'set-null' | null = null
+      if (onDelete === 'cascade') effect = 'cascade'
+      else if (onDelete === 'setnull') effect = 'set-null'
       if (effect) {
         effects.push({
           model: other.name,
