@@ -267,6 +267,11 @@ describe('createMcpAdminDataTools', () => {
       expect(client.tables.post.get(created.id)).toMatchObject({ title: 'New' })
       expect(audits).toHaveLength(1)
       expect(audits[0].tx.isTransaction).toBe(true)
+      // Serializable, so the row the audit's `before` was read from is the row that was written.
+      expect(client.$transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ isolationLevel: 'Serializable' }),
+      )
       expect(audits[0].records).toEqual([
         {
           operation: 'create',

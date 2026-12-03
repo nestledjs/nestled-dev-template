@@ -112,7 +112,7 @@ export interface McpAdminDataLogger {
 export interface McpAdminDataClient {
   $transaction<R>(
     fn: (tx: object) => Promise<R>,
-    options?: { maxWait?: number; timeout?: number },
+    options?: { maxWait?: number; timeout?: number; isolationLevel?: 'Serializable' },
   ): Promise<R>
 }
 

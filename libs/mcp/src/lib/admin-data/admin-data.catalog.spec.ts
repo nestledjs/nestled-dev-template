@@ -184,6 +184,35 @@ describe('buildAdminDataCatalog', () => {
       { model: 'Comment', field: 'post', foreignKey: 'postId', effect: 'set-null' },
     ])
   })
+
+  it("applies Prisma's default when a relation has no onDelete: SetNull if optional, else none", () => {
+    const rel = (name: string, isOptional: boolean) => ({
+      name,
+      kind: 'object',
+      type: 'Country',
+      isOptional,
+      relationFromFields: [`${name}Id`],
+      relationToFields: ['id'],
+    })
+    const fk = (name: string) => ({
+      name: `${name}Id`,
+      kind: 'scalar',
+      type: 'String',
+      isReadOnly: true,
+    })
+    const id = { name: 'id', kind: 'scalar', type: 'String', isId: true }
+    const defaults = buildAdminDataCatalog([
+      { name: 'Country', modelPropertyName: 'country', fields: [id] },
+      {
+        name: 'Address',
+        modelPropertyName: 'address',
+        fields: [id, fk('country'), rel('country', true), fk('billing'), rel('billing', false)],
+      },
+    ])
+    expect(deleteEffects(defaults, 'Country')).toEqual([
+      { model: 'Address', field: 'country', foreignKey: 'countryId', effect: 'set-null' },
+    ])
+  })
 })
 
 describe('resolveAdminDataLimits', () => {
