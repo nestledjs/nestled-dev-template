@@ -21,13 +21,22 @@ export const MCP_ADMIN_DATA_HIDDEN_MODELS: readonly string[] = Object.freeze([
   'PlatformPermission',
 ])
 
-/** Models the data tools may read but never write, whatever the app's policy says. */
+/**
+ * Models the data tools may read but never write, whatever the app's policy says: credentials and
+ * auth history, and the tables a sign-in, reset, invitation or verification flow looks a person up
+ * by. Writing `Email` would let a token add an address to any account (a superadmin's) and take it
+ * over through a password reset or an OAuth sign-in matched by email; writing `Invite` would
+ * redirect a pending invitation (its email, organization, role) so the next resend delivers access
+ * to someone else.
+ */
 export const MCP_ADMIN_DATA_READ_ONLY_MODELS: readonly string[] = Object.freeze([
   'ApiToken',
   'AuditLog',
   'OAuthAccount',
   'SecurityEvent',
   'LoginAttempt',
+  'Email',
+  'Invite',
 ])
 
 /**

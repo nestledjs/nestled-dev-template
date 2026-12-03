@@ -55,8 +55,9 @@ argument a tool does not declare is refused by name instead of being dropped.
 
 - **Catalog**: `DATABASE_MODELS` from the generators, so a `@skipCrud` model and a `@graphqlOmit`
   field are never in it. `TEMPLATE_ADMIN_DATA_POLICY` adds to the package's hidden, read-only and
-  redacted defaults; add any model or field that holds a credential the default name pattern
-  misses.
+  redacted defaults (`Email` and `Invite` are read-only there). Add every table a sign-in, reset,
+  invitation or verification flow looks a person up by to `readOnlyModels`, and any credential
+  the default name pattern misses to `redactFields`.
 - **Audit**: every write is an `AuditLog` row in the write's own transaction, with
   `action: mcp-admin.<operation>`, `entityType`/`entityId` of the row, the superadmin's `userId`,
   and `changes: { source: 'mcp-admin', tokenId, fields, before?, batchId? }`. Values written are not

@@ -15,9 +15,11 @@ import { DATABASE_MODELS } from '@nestled-template/shared/sdk'
 const CONFIRM_KEY_INFO = 'nestled-mcp-admin-confirm/v1'
 
 /**
- * What this app adds to the package's non-removable defaults (credential models hidden, auth
- * history read-only, secret-looking field names redacted). Add any model or field here that holds
- * a credential or secret the default name pattern misses.
+ * What this app adds to the package's non-removable defaults (credential models hidden; auth
+ * history and the identity tables Email and Invite read-only; secret-looking field names
+ * redacted). Add to `readOnlyModels` every table a sign-in, reset, invitation or verification
+ * flow looks a person up by, and to `redactFields` any credential the default name pattern
+ * misses: writing an identity row is an account takeover whatever its fields are called.
  */
 export const TEMPLATE_ADMIN_DATA_POLICY: McpAdminDataPolicy = {
   hiddenModels: [],

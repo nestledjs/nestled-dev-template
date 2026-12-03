@@ -88,6 +88,15 @@ describe('the template admin data tools', () => {
     expect(token.fields.get('scopes')).toMatchObject({ readable: true, writableOnCreate: false })
     expect(catalog.models.get('AuditLog')!.access).toBe('read-only')
     expect(catalog.models.get('SecurityEvent')!.access).toBe('read-only')
+    // Sign-in, reset and OAuth find a user by any Email row, and an invitation's resend mails
+    // its link to Invite.email: neither may be written, or a token could take over an account.
+    for (const identity of ['Email', 'Invite']) {
+      const model = catalog.models.get(identity)!
+      expect(model.access).toBe('read-only')
+      expect([...model.fields.values()].some(f => f.writableOnCreate || f.writableOnUpdate)).toBe(
+        false,
+      )
+    }
     expect(catalog.models.get('Email')!.fields.has('verifyToken')).toBe(false)
   })
 })
