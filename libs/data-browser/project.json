@@ -18,7 +18,7 @@
       "options": {
         "commands": [
           "NODE_ENV=production vite build --mode production",
-          "cp README.md ../../dist/libs/data-browser/",
+          "cp README.md CHANGELOG.md ../../dist/libs/data-browser/",
           "cp package.json ../../dist/libs/data-browser/"
         ],
         "cwd": "libs/data-browser",

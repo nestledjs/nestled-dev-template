@@ -1,5 +1,5 @@
 import { McpServer } from '@modelcontextprotocol/server'
-import { z } from 'zod-v4'
+import { z } from 'zod'
 import { registerStrictTool, strictInput } from './mcp-strict-tool'
 import { JsonRequestTransport } from './mcp-transport'
 
