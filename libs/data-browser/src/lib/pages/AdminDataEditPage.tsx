@@ -17,6 +17,7 @@ import {
   buildFormFields,
   cleanFormInput,
   getAdminDocuments,
+  isDateOnlyField,
   sanitizeInput,
   toKebabCase,
   toReadableText,
@@ -78,8 +79,9 @@ function processRelationFieldValue(field: any, item: any): string {
  * The `datetime-local` input holds local wall-clock time and is submitted back as
  * `new Date(local).toISOString()`, so a datetime must be written into it in LOCAL components.
  * Using `toISOString()` here would put the UTC wall-clock into a local-reading input and shift the
- * stored instant by the viewer's UTC offset on every save. A calendar `date` carries no time,
- * is stored as UTC midnight and submitted as a bare 'YYYY-MM-DD', so it stays on the UTC day.
+ * stored instant by the viewer's UTC offset on every save. A calendar `date`, or a DateTime
+ * annotated `/// @dateOnly`, carries no time: it is stored as UTC midnight and submitted as a bare
+ * 'YYYY-MM-DD', so it stays on the UTC day.
  */
 function processDateFieldValue(field: any, value: any): string {
   if (value === null || value === undefined || value === '') {
@@ -92,7 +94,9 @@ function processDateFieldValue(field: any, value: any): string {
     return ''
   }
 
-  if (field.type.toLowerCase() === 'date') {
+  // A `/// @dateOnly` DateTime is a calendar day stored as UTC midnight, like a `date`: reading it
+  // as local wall-clock shows the previous day west of UTC, and saving that moves the stored day.
+  if (isDateOnlyField(field)) {
     return dateValue.toISOString().split('T')[0]
   }
   return formatLocalDateTime(dateValue)
