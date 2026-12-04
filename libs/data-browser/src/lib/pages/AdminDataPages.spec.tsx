@@ -338,6 +338,51 @@ describe('admin data pages', () => {
     expect(refetch).toHaveBeenCalled()
   })
 
+  it('keeps a @dateOnly DateTime on its stored calendar day west of UTC', async () => {
+    // CI runs in UTC, where reading the stored UTC midnight as local time happens to give the same
+    // day. Pin a zone behind UTC so the regression (the day before, then saved back a day early)
+    // would show.
+    const previousTz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      routeParams = { dataType: 'task', id: 'task-1' }
+      const taskModel = {
+        name: 'Task',
+        pluralName: 'Tasks',
+        fields: [
+          { name: 'id', type: 'String', isId: true },
+          { name: 'dueDate', type: 'DateTime', documentation: '/// @dateOnly' },
+          { name: 'remindAt', type: 'DateTime' },
+        ],
+      }
+      useQuery.mockReturnValue({
+        data: {
+          task: {
+            id: 'task-1',
+            dueDate: '2027-01-13T00:00:00.000Z',
+            remindAt: '2027-01-13T15:30:00.000Z',
+          },
+        },
+        loading: false,
+        error: null,
+        refetch: vi.fn(),
+      })
+      useMutation.mockReturnValueOnce([vi.fn()]).mockReturnValueOnce([vi.fn()])
+
+      renderWithProvider(<AdminDataEditPage />, [taskModel])
+
+      const defaults = JSON.parse(
+        (await screen.findByTestId('edit-task-form-defaults')).textContent ?? '{}',
+      )
+      expect(defaults.dueDate).toBe('2027-01-13')
+      // An un-annotated DateTime is still a timestamp, shown in local wall-clock time.
+      expect(defaults.remindAt).toBe('2027-01-13T10:30')
+    } finally {
+      if (previousTz === undefined) delete process.env.TZ
+      else process.env.TZ = previousTz
+    }
+  })
+
   it('shows edit mutation errors without navigating away', async () => {
     routeParams = { dataType: 'user', id: 'user-1' }
     const updateMutation = vi.fn().mockRejectedValue(new Error('Email is invalid'))
