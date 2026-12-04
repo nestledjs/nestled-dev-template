@@ -162,6 +162,8 @@ interface FieldRules {
   model: McpDataModel
   writableModel: boolean
   visible: (model: string) => boolean
+  /** Visible and not read-only: a foreign key may point a row only at such a model. */
+  writableTarget: (model: string) => boolean
   isRedacted: (field: McpDataField) => boolean
   foreignKeys: Map<string, AdminDataRelation & { field: string }>
 }
@@ -188,9 +190,11 @@ function buildField(field: McpDataField, rules: FieldRules): AdminDataField {
       : readable && field.type !== 'Json' && field.type !== 'Bytes'
 
   // Prisma marks foreign-key scalars `isReadOnly`; the generator marks `@crudReadOnly` fields both
-  // ways. A foreign key is writable (the tools write scalars, never relation objects) when it
-  // points into a visible model; any other `isReadOnly` field is not.
-  const fkWritable = fk ? rules.visible(fk.target) : false
+  // ways. A foreign key is writable (the tools write scalars, never relation objects) only when it
+  // points into a visible, writable model; any other `isReadOnly` field is not. Re-pointing a row at
+  // a read-only model's row (an account into another organization, a record onto another user) is
+  // a change to that model's data in effect, so it is refused like a write to the model itself.
+  const fkWritable = fk ? rules.writableTarget(fk.target) : false
   const writable =
     rules.writableModel &&
     readable &&
@@ -286,6 +290,7 @@ export function buildAdminDataCatalog(
       model,
       writableModel: !matchesModel(readOnlyPatterns, model.name),
       visible,
+      writableTarget: name => visible(name) && !matchesModel(readOnlyPatterns, name),
       isRedacted: field => isRedacted(model.name, field),
       foreignKeys,
     }

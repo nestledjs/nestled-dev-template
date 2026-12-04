@@ -408,7 +408,12 @@ What they cannot reach, whatever the policy says:
   `password|passwd|secret|token|hash|salt|recovery|otp|api_key|private_key|credential`, plus
   `policy.redactFields`. `unredactFields` lifts only the name pattern for an exact `Model.field`.
 - **Never written**: ids, `@updatedAt`, `@crudReadOnly` fields (such as `isSuperAdmin`), and
-  foreign keys to hidden models. A foreign key to a visible model is writable.
+  foreign keys to hidden or read-only models. A foreign key to a visible, writable model is
+  writable. So with `Organization` read-only, a row cannot be moved into another organization, and
+  with `User` read-only, it cannot be reassigned to another user. A model whose required foreign key
+  points at a read-only model cannot be created through these tools either.
+- **Delete previews** list cascades and cleared links in catalog models only; a hidden or
+  `@skipCrud` model that references the row can be cascaded or cleared too, unseen.
 
 Each call is bounded: `take` at most 100, `select` required on models with more than 30 readable
 fields, a `where` of at most 16 KB, 200 keys and values, 3 relation hops and 500 values in a list,
@@ -573,6 +578,14 @@ constants and helpers, the confirm-token helpers and the types), the redirect an
 `isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
+
+### 0.4.1
+
+Behaviour change in the superadmin data tools: a foreign key that points into a read-only model
+(the defaults or `policy.readOnlyModels`) is no longer writable. With `Organization` or `User`
+read-only, a write can no longer move a row into another organization or onto another user, and a
+model whose required foreign key points at a read-only model can no longer be created through
+`data_create`. `data_delete` states that its cascade preview covers catalog models only.
 
 ### 0.4.0
 
