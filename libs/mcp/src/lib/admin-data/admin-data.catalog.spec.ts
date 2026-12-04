@@ -187,6 +187,60 @@ describe('buildAdminDataCatalog', () => {
     expect(thing.fields.get('locked')!.writableOnCreate).toBe(false)
   })
 
+  it('never writes a foreign key into a read-only model: a row cannot be moved to another tenant or owner', () => {
+    const built = buildAdminDataCatalog(
+      [
+        model('Account', [
+          { name: 'name', kind: 'scalar', type: 'String' },
+          { name: 'organizationId', kind: 'scalar', type: 'String', isReadOnly: true },
+          {
+            name: 'organization',
+            kind: 'object',
+            type: 'Organization',
+            relationFromFields: ['organizationId'],
+          },
+          {
+            name: 'categoryId',
+            kind: 'scalar',
+            type: 'String',
+            isReadOnly: true,
+            isOptional: true,
+          },
+          {
+            name: 'category',
+            kind: 'object',
+            type: 'Category',
+            relationFromFields: ['categoryId'],
+          },
+        ]),
+        model('Organization'),
+        model('Category'),
+      ],
+      { readOnlyModels: ['Organization'] },
+    )
+    const account = built.models.get('Account')!
+    expect(account.access).toBe('writable')
+    expect(account.fields.get('organizationId')).toMatchObject({
+      writableOnCreate: false,
+      writableOnUpdate: false,
+    })
+    // Still readable and filterable: only the write is refused.
+    expect(account.fields.get('organizationId')!.readable).toBe(true)
+    expect(account.fields.get('organization')!.filterable).toBe(true)
+    // A foreign key into a writable model, and the row's own scalars, stay writable.
+    expect(account.fields.get('categoryId')!.writableOnUpdate).toBe(true)
+    expect(account.fields.get('name')!.writableOnUpdate).toBe(true)
+    // The default read-only models count too.
+    const post = buildAdminDataCatalog([
+      model('Note', [
+        { name: 'auditLogId', kind: 'scalar', type: 'String', isReadOnly: true },
+        { name: 'auditLog', kind: 'object', type: 'AuditLog', relationFromFields: ['auditLogId'] },
+      ]),
+      model('AuditLog'),
+    ]).models.get('Note')!
+    expect(post.fields.get('auditLogId')!.writableOnUpdate).toBe(false)
+  })
+
   it('writes nothing on a read-only model', () => {
     const token = catalog.models.get('ApiToken')!
     expect([...token.fields.values()].some(f => f.writableOnCreate || f.writableOnUpdate)).toBe(

@@ -582,7 +582,8 @@ function registerSingleWriteTools(server: McpServer, ctx: ToolContext, names: st
     {
       description:
         'Superadmin data tools: delete one row by id. The result lists the rows the delete ' +
-        'cascaded to or cleared in other models. dryRun shows them without deleting. Audited.',
+        'cascaded to or cleared in other models this catalog lists; models it hides can be ' +
+        'affected too and are not shown. dryRun shows them without deleting. Audited.',
       inputSchema: schema<{ model: string; id: string | number; dryRun?: boolean }>(
         { model: modelArg(names), id: idArg, dryRun: dryRunArg },
         ['model', 'id'],
