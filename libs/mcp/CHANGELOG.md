@@ -3,6 +3,17 @@
 All notable changes to `@nestledjs/mcp`. The README's "Changes" section has the details and the
 behaviour changes for each version.
 
+## 0.4.1
+
+### Fixed
+
+- The superadmin data tools no longer write a foreign key that points into a read-only model. In
+  0.4.0 a foreign key was writable whenever its target was visible, so with `Organization` or
+  `User` read-only a write could still move a row into another organization or onto another user.
+  Such foreign keys are now read-only; a model whose required foreign key points at a read-only
+  model can no longer be created through `data_create`.
+- `data_delete` says that its cascade preview covers only the models the catalog lists.
+
 ## 0.4.0
 
 ### Added
