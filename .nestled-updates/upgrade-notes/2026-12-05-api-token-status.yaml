@@ -2,9 +2,9 @@ id: 2026-12-05-api-token-status
 title: >-
   API tokens report whether they work (`status`), so token lists stop calling expired, superseded
   or out-of-organization tokens active
-priority: medium
+priority: normal
 area: api
-type: fix
+type: correctness
 delivery: code-patch
 applyAfter: [2026-12-04-mcp-0-4-1-read-only-foreign-keys]
 
