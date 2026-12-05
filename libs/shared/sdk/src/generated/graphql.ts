@@ -348,6 +348,7 @@ export type ApiToken = {
 export enum ApiTokenStatus {
   Active = 'ACTIVE',
   Expired = 'EXPIRED',
+  NotAMember = 'NOT_A_MEMBER',
   OwnerInactive = 'OWNER_INACTIVE',
   Revoked = 'REVOKED',
   Superseded = 'SUPERSEDED',

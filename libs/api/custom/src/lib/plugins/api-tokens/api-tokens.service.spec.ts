@@ -31,6 +31,7 @@ describe('ApiTokensService', () => {
       },
       organizationMember: {
         findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       user: {
         findUnique: jest.fn().mockResolvedValue({ authGeneration: 0 }),
@@ -145,6 +146,9 @@ describe('ApiTokensService', () => {
       }
 
       mockData.organizationMember.findFirst.mockResolvedValue({ id: 'member-123' })
+      mockData.organizationMember.findMany.mockResolvedValue([
+        { userId, organizationId: 'org-123' },
+      ])
       mockData.apiToken.create.mockResolvedValue(owned(mockApiToken as any))
 
       const result = await service.generateApiToken(userId, input)
@@ -854,20 +858,48 @@ describe('ApiTokensService: a listed status matches what validation accepts', ()
       { id: 'expired', revoked: false, expiresAt: past, authGeneration: 1 },
       { id: 'superseded', revoked: false, expiresAt: null, authGeneration: 0 },
       { id: 'active', revoked: false, expiresAt: null, authGeneration: 1 },
+      {
+        id: 'left-org',
+        revoked: false,
+        expiresAt: null,
+        authGeneration: 1,
+        organizationId: 'org-gone',
+      },
+      {
+        id: 'member',
+        revoked: false,
+        expiresAt: null,
+        authGeneration: 1,
+        organizationId: 'org-kept',
+      },
+      {
+        id: 'owner-disabled',
+        revoked: false,
+        expiresAt: null,
+        authGeneration: 1,
+        user: { authGeneration: 1, isActive: false },
+      },
     ].map(row => ({
+      organizationId: null,
+      user: { authGeneration: 1, isActive: true },
       ...row,
       userId: 'u1',
       tokenHash: `hash-${row.id}`,
-      organizationId: null,
       resource: null,
       scopes: [],
-      user: { authGeneration: 1, isActive: true },
     }))
+    // The owner still belongs to org-kept and has left org-gone.
     const data: any = {
       apiToken: {
         findMany: jest.fn().mockResolvedValue(rows),
         findFirst: jest.fn(),
         update: jest.fn().mockResolvedValue({}),
+      },
+      organizationMember: {
+        findMany: jest.fn().mockResolvedValue([{ userId: 'u1', organizationId: 'org-kept' }]),
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.organizationId === 'org-kept' ? { id: 'm1' } : null,
+        ),
       },
     }
     const service = new ApiTokensService(data, { logEvent: jest.fn() } as any)
@@ -877,12 +909,18 @@ describe('ApiTokensService: a listed status matches what validation accepts', ()
       ['expired', ApiTokenStatus.EXPIRED],
       ['superseded', ApiTokenStatus.SUPERSEDED],
       ['active', ApiTokenStatus.ACTIVE],
+      ['left-org', ApiTokenStatus.NOT_A_MEMBER],
+      ['member', ApiTokenStatus.ACTIVE],
+      ['owner-disabled', ApiTokenStatus.OWNER_INACTIVE],
     ])
 
     for (const row of rows) {
       data.apiToken.findFirst.mockResolvedValueOnce(row)
       const accepted = (await service.validateApiToken(`value-of-${row.id}`)) !== null
-      expect({ id: row.id, accepted }).toEqual({ id: row.id, accepted: row.id === 'active' })
+      expect({ id: row.id, accepted }).toEqual({
+        id: row.id,
+        accepted: ['active', 'member'].includes(row.id),
+      })
     }
   })
 })

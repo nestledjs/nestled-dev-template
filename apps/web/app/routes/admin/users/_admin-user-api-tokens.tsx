@@ -9,19 +9,10 @@ import {
   type AdminRevokeApiTokenMutation,
   type AdminRevokeApiTokenMutationVariables,
 } from '@nestled-template/shared/sdk'
+import { TokenStatusBadge } from '../../settings/_mcp-shared'
 
 function formatDate(value?: string | null): string {
   return value ? new Date(value).toLocaleDateString() : 'never'
-}
-
-/**
- * Why an unrevoked token no longer works. The API computes `status` with the same rules it applies
- * when a token is presented, so an expired or superseded token is never counted as active.
- */
-const NOT_WORKING_LABEL: Partial<Record<ApiTokenStatus, string>> = {
-  [ApiTokenStatus.Expired]: 'Expired',
-  [ApiTokenStatus.Superseded]: 'Credentials reset',
-  [ApiTokenStatus.OwnerInactive]: 'Owner disabled',
 }
 
 /**
@@ -99,11 +90,7 @@ export function AdminUserApiTokens({ userId }: Readonly<{ userId: string }>) {
                 </p>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Last used {formatDate(token.lastUsedAt)} · expires {formatDate(token.expiresAt)}
-                  {NOT_WORKING_LABEL[token.status] && (
-                    <span className="ml-2 font-medium text-amber-700 dark:text-amber-300">
-                      {NOT_WORKING_LABEL[token.status]}
-                    </span>
-                  )}
+                  <TokenStatusBadge status={token.status} />
                 </p>
               </div>
               {token.revoked ? (
