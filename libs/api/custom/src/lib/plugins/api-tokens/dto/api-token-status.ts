@@ -16,6 +16,8 @@ export enum ApiTokenStatus {
   SUPERSEDED = 'SUPERSEDED',
   /** Its owner's account is disabled. */
   OWNER_INACTIVE = 'OWNER_INACTIVE',
+  /** Scoped to an organization its owner no longer belongs to. */
+  NOT_A_MEMBER = 'NOT_A_MEMBER',
 }
 
 registerEnumType(ApiTokenStatus, { name: 'ApiTokenStatus' })
@@ -25,6 +27,7 @@ export interface ApiTokenStatusToken {
   revoked: boolean
   expiresAt: Date | null
   authGeneration: number
+  organizationId?: string | null
 }
 
 /** The owner fields the status rules read. */
@@ -35,17 +38,23 @@ export interface ApiTokenStatusOwner {
 
 /**
  * The single source of truth for whether a token works. ApiTokensService.validateApiToken refuses
- * every token this does not call ACTIVE, and the token lists report the same value, so a list can
- * never call a refused token active.
+ * every token this does not call ACTIVE, and every token the API returns carries the same value, so
+ * a list can never call a refused token active.
+ *
+ * Pure: organization membership is a database lookup, so the caller passes its verdict as
+ * `ownerIsMember` (whether the owner still belongs to `token.organizationId`; ignored for a
+ * user-wide token).
  */
 export function apiTokenStatus(
   token: ApiTokenStatusToken,
   owner: ApiTokenStatusOwner,
+  ownerIsMember: boolean,
   now: Date = new Date(),
 ): ApiTokenStatus {
   if (token.revoked) return ApiTokenStatus.REVOKED
   if (token.authGeneration !== owner.authGeneration) return ApiTokenStatus.SUPERSEDED
   if (!owner.isActive) return ApiTokenStatus.OWNER_INACTIVE
   if (token.expiresAt && token.expiresAt < now) return ApiTokenStatus.EXPIRED
+  if (token.organizationId && !ownerIsMember) return ApiTokenStatus.NOT_A_MEMBER
   return ApiTokenStatus.ACTIVE
 }
