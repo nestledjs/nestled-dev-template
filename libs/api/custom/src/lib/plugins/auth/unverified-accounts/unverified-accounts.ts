@@ -19,10 +19,12 @@ class KeepAccount extends Error {}
 
 /**
  * Accounts neither the backfill nor the cleanup may ever touch, beyond the excluded email domains:
- * add a condition here for any field your installation uses to mark a service or agent identity
- * (`{ isAgent: true }`, say). The template has no such field.
+ * return a condition here for any field your installation uses to mark a service or agent identity
+ * (`[{ isAgent: true }]`, say). The template has no such field.
  */
-export const PROTECTED_ACCOUNT_CONDITIONS: Prisma.UserWhereInput[] = []
+export function protectedAccountConditions(): Prisma.UserWhereInput[] {
+  return []
+}
 
 /** Tables whose `organizationId` rows a freshly bootstrapped organization holds by itself. */
 const ORGANIZATION_SCAFFOLDING_TABLES = new Set(['Role', 'OrganizationMember', 'AuditLog'])
@@ -72,7 +74,7 @@ function inDomains(domains: string[]): Prisma.EmailWhereInput {
 
 /** Conditions that keep excluded-domain and protected accounts out of any maintenance query. */
 export function protectedAccountExclusions(settings: MaintenanceSettings): Prisma.UserWhereInput[] {
-  const exclusions: Prisma.UserWhereInput[] = PROTECTED_ACCOUNT_CONDITIONS.map(condition => ({
+  const exclusions: Prisma.UserWhereInput[] = protectedAccountConditions().map(condition => ({
     NOT: condition,
   }))
   if (settings.excludedEmailDomains.length > 0) {
@@ -250,18 +252,15 @@ export async function deleteUnverifiedAccount(
         where: { userId },
         select: { organizationId: true },
       })
-      for (const { organizationId } of memberships) {
-        const members = await tx.organizationMember.count({ where: { organizationId } })
-        if (members > 1 || (await organizationHoldsData(tx, organizationId))) {
-          throw new KeepAccount()
-        }
-      }
+      const organizationIds = memberships.map(membership => membership.organizationId)
+      if (await anyOrganizationHoldsData(tx, organizationIds)) throw new KeepAccount()
 
-      for (const { organizationId } of memberships) {
-        await tx.auditLog.deleteMany({ where: { organizationId } })
-        await tx.organizationMember.deleteMany({ where: { organizationId } })
-        await tx.role.deleteMany({ where: { organizationId } })
-        await tx.organization.delete({ where: { id: organizationId } })
+      if (organizationIds.length > 0) {
+        const inOrganizations = { organizationId: { in: organizationIds } }
+        await tx.auditLog.deleteMany({ where: inOrganizations })
+        await tx.organizationMember.deleteMany({ where: inOrganizations })
+        await tx.role.deleteMany({ where: inOrganizations })
+        await tx.organization.deleteMany({ where: { id: { in: organizationIds } } })
       }
       await deleteAccountRecords(tx, userId)
       await tx.user.delete({ where: { id: userId } })
@@ -299,7 +298,7 @@ async function deleteAccountRecords(tx: Tx, userId: string): Promise<void> {
  *
  * Never touched: verified accounts, anyone who has ever signed in, super admins, login-provider and
  * invited accounts, members of an organization with someone else in it, excluded email domains and
- * PROTECTED_ACCOUNT_CONDITIONS.
+ * protectedAccountConditions().
  */
 export async function runUnverifiedAccountCleanup(
   db: Db,
@@ -327,9 +326,11 @@ export async function runUnverifiedAccountCleanup(
   if (options.dryRun) return result
 
   // An account the delete kept (its organization holds data) is still abandoned: deactivate it.
+  // One account at a time: each delete is its own transaction, and a nightly pass of a few rows
+  // gains nothing from holding many connections at once.
   const keptIds: string[] = []
   for (const account of toDelete) {
-    const outcome = await deleteUnverifiedAccount(db, account.id, settings, now)
+    const outcome = await deleteUnverifiedAccount(db, account.id, settings, now) // NOSONAR typescript:S9382
     if (outcome === 'deleted') result.deleted++
     else keptIds.push(account.id)
   }
@@ -377,7 +378,11 @@ export async function findGrandfatherCandidates(
   const candidates: GrandfatherCandidate[] = []
   for (const row of rows) {
     const reasons: GrandfatherCandidate['reasons'] = []
-    if (row.lastSuccessfulLogin && (await anyOrganizationHoldsData(db, row.organizations))) {
+    const organizationIds = row.organizations.map(membership => membership.organizationId)
+    // Sequential on purpose (typescript:S9382): one connection for the whole dry run.
+    const holdsData =
+      row.lastSuccessfulLogin && (await anyOrganizationHoldsData(db, organizationIds)) // NOSONAR
+    if (holdsData) {
       reasons.push('signed-in-with-data')
     }
     if (row._count.oAuthAccounts > 0) reasons.push('login-provider')
@@ -393,13 +398,18 @@ export async function findGrandfatherCandidates(
  * Whether any of these organizations holds real data: another member, or any row beyond the
  * scaffolding signup created (see organizationHoldsData).
  */
-async function anyOrganizationHoldsData(
-  db: Db,
-  memberships: Array<{ organizationId: string }>,
-): Promise<boolean> {
-  for (const { organizationId } of memberships) {
-    const members = await db.organizationMember.count({ where: { organizationId } })
-    if (members > 1 || (await organizationHoldsData(db, organizationId))) return true
+async function anyOrganizationHoldsData(db: Db | Tx, organizationIds: string[]): Promise<boolean> {
+  if (organizationIds.length === 0) return false
+  const shared = await db.organizationMember.groupBy({
+    by: ['organizationId'],
+    where: { organizationId: { in: organizationIds } },
+    _count: { _all: true },
+  })
+  if (shared.some(group => group._count._all > 1)) return true
+  // One at a time, and stopping at the first: on a transaction client queries run one at a time
+  // anyway, and most organizations are answered by the first table that holds a row.
+  for (const organizationId of organizationIds) {
+    if (await organizationHoldsData(db, organizationId)) return true // NOSONAR typescript:S9382
   }
   return false
 }

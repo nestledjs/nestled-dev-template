@@ -598,7 +598,7 @@ describe('AdminService', () => {
       }
       mockData.organization.create = jest.fn().mockResolvedValue({ id: 'org-new' })
       mockData.permission = {
-        upsert: jest.fn().mockResolvedValue({}),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
         findMany: jest.fn().mockResolvedValue([]),
       }
       mockData.role = {
