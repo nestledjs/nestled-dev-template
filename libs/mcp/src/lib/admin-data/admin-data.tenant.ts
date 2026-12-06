@@ -1,5 +1,9 @@
 import type { AdminDataCatalog, AdminDataModel } from './admin-data.catalog'
-import type { McpAdminDataCrossTenantWarning, McpAdminDataTenant } from './admin-data.types'
+import type {
+  McpAdminDataCrossTenantWarning,
+  McpAdminDataTenant,
+  McpDataModel,
+} from './admin-data.types'
 
 type Row = Record<string, unknown>
 
@@ -10,8 +14,14 @@ export type AdminDataTenantReader = (
   select: Record<string, true>,
 ) => Promise<Row[]>
 
-/** The tenant setting, checked: two non-empty strings, or a TypeError naming the problem. */
-export function checkAdminDataTenant(tenant: unknown): McpAdminDataTenant | undefined {
+/**
+ * The tenant setting, checked: two non-empty strings naming a model of the catalog and a scalar
+ * field on at least one other model, or a TypeError naming the problem.
+ */
+export function checkAdminDataTenant(
+  tenant: unknown,
+  models: readonly McpDataModel[],
+): McpAdminDataTenant | undefined {
   if (tenant === undefined) return undefined
   const value = tenant as Partial<McpAdminDataTenant> | null
   if (
@@ -25,7 +35,24 @@ export function checkAdminDataTenant(tenant: unknown): McpAdminDataTenant | unde
       '@nestledjs/mcp admin data: policy.tenant must be { model: string, field: string }',
     )
   }
-  return { model: value.model, field: value.field }
+  const { model, field } = value
+  if (!models.some(m => m.name === model)) {
+    throw new TypeError(
+      `@nestledjs/mcp admin data: policy.tenant.model "${model}" is not a model of the catalog`,
+    )
+  }
+  const holds = models.some(
+    m =>
+      m.name !== model &&
+      m.fields.some(f => f.name === field && (f.kind === undefined || f.kind === 'scalar')),
+  )
+  if (!holds) {
+    throw new TypeError(
+      `@nestledjs/mcp admin data: policy.tenant.field "${field}" is not a scalar field on any ` +
+        `model other than ${model}`,
+    )
+  }
+  return { model, field }
 }
 
 /** The model's own tenant field, when it has a readable one (never on the tenant root). */
@@ -54,9 +81,10 @@ function key(value: unknown): string | null {
 /** A changed field that can move a row to another tenant: where it points and how to look it up. */
 interface Pointer {
   field: string
-  /** The model it points into, and the target field it holds; absent for the tenant field itself. */
-  target?: AdminDataModel
-  targetField?: string
+  /** The model it points into (the tenant root for a tenant field that is not a declared key). */
+  target: AdminDataModel
+  /** The target's field the key holds. */
+  targetField: string
 }
 
 function pointerOf(
@@ -73,8 +101,12 @@ function pointerOf(
     const targetField = relation.toFields?.[0] ?? target?.idField.name
     if (target && targetField) return { field: name, target, targetField }
   }
-  // A tenant field that is not a declared foreign key still holds the tenant id itself.
-  if (name === tenant.field && model.name !== tenant.model) return { field: name }
+  // A tenant field that is not a declared foreign key still holds a tenant root id: look it up
+  // there, so an id with no record gives no warning. Without the root in the catalog, no warning.
+  if (name === tenant.field && model.name !== tenant.model) {
+    const root = catalog.models.get(tenant.model)
+    if (root) return { field: name, target: root, targetField: root.idField.name }
+  }
   return null
 }
 
@@ -135,16 +167,13 @@ export async function crossTenantWarnings(
     const next = key(data[name])
     if (!pointer || next === null) continue
 
-    let newTenant: string | undefined = next
-    if (pointer.target && pointer.targetField) {
-      const found = await tenantsOf(tenant, pointer.target, pointer.targetField, [data[name]], read)
-      newTenant = found.get(next)
-    }
+    const found = await tenantsOf(tenant, pointer.target, pointer.targetField, [data[name]], read)
+    const newTenant = found.get(next)
     if (newTenant === undefined) continue
 
     // Rows with no tenant of their own take it from the record this key points at now.
     let viaOld = new Map<string, string>()
-    if (!own && !isRoot && pointer.target && pointer.targetField) {
+    if (!own && !isRoot) {
       viaOld = await tenantsOf(
         tenant,
         pointer.target,

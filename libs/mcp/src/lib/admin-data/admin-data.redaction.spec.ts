@@ -17,13 +17,13 @@ function redacted(name: string): boolean {
 
 // Field names as whitespace-separated lists, so no line pairs a credential-like name with a value.
 
-// Names a downstream app had hidden by the 0.4 substring pattern; none is a secret. "otp" inside
-// n-o-t-p, "hash" inside has-H once lowercased, "token" naming facts about tokens, and other
-// substrings the 0.4 pattern caught.
+// Ordinary names the old substring pattern hid; none is a secret. "otp" inside n-o-t-p, "hash"
+// inside has-H once lowercased, "token" naming facts about tokens, and ordinary words that begin or
+// end with otp, hash or salt (the exceptions to the run-together rule).
 const NOT_SECRET = `
   doNotPublish do_not_publish notPublishableReason isNotPrimary hasHeadphones hasHelmet
   has_helmet hashtag tokenTtlHours token_ttl_hours apiTokensCount api_tokens_count
-  tokenExpiresAt tokenType basalt footprintArea isSaltwater
+  tokenExpiresAt tokenType basalt footprintArea isSaltwater footprint hashtags
 `
   .trim()
   .split(/\s+/)
@@ -42,6 +42,21 @@ const SECRET = `
   .trim()
   .split(/\s+/)
 
+// Run-together words: secret words inside one word, and otp, hash or salt at either end of one.
+const RUN_TOGETHER_SECRET = `
+  otpauth_url otpauthUrl OTPAUTH_URL tokenvalue stripesecretkey STRIPESECRETKEY privatekeypem
+  webhooksecretkey clientsecretvalue recoverycodes credentialsjson saltvalue
+`
+  .trim()
+  .split(/\s+/)
+
+// What a token is, not a fact about it: a token row's id, a revocation counter.
+const TOKEN_IDENTITY = `
+  tokenId tokenVersion refreshTokenId token_id token_version
+`
+  .trim()
+  .split(/\s+/)
+
 describe('the default redaction rule (whole words, 0.5.0)', () => {
   it.each(NOT_SECRET)('does not redact %s', name => {
     expect(redacted(name)).toBe(false)
@@ -51,8 +66,18 @@ describe('the default redaction rule (whole words, 0.5.0)', () => {
     expect(redacted(name)).toBe(true)
   })
 
-  it('keeps both lists complete', () => {
-    expect(NOT_SECRET).toHaveLength(17)
+  it.each(RUN_TOGETHER_SECRET)('redacts the run-together %s', name => {
+    expect(redacted(name)).toBe(true)
+  })
+
+  it.each(TOKEN_IDENTITY)('redacts %s (a token id or version is not metadata)', name => {
+    expect(redacted(name)).toBe(true)
+  })
+
+  it('keeps every list complete', () => {
+    expect(NOT_SECRET).toHaveLength(19)
     expect(SECRET).toHaveLength(48)
+    expect(RUN_TOGETHER_SECRET).toHaveLength(12)
+    expect(TOKEN_IDENTITY).toHaveLength(5)
   })
 })
