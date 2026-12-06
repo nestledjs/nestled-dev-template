@@ -710,6 +710,113 @@ describe('graphql-utils', () => {
         expect(result[0].options?.label).toContain('ID')
       })
 
+      describe('relation picker search fields', () => {
+        const inviteModel: DatabaseModel = {
+          name: 'Invite',
+          fields: [
+            {
+              name: 'organization',
+              type: 'Organization',
+              kind: 'object',
+              relationName: 'InviteToOrganization',
+              relationFromFields: ['organizationId'],
+              isOptional: false,
+            },
+          ],
+        }
+        const organizationModel: DatabaseModel = {
+          name: 'Organization',
+          fields: [
+            { name: 'id', type: 'String', kind: 'scalar', isId: true },
+            { name: 'name', type: 'String', kind: 'scalar' },
+            { name: 'active', type: 'Boolean', kind: 'scalar' },
+          ],
+        }
+        const sdk = { __AdminOrganizations: 'organizations-doc' }
+
+        function pickerOptions(databaseModels: DatabaseModel[], displayFieldConfig?: any) {
+          const [field] = buildFormFields(sdk, inviteModel, 'create', {
+            databaseModels,
+            displayFieldConfig,
+          })
+          return field.options as any
+        }
+
+        it('does not search a `title` the related model does not have', () => {
+          // Before 1.0.32 every picker searched ['name', 'title'], and Prisma refused the search on
+          // a model without `title` ("Unknown argument `title`").
+          expect(pickerOptions([inviteModel, organizationModel]).searchFields).toEqual(['name'])
+        })
+
+        it('drops configured search fields the related model does not have, or that are not strings', () => {
+          const options = pickerOptions([inviteModel, organizationModel], {
+            Organization: { search: ['name', 'slug', 'active'] },
+          })
+          expect(options.searchFields).toEqual(['name'])
+        })
+
+        it('searches a String id when the related model has no string field', () => {
+          const flagsOnly: DatabaseModel = {
+            name: 'Organization',
+            fields: [
+              { name: 'id', type: 'String', kind: 'scalar', isId: true },
+              { name: 'active', type: 'Boolean', kind: 'scalar' },
+            ],
+          }
+          expect(pickerOptions([inviteModel, flagsOnly]).searchFields).toEqual(['id'])
+        })
+
+        it('searches nothing when the related model has no string field at all', () => {
+          const numeric: DatabaseModel = {
+            name: 'Organization',
+            fields: [{ name: 'id', type: 'Int', kind: 'scalar', isId: true }],
+          }
+          expect(pickerOptions([inviteModel, numeric]).searchFields).toEqual([])
+        })
+
+        it('keeps the preferred fields when the related model is unknown', () => {
+          expect(pickerOptions([inviteModel]).searchFields).toEqual(['name', 'title'])
+        })
+      })
+
+      it('returns the same picker options on every rebuild of an unchanged form', () => {
+        // A @nestledjs/forms search select re-runs its search whenever these change identity. The
+        // edit page rebuilds its fields on every render, so before 1.0.32 a save (two renders)
+        // sent and cancelled one search per relation field: Apollo rejected each cancelled one with
+        // "The operation was aborted.", uncaught.
+        const mockSdk = { __AdminUsers: 'users-doc' }
+        const mockModel: DatabaseModel = {
+          name: 'Post',
+          fields: [
+            {
+              name: 'author',
+              type: 'User',
+              relationName: 'PostToUser',
+              relationFromFields: ['authorId'],
+              isOptional: true,
+            },
+          ],
+        }
+        const build = (isSubmitting: boolean) =>
+          buildFormFields(mockSdk, mockModel, 'update', {
+            // A fresh object each time, as after a refetch: equal contents, new identity.
+            currentItem: { authorId: 'user-1', author: { id: 'user-1', name: 'Ada' } },
+            isSubmitting,
+          })[0].options as any
+
+        const first = build(false)
+        const second = build(true)
+        expect(second.searchFields).toBe(first.searchFields)
+        expect(second.selectOptionsFunction).toBe(first.selectOptionsFunction)
+        expect(second.initialOptions).toBe(first.initialOptions)
+
+        const otherAuthor = buildFormFields(mockSdk, mockModel, 'update', {
+          currentItem: { authorId: 'user-2', author: { id: 'user-2', name: 'Grace' } },
+        })[0].options as any
+        expect(otherAuthor.initialOptions).toEqual([{ value: 'user-2', label: 'Grace' }])
+        expect(otherAuthor.selectOptionsFunction).not.toBe(first.selectOptionsFunction)
+      })
+
       it('should skip list relations for create operations', () => {
         const mockModel: DatabaseModel = {
           name: 'User',
