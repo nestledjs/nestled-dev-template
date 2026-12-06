@@ -198,13 +198,15 @@ client) is refused everything except `me`, `verifyEmail`, `resendVerificationEma
 
 Turning verification on for an existing database, in this order:
 
+1. Apply the migration (`pnpm prisma:deploy`) while the current API keeps serving. It is
+   additive, and the backfill reads the column it adds.
 1. `pnpm accounts:backfill-verified`: a dry run that lists the existing accounts it would mark
    verified (signed in with an organization holding data, a login-provider account, or invited).
-2. The owner reviews the list.
-3. `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also record their
+1. The owner reviews the list.
+1. `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also record their
    primary address as verified).
-4. Deploy.
-5. Later, preview the cleanup with `pnpm accounts:cleanup-unverified` (a dry run), then set
+1. Deploy.
+1. Later, preview the cleanup with `pnpm accounts:cleanup-unverified` (a dry run), then set
    `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true`.
 
 ## Deployment
