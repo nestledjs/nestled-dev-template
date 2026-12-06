@@ -29,6 +29,21 @@ const envInt = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
 }
 
+// A comma-separated env var as a list of trimmed, lower-cased, non-empty entries.
+const envList = (value: string | undefined): string[] =>
+  (value ?? '')
+    .split(',')
+    .map(entry => entry.trim().toLowerCase())
+    .filter(entry => entry.length > 0)
+
+// PUBLIC_SIGNUP_ENABLED, or the older PUBLIC_REGISTRATION_ENABLED some installations already use.
+// The new name wins when both are set; unset, public signup stays on, as it always was.
+export const publicSignupEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => {
+  const current = env['PUBLIC_SIGNUP_ENABLED']?.trim() ?? ''
+  if (current.length > 0) return envBool(current, true)
+  return envBool(env['PUBLIC_REGISTRATION_ENABLED'], true)
+}
+
 // Origin-only, self-healing API URL (see api-url.ts). configuration() reads process.env directly
 // rather than the Joi-validated value, so normalize here too — not just in validation.ts.
 const apiOrigin = () =>
@@ -214,5 +229,34 @@ export const configuration = () => ({
     mxTimeoutMs: envInt(process.env['SIGNUP_MX_TIMEOUT_MS'], 3000),
     // Static list, no network, no false positives on fixture domains — safe to default on.
     blockDisposable: envBool(process.env['SIGNUP_BLOCK_DISPOSABLE'], true),
+    // Off: register answers a clear error and the web hides its signup link. Invitations still work.
+    publicSignupEnabled: publicSignupEnabled(),
+    // A new account gets no session, no organization and no API access until it verifies its
+    // email. Existing unverified accounts are refused too, so run the grandfather backfill first.
+    requireEmailVerification: envBool(process.env['REQUIRE_EMAIL_VERIFICATION'], true),
+    // Per-IP limit on login and the password-reset request, separate from the per-account lockout.
+    // Off under test, like the signup throttle, so e2e suites can sign in freely.
+    loginThrottle: {
+      enabled: envBool(process.env['LOGIN_THROTTLE_ENABLED'], process.env['NODE_ENV'] !== 'test'),
+      ttlSeconds: envInt(process.env['LOGIN_THROTTLE_TTL'], 900),
+      limit: envInt(process.env['LOGIN_THROTTLE_LIMIT'], 10),
+    },
+    // The register form's hidden field and signed minimum time-to-submit. A register call that
+    // fails either gets the normal "check your email" answer and creates nothing. Off under test,
+    // where API suites register without the form.
+    formTrap: {
+      enabled: envBool(process.env['SIGNUP_FORM_TRAP_ENABLED'], process.env['NODE_ENV'] !== 'test'),
+      minSeconds: envInt(process.env['SIGNUP_FORM_MIN_SECONDS'], 3),
+      maxAgeSeconds: envInt(process.env['SIGNUP_FORM_MAX_AGE_SECONDS'], 3600),
+    },
+  },
+  // Abandoned signups: accounts that never verified their email and never signed in. Off until an
+  // installation has run the grandfather backfill and turns it on (see .env.example).
+  unverifiedAccountCleanup: {
+    enabled: envBool(process.env['UNVERIFIED_ACCOUNT_CLEANUP_ENABLED'], false),
+    deactivateDays: envInt(process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'], 7),
+    deleteDays: envInt(process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'], 30),
+    // Service and agent identities the backfill and the cleanup must never touch.
+    excludedEmailDomains: envList(process.env['CLEANUP_EXCLUDED_EMAIL_DOMAINS']),
   },
 })
