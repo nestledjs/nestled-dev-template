@@ -127,15 +127,9 @@ export async function createDefaultOrganizationRoles(
   tx: Tx,
   organizationId: string,
 ): Promise<void> {
-  // Global permissions are idempotent upserts, safe on a fresh database. Sequential: queries on one
-  // interactive transaction run one at a time anyway.
-  for (const permission of defaultPermissions) {
-    await tx.permission.upsert({
-      where: { action_subject: { action: permission.action, subject: permission.subject } },
-      update: {},
-      create: permission,
-    })
-  }
+  // Global permissions, created where missing (existing ones are left as they are), so this is safe
+  // on a fresh database too.
+  await tx.permission.createMany({ data: [...defaultPermissions], skipDuplicates: true })
 
   const allPermissions = await tx.permission.findMany()
 
@@ -143,7 +137,7 @@ export async function createDefaultOrganizationRoles(
     const rolePermissions = allPermissions.filter(permission =>
       roleTemplate.permissions.includes(`${permission.subject}:${permission.action}`),
     )
-    await tx.role.create({
+    const role = {
       data: {
         name: roleTemplate.name,
         description: roleTemplate.description,
@@ -151,6 +145,9 @@ export async function createDefaultOrganizationRoles(
         organizationId,
         permissions: { connect: rolePermissions.map(permission => ({ id: permission.id })) },
       },
-    })
+    }
+    // One role at a time (typescript:S9382): queries on an interactive transaction run one at a
+    // time anyway, and createMany cannot connect permissions.
+    await tx.role.create(role) // NOSONAR
   }
 }
