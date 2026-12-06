@@ -1,6 +1,30 @@
-import { ExecutionContext, Injectable, Logger } from '@nestjs/common'
+import { ExecutionContext, Injectable, Logger, SetMetadata } from '@nestjs/common'
+import { Reflector } from '@nestjs/core'
 import { GqlExecutionContext } from '@nestjs/graphql'
 import { ThrottlerException, ThrottlerGuard, ThrottlerLimitDetail } from '@nestjs/throttler'
+
+export const LOGIN_THROTTLE_KEY = 'nestled:loginThrottle'
+
+/**
+ * Puts an operation under the `login` throttler AuthModule registers (LOGIN_THROTTLE_LIMIT per
+ * LOGIN_THROTTLE_TTL seconds per client IP). That throttler skips every operation without this, so
+ * it never reaches the signup mutations or the MCP OAuth routes. Use it with
+ * `@UseGuards(GqlThrottlerGuard)`; on an operation that should not also count against the signup
+ * limit, add `@SkipThrottle({ signup: true })`.
+ */
+export const LoginThrottle = () => SetMetadata(LOGIN_THROTTLE_KEY, true)
+
+const loginThrottleReflector = new Reflector()
+
+/** Whether the operation `context` runs carries `@LoginThrottle()`. */
+export function hasLoginThrottle(context: ExecutionContext): boolean {
+  return (
+    loginThrottleReflector.getAllAndOverride<boolean | undefined>(LOGIN_THROTTLE_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]) === true
+  )
+}
 
 /**
  * ThrottlerGuard for GraphQL resolvers. The stock guard reads req/res off the HTTP context, which

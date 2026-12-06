@@ -145,3 +145,57 @@ describe('the signed-in layout', () => {
     expect(new Set(givenOrganizations).size).toBe(1)
   })
 })
+
+describe('an account that has not verified its email', () => {
+  async function renderUnverified() {
+    const client = new ApolloClient({ link: organizationsLink([]), cache: new InMemoryCache() })
+    const user = { ...TEST_USER, emailValidated: false, emailVerificationPending: true }
+    const router = createMemoryRouter(
+      [
+        {
+          id: 'root',
+          path: '/',
+          loader: () => ({ session: { kind: 'signed-in', user }, theme: 'light' }),
+          element: <App />,
+          children: [
+            {
+              path: 'dashboard',
+              // What the layout's loader returns for it: nothing preloaded.
+              loader: () => ({ myOrganizationsQueryRef: null }),
+              element: <AuthenticatedLayout />,
+              children: [{ index: true, element: <MembersPage /> }],
+            },
+          ],
+        },
+      ],
+      { initialEntries: ['/dashboard'] },
+    )
+    await act(async () => {
+      render(
+        <ApolloProvider client={client}>
+          <RouterProvider router={router} />
+        </ApolloProvider>,
+      )
+    })
+  }
+
+  it('sees only the verify-your-email screen, and nothing is asked of the API for it', async () => {
+    await renderUnverified()
+
+    expect(await screen.findByRole('heading', { name: 'Verify your email' })).toBeInTheDocument()
+    expect(screen.queryByText('Members page')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Send a new link' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Log out' })).toHaveAttribute('href', '/logout')
+    expect(operations).toEqual([])
+  })
+
+  it('can ask for a new link', async () => {
+    await renderUnverified()
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Send a new link' }).click()
+    })
+
+    expect(operations).toEqual(['ResendMyVerificationEmail'])
+  })
+})

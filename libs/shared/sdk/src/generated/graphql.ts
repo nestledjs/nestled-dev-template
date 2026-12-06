@@ -260,6 +260,7 @@ export type AdminUserDetails = {
   SecurityEvent?: Maybe<Array<SecurityEvent>>
   TeamMember?: Maybe<Array<TeamMember>>
   UserPreference?: Maybe<Array<UserPreference>>
+  accountVerifiedAt?: Maybe<Scalars['DateTime']['output']>
   activeOrganizationId?: Maybe<Scalars['String']['output']>
   activeSessions: Array<AdminUserSession>
   addresses?: Maybe<Array<Address>>
@@ -270,6 +271,7 @@ export type AdminUserDetails = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
+  emailVerificationPending: Scalars['Boolean']['output']
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -422,6 +424,13 @@ export type AuditLogListRelationFilterInput2 = {
   every?: InputMaybe<AuditLogFilterInput3>
   none?: InputMaybe<AuditLogFilterInput3>
   some?: InputMaybe<AuditLogFilterInput3>
+}
+
+/** What an auth mutation did: signed in, needs the second factor, or needs email verification */
+export enum AuthStatus {
+  SignedIn = 'SIGNED_IN',
+  TwoFactorRequired = 'TWO_FACTOR_REQUIRED',
+  VerificationRequired = 'VERIFICATION_REQUIRED',
 }
 
 export type BooleanFilterInput = {
@@ -1017,6 +1026,7 @@ export type ExportUserDataOutput = {
 export enum FailureReason {
   AccountDisabled = 'ACCOUNT_DISABLED',
   AccountLocked = 'ACCOUNT_LOCKED',
+  EmailNotVerified = 'EMAIL_NOT_VERIFIED',
   ExpiredToken = 'EXPIRED_TOKEN',
   Invalid_2Fa = 'INVALID_2FA',
   InvalidEmail = 'INVALID_EMAIL',
@@ -1630,6 +1640,7 @@ export type ListUserInput = {
   SecurityEventIds?: InputMaybe<Array<Scalars['String']['input']>>
   TeamMemberIds?: InputMaybe<Array<Scalars['String']['input']>>
   UserPreferenceIds?: InputMaybe<Array<Scalars['String']['input']>>
+  accountVerifiedAt?: InputMaybe<Scalars['DateTime']['input']>
   activeOrganizationId?: InputMaybe<Scalars['String']['input']>
   addressesIds?: InputMaybe<Array<Scalars['String']['input']>>
   avatarId?: InputMaybe<Scalars['String']['input']>
@@ -3057,6 +3068,7 @@ export type Query = {
   securityEventsByType: Array<SecurityEvent>
   securityEventsCount?: Maybe<CorePaging>
   securitySummary: SecuritySummary
+  signupSettings: SignupSettings
   storedFile?: Maybe<StoredFile>
   storedFiles?: Maybe<Array<StoredFile>>
   storedFilesCount?: Maybe<CorePaging>
@@ -3423,11 +3435,14 @@ export type RegisterInput = {
   captchaToken?: InputMaybe<Scalars['String']['input']>
   email: Scalars['String']['input']
   firstName?: InputMaybe<Scalars['String']['input']>
+  formToken?: InputMaybe<Scalars['String']['input']>
   lastName?: InputMaybe<Scalars['String']['input']>
   organizationName?: InputMaybe<Scalars['String']['input']>
   password: Scalars['String']['input']
   phone?: InputMaybe<Scalars['String']['input']>
   username?: InputMaybe<Scalars['String']['input']>
+  /** Leave empty. Present so automated form fillers can be told apart from people. */
+  website?: InputMaybe<Scalars['String']['input']>
 }
 
 export type RegisterWithInvitationInput = {
@@ -3677,6 +3692,16 @@ export type Setup2FaOutput = {
   otpauthUrl: Scalars['String']['output']
   qrCode: Scalars['String']['output']
   secret: Scalars['String']['output']
+}
+
+export type SignupSettings = {
+  __typename?: 'SignupSettings'
+  /** Signed form token for register(input.formToken). Submit it no sooner than a few seconds after fetching it. Null when public signup is off. */
+  formToken?: Maybe<Scalars['String']['output']>
+  /** Whether anyone may register (PUBLIC_SIGNUP_ENABLED). Invitations always work. */
+  publicSignupEnabled: Scalars['Boolean']['output']
+  /** Whether a new account must verify its email before it can sign in (REQUIRE_EMAIL_VERIFICATION) */
+  requireEmailVerification: Scalars['Boolean']['output']
 }
 
 export type StaffUpdateEmailInput = {
@@ -4547,6 +4572,7 @@ export type User = {
   SecurityEvent?: Maybe<Array<SecurityEvent>>
   TeamMember?: Maybe<Array<TeamMember>>
   UserPreference?: Maybe<Array<UserPreference>>
+  accountVerifiedAt?: Maybe<Scalars['DateTime']['output']>
   activeOrganizationId?: Maybe<Scalars['String']['output']>
   addresses?: Maybe<Array<Address>>
   avatar?: Maybe<StoredFile>
@@ -4556,6 +4582,7 @@ export type User = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
+  emailVerificationPending: Scalars['Boolean']['output']
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -4594,6 +4621,7 @@ export type UserFilterInput = {
   SecurityEvent?: InputMaybe<SecurityEventListRelationFilterInput>
   TeamMember?: InputMaybe<TeamMemberListRelationFilterInput>
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput>
+  accountVerifiedAt?: InputMaybe<DateTimeFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput>
   avatar?: InputMaybe<StoredFileRelationFilterInput>
@@ -4635,6 +4663,7 @@ export type UserFilterInput2 = {
   SecurityEvent?: InputMaybe<SecurityEventListRelationFilterInput2>
   TeamMember?: InputMaybe<TeamMemberListRelationFilterInput2>
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput2>
+  accountVerifiedAt?: InputMaybe<DateTimeFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
   avatar?: InputMaybe<StoredFileRelationFilterInput2>
@@ -4669,6 +4698,7 @@ export type UserFilterInput2 = {
 }
 
 export type UserFilterInput3 = {
+  accountVerifiedAt?: InputMaybe<DateTimeFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   avatarId?: InputMaybe<StringFilterInput>
   bio?: InputMaybe<StringFilterInput>
@@ -4758,6 +4788,7 @@ export type UserRelationFilterInput = {
   SecurityEvent?: InputMaybe<SecurityEventListRelationFilterInput2>
   TeamMember?: InputMaybe<TeamMemberListRelationFilterInput2>
   UserPreference?: InputMaybe<UserPreferenceListRelationFilterInput2>
+  accountVerifiedAt?: InputMaybe<DateTimeFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   addresses?: InputMaybe<AddressListRelationFilterInput2>
   avatar?: InputMaybe<StoredFileRelationFilterInput2>
@@ -4794,6 +4825,7 @@ export type UserRelationFilterInput = {
 }
 
 export type UserRelationFilterInput2 = {
+  accountVerifiedAt?: InputMaybe<DateTimeFilterInput>
   activeOrganizationId?: InputMaybe<StringFilterInput>
   avatarId?: InputMaybe<StringFilterInput>
   bio?: InputMaybe<StringFilterInput>
@@ -4833,8 +4865,12 @@ export type UserSessionOutput = {
 
 export type UserToken = {
   __typename?: 'UserToken'
+  /** The address a verification link was sent to, when status is VERIFICATION_REQUIRED */
+  email?: Maybe<Scalars['String']['output']>
   /** Indicates if 2FA verification is required */
   requires2FA?: Maybe<Scalars['Boolean']['output']>
+  /** What the mutation did. VERIFICATION_REQUIRED: no session until the email is verified. */
+  status?: Maybe<AuthStatus>
   /** Temporary token for 2FA verification */
   tempToken?: Maybe<Scalars['String']['output']>
   /** JWT Bearer token */
@@ -8023,6 +8059,7 @@ export type __AdminUserSummaryFragment = {
   bio?: string | null
   displayName?: string | null
   emailValidated: boolean
+  accountVerifiedAt?: any | null
   avatarId?: string | null
   activeOrganizationId?: string | null
   twoFactorEnabled: boolean
@@ -8049,6 +8086,7 @@ export type __AdminUserDetailsFragment = {
   bio?: string | null
   displayName?: string | null
   emailValidated: boolean
+  accountVerifiedAt?: any | null
   avatarId?: string | null
   activeOrganizationId?: string | null
   twoFactorEnabled: boolean
@@ -8081,6 +8119,7 @@ export type __AdminCreateUserMutation = {
     bio?: string | null
     displayName?: string | null
     emailValidated: boolean
+    accountVerifiedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8124,6 +8163,7 @@ export type __AdminUpdateUserMutation = {
     bio?: string | null
     displayName?: string | null
     emailValidated: boolean
+    accountVerifiedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8157,6 +8197,7 @@ export type __AdminUserQuery = {
     bio?: string | null
     displayName?: string | null
     emailValidated: boolean
+    accountVerifiedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8190,6 +8231,7 @@ export type __AdminUsersQuery = {
     bio?: string | null
     displayName?: string | null
     emailValidated: boolean
+    accountVerifiedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -9042,6 +9084,8 @@ export type UserTokenDetailsFragment = {
   token?: string | null
   requires2FA?: boolean | null
   tempToken?: string | null
+  status?: AuthStatus | null
+  email?: string | null
   user?: {
     __typename?: 'User'
     id: string
@@ -9051,6 +9095,7 @@ export type UserTokenDetailsFragment = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
+    emailVerificationPending: boolean
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9102,6 +9147,7 @@ export type AuthUserDetailsFragment = {
   bio?: string | null
   isSuperAdmin: boolean
   emailValidated: boolean
+  emailVerificationPending: boolean
   twoFactorEnabled: boolean
   createdAt: any
   updatedAt: any
@@ -9154,6 +9200,8 @@ export type LoginMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9163,6 +9211,7 @@ export type LoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9217,6 +9266,8 @@ export type RegisterMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9226,6 +9277,7 @@ export type RegisterMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9280,6 +9332,8 @@ export type RegisterWithInvitationMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9289,6 +9343,7 @@ export type RegisterWithInvitationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9357,6 +9412,7 @@ export type ResetPasswordMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
+    emailVerificationPending: boolean
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9414,6 +9470,7 @@ export type VerifyEmailMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
+    emailVerificationPending: boolean
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9484,6 +9541,8 @@ export type EmulateUserMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9493,6 +9552,7 @@ export type EmulateUserMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9545,6 +9605,8 @@ export type EndEmulationMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9554,6 +9616,7 @@ export type EndEmulationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9618,6 +9681,7 @@ export type VerifyEmailChangeMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
+    emailVerificationPending: boolean
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9704,6 +9768,7 @@ export type MeQuery = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
+    emailVerificationPending: boolean
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9744,6 +9809,18 @@ export type MeQuery = {
       createdAt: any
     }> | null
   } | null
+}
+
+export type SignupSettingsQueryVariables = Exact<{ [key: string]: never }>
+
+export type SignupSettingsQuery = {
+  __typename?: 'Query'
+  signupSettings: {
+    __typename?: 'SignupSettings'
+    publicSignupEnabled: boolean
+    requireEmailVerification: boolean
+    formToken?: string | null
+  }
 }
 
 export type AvailableOAuthProvidersQueryVariables = Exact<{ [key: string]: never }>
@@ -9827,6 +9904,8 @@ export type Complete2FaLoginMutation = {
     token?: string | null
     requires2FA?: boolean | null
     tempToken?: string | null
+    status?: AuthStatus | null
+    email?: string | null
     user?: {
       __typename?: 'User'
       id: string
@@ -9836,6 +9915,7 @@ export type Complete2FaLoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
+      emailVerificationPending: boolean
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -12924,6 +13004,7 @@ export const __AdminUserSummaryFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -12979,6 +13060,7 @@ export const __AdminUserDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -13135,6 +13217,7 @@ export const AuthUserDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -13226,6 +13309,8 @@ export const UserTokenDetailsFragmentDoc = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -13243,6 +13328,7 @@ export const UserTokenDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -23902,6 +23988,7 @@ export const __AdminCreateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24047,6 +24134,7 @@ export const __AdminUpdateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24139,6 +24227,7 @@ export const __AdminUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24246,6 +24335,7 @@ export const __AdminUsers = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -26570,6 +26660,8 @@ export const Login = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -26587,6 +26679,7 @@ export const Login = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -26715,6 +26808,8 @@ export const Register = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -26732,6 +26827,7 @@ export const Register = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -26863,6 +26959,8 @@ export const RegisterWithInvitation = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -26880,6 +26978,7 @@ export const RegisterWithInvitation = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27055,6 +27154,7 @@ export const ResetPassword = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27177,6 +27277,7 @@ export const VerifyEmail = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27371,6 +27472,8 @@ export const EmulateUser = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -27388,6 +27491,7 @@ export const EmulateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27499,6 +27603,8 @@ export const EndEmulation = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -27516,6 +27622,7 @@ export const EndEmulation = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27674,6 +27781,7 @@ export const VerifyEmailChange = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -27937,6 +28045,7 @@ export const Me = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
@@ -28005,6 +28114,33 @@ export const Me = {
     },
   ],
 } as unknown as DocumentNode<MeQuery, MeQueryVariables>
+export const SignupSettings = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'query',
+      name: { kind: 'Name', value: 'SignupSettings' },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'signupSettings' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'Field', name: { kind: 'Name', value: 'publicSignupEnabled' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'requireEmailVerification' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'formToken' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<SignupSettingsQuery, SignupSettingsQueryVariables>
 export const AvailableOAuthProviders = {
   kind: 'Document',
   definitions: [
@@ -28290,6 +28426,8 @@ export const Complete2FaLogin = {
           },
           { kind: 'Field', name: { kind: 'Name', value: 'requires2FA' } },
           { kind: 'Field', name: { kind: 'Name', value: 'tempToken' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'status' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'email' } },
         ],
       },
     },
@@ -28307,6 +28445,7 @@ export const Complete2FaLogin = {
           { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
