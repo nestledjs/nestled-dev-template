@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { type SyntheticEvent, useCallback, useEffect, useMemo, useState } from 'react'
 import './access-control.css'
 import {
   AccessControlPermission,
@@ -45,7 +45,7 @@ function RoleEditor({ role, permissions, busy, onCancel, onSave }: Readonly<Role
   )
   const groups = useMemo(() => permissionGroups(permissions), [permissions])
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: SyntheticEvent<HTMLFormElement, SubmitEvent>) => {
     event.preventDefault()
     await onSave({ name, description, permissionKeys: [...selected] })
   }
