@@ -3,6 +3,25 @@
 All notable changes to `@nestledjs/mcp`. The README's "Changes" section has the details and the
 behaviour changes for each version.
 
+## 0.5.0
+
+### Changed
+
+- The superadmin data tools' default redaction rule matches whole words in camelCase, snake_case
+  and acronyms instead of substrings. `otp` no longer matches `doNotPublish`, `hash` no longer
+  matches `hasHelmet`, and `token` followed by a metadata word (`tokenTtlHours`, `apiTokensCount`,
+  `tokenExpiresAt`) is no longer redacted. Real secrets (`otp`, `otpSecret`, `totpSecret`,
+  `passwordHash`, `refreshToken`, `accessToken`, `apiKey`, `webhookSecret`, `tokenHash`,
+  `twoFactorSecret`, `recoveryCodes`, their snake_case forms, ...) are still redacted.
+- `MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN` is deprecated (the catalog no longer uses it).
+
+### Added
+
+- `policy.tenant` (`{ model, field }`): `data_update` and `data_update_many` dry runs warn when a
+  change points rows at a record of another tenant. A warning only; the write is not refused.
+- `isMcpAdminDataRedactedFieldName`, `adminDataFieldWords`, the `McpAdminDataTenant` and
+  `McpAdminDataCrossTenantWarning` types, and `AdminDataRelation.toFields`.
+
 ## 0.4.1
 
 ### Fixed
