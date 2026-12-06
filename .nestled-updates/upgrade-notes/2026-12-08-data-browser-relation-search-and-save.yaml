@@ -2,7 +2,7 @@ id: 2026-12-08-data-browser-relation-search-and-save
 title: >-
   The admin data browser's relation search, edit save and create page stop failing
   (@nestledjs/data-browser 1.0.32)
-priority: medium
+priority: high
 area: admin
 type: correctness
 delivery: package-release
