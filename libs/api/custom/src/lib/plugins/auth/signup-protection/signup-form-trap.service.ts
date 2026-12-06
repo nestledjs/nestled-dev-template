@@ -38,6 +38,17 @@ export class SignupFormTrapService {
     return this.settings().enabled
   }
 
+  /**
+   * How long a form token must age before it is accepted, and how long it stays valid, in seconds,
+   * so a client can wait out the first and renew the token before the second. Zero and unbounded
+   * while the traps are off.
+   */
+  timing(): { minSeconds: number; maxAgeSeconds: number | null } {
+    const settings = this.settings()
+    if (!settings.enabled) return { minSeconds: 0, maxAgeSeconds: null }
+    return { minSeconds: settings.minSeconds, maxAgeSeconds: settings.maxAgeSeconds }
+  }
+
   /** A token recording that a register form was issued at `now`. */
   issueToken(now: number = Date.now()): string {
     return `${now}.${this.sign(now)}`

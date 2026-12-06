@@ -2784,6 +2784,16 @@ type Setup2FAOutput {
 
 type SignupSettings {
   """
+  Seconds formToken stays valid. A client fetches a new one before then. Null when it does not expire.
+  """
+  formMaxAgeSeconds: Int
+
+  """
+  Seconds formToken must age before register accepts it. A client waits this long after fetching it.
+  """
+  formMinSeconds: Int!
+
+  """
   Signed form token for register(input.formToken). Submit it no sooner than a few seconds after fetching it. Null when public signup is off.
   """
   formToken: String
