@@ -7,10 +7,12 @@ behaviour changes for each version.
 
 ### Changed
 
-- The superadmin data tools' default redaction rule matches whole words in camelCase, snake_case
-  and acronyms instead of substrings. `otp` no longer matches `doNotPublish`, `hash` no longer
-  matches `hasHelmet`, and `token` followed by a metadata word (`tokenTtlHours`, `apiTokensCount`,
-  `tokenExpiresAt`) is no longer redacted. Real secrets (`otp`, `otpSecret`, `totpSecret`,
+- The superadmin data tools' default redaction rule matches within the words of a camelCase,
+  snake_case or acronym name, never across them. `otp` no longer matches `doNotPublish`, `hash` no
+  longer matches `hasHelmet`, `basalt` and `hashtag` are visible, and the word `token` followed by a
+  metadata word (`tokenTtlHours`, `apiTokensCount`, `tokenExpiresAt`) is no longer redacted.
+  Run-together secrets (`stripesecretkey`, `otpauthUrl`, `tokenvalue`, `saltvalue`) and token ids
+  and versions (`tokenId`, `tokenVersion`) stay redacted. Real secrets (`otp`, `otpSecret`, `totpSecret`,
   `passwordHash`, `refreshToken`, `accessToken`, `apiKey`, `webhookSecret`, `tokenHash`,
   `twoFactorSecret`, `recoveryCodes`, their snake_case forms, ...) are still redacted.
 - `MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN` is deprecated (the catalog no longer uses it).
@@ -18,7 +20,9 @@ behaviour changes for each version.
 ### Added
 
 - `policy.tenant` (`{ model, field }`): `data_update` and `data_update_many` dry runs warn when a
-  change points rows at a record of another tenant. A warning only; the write is not refused.
+  change points rows at a record of another tenant. A warning only; the write is not refused, and
+  a failed tenant lookup drops the warning rather than failing the dry run. The setting is checked
+  at startup against `models`.
 - `isMcpAdminDataRedactedFieldName`, `adminDataFieldWords`, the `McpAdminDataTenant` and
   `McpAdminDataCrossTenantWarning` types, and `AdminDataRelation.toFields`.
 
