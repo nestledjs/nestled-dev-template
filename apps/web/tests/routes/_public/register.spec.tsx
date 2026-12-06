@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createTestRouter } from '../../helpers/createTestRouter'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Register from '../../../app/routes/_public/register'
-import { useMutation } from '@apollo/client/react'
+import { useMutation, useQuery } from '@apollo/client/react'
 
 vi.mock('@apollo/client/react', () => ({
   useMutation: vi.fn(),
@@ -106,11 +106,18 @@ vi.mock('@nestledjs/forms-core', () => ({
 
 describe('Register Component', () => {
   let mockRegisterMutation: ReturnType<typeof vi.fn>
+  let signupSettings: Record<string, unknown>
 
   beforeEach(() => {
     mockRegisterMutation = vi.fn()
 
     vi.mocked(useMutation).mockReturnValue([mockRegisterMutation, { loading: false }] as any)
+    signupSettings = {
+      publicSignupEnabled: true,
+      requireEmailVerification: true,
+      formToken: 'signed-form-token',
+    }
+    vi.mocked(useQuery).mockImplementation(() => ({ data: { signupSettings } }) as any)
   })
 
   const renderRegister = async () => {
@@ -255,6 +262,8 @@ describe('Register Component', () => {
               organizationName: 'Acme Corp',
               email: 'john@example.com',
               password: 'securePassword123',
+              // The signed form timestamp from signupSettings; the honeypot is empty.
+              formToken: 'signed-form-token',
             },
           },
         })
@@ -438,6 +447,7 @@ describe('Register Component', () => {
               organizationName: 'Tech Startup Inc',
               email: 'jane@techstartup.com',
               password: 'VerySecurePass123!',
+              formToken: 'signed-form-token',
             },
           },
         })
@@ -526,6 +536,76 @@ describe('Register Component', () => {
         expect(await screen.findByText(/complete the verification challenge/i)).toBeInTheDocument()
         expect(mockRegisterMutation).toHaveBeenCalledTimes(1)
       })
+    })
+  })
+  describe('signup hardening', () => {
+    const fill = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.type(screen.getByLabelText('First Name'), 'John')
+      await user.type(screen.getByLabelText('Last Name'), 'Doe')
+      await user.type(screen.getByLabelText('Organization Name'), 'Acme Corp')
+      await user.type(screen.getByLabelText('Email'), 'john@example.com')
+      await user.type(screen.getByLabelText('Password'), 'securePassword123')
+    }
+
+    it('shows "check your email", and signs nothing in, when verification is required', async () => {
+      const user = userEvent.setup()
+      mockRegisterMutation.mockResolvedValue({
+        data: {
+          register: {
+            token: null,
+            user: null,
+            status: 'VERIFICATION_REQUIRED',
+            email: 'john@example.com',
+          },
+        },
+      })
+
+      await renderRegister()
+      await fill(user)
+      await user.click(screen.getByRole('button', { name: /create account/i }))
+
+      expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument()
+      expect(screen.getByText('john@example.com')).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Send it again' })).toHaveAttribute(
+        'href',
+        '/resend-verification',
+      )
+    })
+
+    it('shows the invitation-only page, and no form, when public signup is off', async () => {
+      signupSettings = {
+        publicSignupEnabled: false,
+        requireEmailVerification: true,
+        formToken: null,
+      }
+
+      await renderRegister()
+
+      expect(screen.getByRole('heading', { name: 'Signup is by invitation' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /create account/i })).not.toBeInTheDocument()
+    })
+
+    it('has a honeypot people never see, and sends what a bot puts in it', async () => {
+      const user = userEvent.setup()
+      mockRegisterMutation.mockResolvedValue({
+        data: {
+          register: { token: null, status: 'VERIFICATION_REQUIRED', email: 'john@example.com' },
+        },
+      })
+
+      await renderRegister()
+      const honeypot = document.querySelector<HTMLInputElement>('input[name="website"]')!
+      expect(honeypot).toHaveAttribute('tabindex', '-1')
+      expect(honeypot.closest('[aria-hidden="true"]')).not.toBeNull()
+
+      await fill(user)
+      await user.type(honeypot, 'https://spam.example')
+      await user.click(screen.getByRole('button', { name: /create account/i }))
+
+      await waitFor(() => expect(mockRegisterMutation).toHaveBeenCalled())
+      expect(mockRegisterMutation.mock.calls[0][0].variables.input.website).toBe(
+        'https://spam.example',
+      )
     })
   })
 })

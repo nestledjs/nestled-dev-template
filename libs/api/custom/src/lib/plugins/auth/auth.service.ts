@@ -1,4 +1,12 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common'
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
 import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
 import { EmailType, User } from '@nestled-template/api/core/models'
@@ -17,13 +25,13 @@ import {
   Setup2FAOutput,
   UserSessionOutput,
   UpdateMyProfileInput,
+  AuthStatus,
+  SignupSettings,
 } from './dto'
 import { CookieOptions, Response } from 'express'
-import {
-  PrismaClientKnownRequestError,
-  defaultPermissions,
-  defaultRoles,
-} from '@nestled-template/api/prisma'
+import { PrismaClientKnownRequestError } from '@nestled-template/api/prisma'
+import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler'
+import { API_ERROR_CODES, forbiddenWithCode } from '@nestled-template/api/utils'
 import { UserToken } from './models'
 import { EmailService } from '@nestled-template/api/integrations'
 import {
@@ -41,7 +49,7 @@ import { ConfigService } from '@nestjs/config'
 import { randomInt } from 'node:crypto'
 import { SecurityEventsService } from '../security'
 import { SessionService, SessionInfo } from './session.service'
-import { EmailHygieneService, TurnstileService } from './signup-protection'
+import { EmailHygieneService, SignupFormTrapService, TurnstileService } from './signup-protection'
 import {
   generate2FASecret,
   verify2FACode,
@@ -53,6 +61,11 @@ import {
 } from './twofa.helper'
 import { PlatformAccessControlService } from '../access-control'
 import { recordAuditLog } from '../../shared/audit-log'
+import {
+  bootstrapSignupOrganization,
+  completeAccountVerification,
+  isAwaitingEmailVerification,
+} from '../../shared/account-verification'
 import {
   AuthTokenClaims,
   claimedAuthGeneration,
@@ -82,6 +95,32 @@ const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
 
 /**
+ * How often an unverified sign-in attempt (a password login or a provider sign-in) may mail a fresh
+ * verification link to the account: once per window per account. The attempt is refused either
+ * way; this only stops repeated attempts from flooding the inbox.
+ */
+const VERIFICATION_RESEND_WINDOW_MS = 15 * 60 * 1000
+
+const EMAIL_NOT_VERIFIED_MESSAGE =
+  'Please verify your email address first. We have sent a verification link to your inbox.'
+
+/** What createUser records beyond the input: how the account starts out. */
+type CreateUserOptions = {
+  /** The organization a password signup asked for, created when it verifies (or now, see register). */
+  signupOrganizationName?: string
+  /** The address is already proven (an accepted invitation): the account starts out verified. */
+  emailVerified?: boolean
+}
+
+/** The organization name register stores for the account: the one asked for, or a default. */
+function signupOrganizationNameFor(payload: RegisterInput): string {
+  const requested = payload.organizationName?.trim()
+  if (requested) return requested
+  const firstName = payload.firstName?.trim()
+  return firstName ? `${firstName}'s Organization` : 'My Organization'
+}
+
+/**
  * Session token lifetimes: the JWT `expiresIn`, and the same span for the session row's expiresAt.
  * Emulation is an admin acting as another user, so it is kept short; the admin can start it again.
  */
@@ -109,7 +148,60 @@ export class AuthService {
     private readonly turnstile: TurnstileService,
     private readonly emailHygiene: EmailHygieneService,
     private readonly accessControl: PlatformAccessControlService,
+    // Optional, so a module (or a spec) that builds AuthService without it still gets the traps.
+    @Optional()
+    private readonly formTrap: SignupFormTrapService = new SignupFormTrapService(config),
+    @Optional()
+    @Inject(ThrottlerStorage)
+    private readonly throttlerStorage: ThrottlerStorage = new ThrottlerStorageService(),
   ) {}
+
+  /** REQUIRE_EMAIL_VERIFICATION: on unless the installation turned it off. */
+  isEmailVerificationRequired(): boolean {
+    return this.config.get<boolean>('signupProtection.requireEmailVerification') ?? true
+  }
+
+  /** PUBLIC_SIGNUP_ENABLED (or its older alias): on unless the installation turned it off. */
+  isPublicSignupEnabled(): boolean {
+    return this.config.get<boolean>('signupProtection.publicSignupEnabled') ?? true
+  }
+
+  /**
+   * The refusal for an account REQUIRE_EMAIL_VERIFICATION holds back, or null when it may go on.
+   * JwtStrategy applies it to every session and API token, outside the few operations an
+   * unverified account needs (`@AllowUnverifiedEmail()`).
+   */
+  emailVerificationRefusal(user: object | null | undefined): ForbiddenException | null {
+    if (!this.isEmailVerificationRequired() || !isAwaitingEmailVerification(user)) return null
+    return forbiddenWithCode(
+      API_ERROR_CODES.EMAIL_NOT_VERIFIED,
+      'Please verify your email address to continue.',
+    )
+  }
+
+  /** What the public signup form needs: whether it is open, and a freshly signed form token. */
+  signupSettings(): SignupSettings {
+    const publicSignupEnabled = this.isPublicSignupEnabled()
+    return {
+      publicSignupEnabled,
+      requireEmailVerification: this.isEmailVerificationRequired(),
+      formToken: publicSignupEnabled ? this.formTrap.issueToken() : null,
+    }
+  }
+
+  private assertPublicSignupEnabled(): void {
+    if (!this.isPublicSignupEnabled()) {
+      throw forbiddenWithCode(
+        API_ERROR_CODES.SIGNUP_DISABLED,
+        'Public signup is closed. Ask an administrator for an invitation.',
+      )
+    }
+  }
+
+  /** The answer register gives whenever no session is issued: "check your email". */
+  private verificationRequired(email: string): UserToken {
+    return { status: AuthStatus.VERIFICATION_REQUIRED, email, token: null, user: null }
+  }
 
   /**
    * Every abuse check for the unauthenticated signup surface, in one place.
@@ -149,7 +241,7 @@ export class AuthService {
     return false
   }
 
-  async createUser(input: UserCreateInput) {
+  async createUser(input: UserCreateInput, options: CreateUserOptions = {}) {
     const password = input.password
     const hashedPassword = hashPassword(password)
     const email = input?.email?.trim()?.toLowerCase()
@@ -189,11 +281,15 @@ export class AuthService {
           displayName,
           password: hashedPassword,
           isSuperAdmin,
+          ...(options.signupOrganizationName && {
+            signupOrganizationName: options.signupOrganizationName,
+          }),
+          ...(options.emailVerified && { emailValidated: true, accountVerifiedAt: new Date() }),
           emails: {
             create: {
               email,
               primary: true,
-              verified: false,
+              verified: options.emailVerified === true,
               emailType: EmailType.WORK,
             },
           },
@@ -229,151 +325,115 @@ export class AuthService {
   }
 
   /**
-   * Creates default roles for a new organization with proper permissions
+   * Public signup. With REQUIRE_EMAIL_VERIFICATION on (the default) it creates the account and mails
+   * the verification link, and nothing else: no organization, no roles, no session. The account
+   * works once the link is followed (verifyEmail creates its organization then), so a bot that gets
+   * past the gate is left with an account it cannot use, which the cleanup job later removes.
+   *
+   * With it off, the account is signed in at once and its organization created now, as before.
    */
-  private async createOrganizationRoles(organizationId: string) {
-    // Ensure global permissions exist (idempotent — safe to call on a fresh DB). Each upsert
-    // targets a distinct unique key, so they are independent and can run concurrently.
-    await Promise.all(
-      defaultPermissions.map(perm =>
-        this.data.permission.upsert({
-          where: { action_subject: { action: perm.action, subject: perm.subject } },
-          update: {},
-          create: perm,
-        }),
-      ),
-    )
-
-    const allPermissions = await this.data.permission.findMany()
-
-    await Promise.all(
-      defaultRoles.map(roleTemplate => {
-        const rolePermissions = allPermissions.filter(p =>
-          roleTemplate.permissions.includes(`${p.subject}:${p.action}`),
-        )
-
-        return this.data.role.create({
-          data: {
-            name: roleTemplate.name,
-            description: roleTemplate.description,
-            isSystem: true,
-            organizationId,
-            permissions: {
-              connect: rolePermissions.map(p => ({ id: p.id })),
-            },
-          },
-        })
-      }),
-    )
-  }
-
-  async register(payload: RegisterInput, sessionInfo?: SessionInfo) {
+  async register(payload: RegisterInput, sessionInfo?: SessionInfo): Promise<UserToken> {
     // Normalize once and reuse. ValidationPipe guarantees a non-empty email by the time we get
     // here, so the gate always receives a real string rather than an optional-chained undefined.
     const primaryEmail = normalizeEmail(payload.email)
+
+    this.assertPublicSignupEnabled()
+
+    // The form traps answer exactly like a real signup and create nothing, so a bot cannot tell
+    // which check it failed, or that it failed one.
+    const trap = this.formTrap.check(payload)
+    if (trap) {
+      Logger.warn(
+        `Register refused without saying so (${trap}) from ${sessionInfo?.ipAddress ?? 'an unknown address'}`,
+      )
+      await this.addBruteForceDelay()
+      return this.verificationRequired(primaryEmail)
+    }
 
     // Gate first: nothing below this line should run for a bot. Both the user row and the
     // verification email are side effects we cannot take back.
     await this.assertSignupAllowed(primaryEmail, payload.captchaToken)
 
-    const user = await this.createUser({
-      ...payload,
-    })
+    const signupOrganizationName = signupOrganizationNameFor(payload)
+    const user = await this.createUser({ ...payload }, { signupOrganizationName })
 
-    if (user) {
-      // Create default organization for the user
-      const trimmedOrgName = payload.organizationName?.trim()
-      const orgName =
-        trimmedOrgName && trimmedOrgName.length > 0
-          ? trimmedOrgName
-          : `${user.firstName}'s Organization`
-      const organization = await this.data.organization.create({
-        data: { name: orgName },
-      })
-
-      // Create default roles for the organization
-      await this.createOrganizationRoles(organization.id)
-
-      // Get the "Owner" role we just created
-      const ownerRole = await this.data.role.findFirst({
-        where: {
-          name: 'Owner',
-          organizationId: organization.id,
-        },
-      })
-
-      if (!ownerRole) {
-        throw new Error('Failed to create Owner role for organization')
-      }
-
-      // Add user as owner of the organization
-      await this.data.organizationMember.create({
-        data: {
-          userId: user.id,
-          organizationId: organization.id,
-          roleId: ownerRole.id,
-        },
-      })
-
-      // Set as active organization
-      await this.data.user.update({
-        where: { id: user.id },
-        data: { activeOrganizationId: organization.id },
-      })
-
-      await recordAuditLog(this.data, {
-        actorUserId: user.id,
-        organizationId: organization.id,
-        entityId: user.id,
-        entityType: 'User',
-        action: 'USER_REGISTERED',
-        changes: { organizationId: organization.id, isSuperAdmin: user.isSuperAdmin },
-      })
-
-      // Send verification email. Minted through the same guarded path as every resend: the token
-      // is stored only while `primaryEmail` is still the account's primary address.
-      const validateEmailToken = generateEmailVerificationToken()
-      const validateEmailTokenExpires = generateExpireDate()
-      const minted = await this.mintVerificationTokenForPrimary(
-        user.id,
-        primaryEmail,
-        validateEmailToken,
-        validateEmailTokenExpires,
+    if (!this.isEmailVerificationRequired()) {
+      // Verification is optional here: the account works now, and its organization is created now.
+      await this.data.$transaction(tx =>
+        bootstrapSignupOrganization(tx, { ...user, signupOrganizationName }),
       )
-      if (minted) {
-        const appName = this.config.get('app.name')
-        const siteUrl = this.config.get('siteUrl')
-        const verificationUrl = `${siteUrl}/verify-email?token=${validateEmailToken}&type=initial`
-
-        await this.emailService.sendTemplate(primaryEmail, {
-          templateId: 'email-verification',
-          variables: {
-            userName: user?.firstName || 'there',
-            verificationUrl,
-            appName,
-            expirationHours: 24,
-          },
-        })
-      } else {
-        Logger.warn(
-          `Registration for user ${user.id}: primary address changed before the verification ` +
-            `token was stored; no verification email sent`,
-        )
-      }
-
-      Logger.log(
-        `✓ User registered: ${primaryEmail} (SuperAdmin: ${user.isSuperAdmin}, Org: ${organization.name})`,
-      )
-
-      return this.signUser(user, false, undefined, sessionInfo)
+      await this.sendInitialVerificationEmail(user, primaryEmail, 'Registration')
+      Logger.log(`✓ User registered: ${user.id} (SuperAdmin: ${user.isSuperAdmin})`)
+      const signedIn = await this.signUser(user, false, undefined, sessionInfo)
+      return { ...signedIn, status: AuthStatus.SIGNED_IN }
     }
-    return null
+
+    // USER_REGISTERED is written when the account verifies and its organization is created
+    // (completeAccountVerification). Until then this row is the only record of the signup.
+    await recordAuditLog(this.data, {
+      actorUserId: user.id,
+      entityId: user.id,
+      entityType: 'User',
+      action: 'USER_SIGNUP_PENDING_VERIFICATION',
+      changes: { isSuperAdmin: user.isSuperAdmin },
+    })
+    await this.sendInitialVerificationEmail(user, primaryEmail, 'Registration')
+    Logger.log(
+      `✓ User registered, awaiting email verification: ${user.id} (SuperAdmin: ${user.isSuperAdmin})`,
+    )
+    return this.verificationRequired(primaryEmail)
   }
 
   /**
-   * Register a new user via invitation (does not create an organization)
+   * The first verification email for a new account, minted through the same guarded path as every
+   * resend: the token is stored only while `email` is still the account's primary address.
    */
-  async registerWithInvitation(payload: RegisterWithInvitationInput, sessionInfo?: SessionInfo) {
+  private async sendInitialVerificationEmail(
+    user: { id: string; firstName?: string | null },
+    email: string,
+    context: string,
+  ): Promise<void> {
+    const validateEmailToken = generateEmailVerificationToken()
+    const validateEmailTokenExpires = generateExpireDate()
+    const minted = await this.mintVerificationTokenForPrimary(
+      user.id,
+      email,
+      validateEmailToken,
+      validateEmailTokenExpires,
+    )
+    if (!minted) {
+      Logger.warn(
+        `${context} for user ${user.id}: primary address changed before the verification ` +
+          `token was stored; no verification email sent`,
+      )
+      return
+    }
+    const appName = this.config.get('app.name')
+    const siteUrl = this.config.get('siteUrl')
+    const verificationUrl = `${siteUrl}/verify-email?token=${validateEmailToken}&type=initial`
+
+    await this.emailService.sendTemplate(email, {
+      templateId: 'email-verification',
+      variables: {
+        userName: user?.firstName || 'there',
+        verificationUrl,
+        appName,
+        expirationHours: 24,
+      },
+    })
+  }
+
+  /**
+   * Register a new user via invitation (does not create an organization).
+   *
+   * The invitation was mailed to this address and the email must match it, so following the link
+   * proves the address: the account starts out verified and is signed in. Works whether or not
+   * public signup is open.
+   */
+  async registerWithInvitation(
+    payload: RegisterWithInvitationInput,
+    sessionInfo?: SessionInfo,
+  ): Promise<UserToken | null> {
     // First, verify the invitation exists and is valid
     const invite = await this.data.invite.findUnique({
       where: { token: payload.invitationToken },
@@ -402,15 +462,18 @@ export class AuthService {
       throw new BadRequestException('Email address does not match the invitation')
     }
 
-    // Create the user (no organization)
-    const user = await this.createUser({
-      email: payload.email,
-      firstName: payload.firstName,
-      lastName: payload.lastName,
-      password: payload.password,
-      phone: payload.phone,
-      avatarUrl: payload.avatarUrl,
-    })
+    // Create the user (no organization), verified: the invitation link proved the address.
+    const user = await this.createUser(
+      {
+        email: payload.email,
+        firstName: payload.firstName,
+        lastName: payload.lastName,
+        password: payload.password,
+        phone: payload.phone,
+        avatarUrl: payload.avatarUrl,
+      },
+      { emailVerified: true },
+    )
 
     if (user) {
       const roleId = invite.roleId ?? invite.role?.id
@@ -448,42 +511,12 @@ export class AuthService {
         changes: { inviteId: invite.id, roleId },
       })
 
-      // Send verification email, through the same guarded mint as register() and every resend.
-      const validateEmailToken = generateEmailVerificationToken()
-      const validateEmailTokenExpires = generateExpireDate()
-      const minted = await this.mintVerificationTokenForPrimary(
-        user.id,
-        normalizeEmail(cleanEmail),
-        validateEmailToken,
-        validateEmailTokenExpires,
-      )
-
-      if (minted) {
-        const appName = this.config.get('app.name')
-        const siteUrl = this.config.get('siteUrl')
-        const verificationUrl = `${siteUrl}/verify-email?token=${validateEmailToken}&type=initial`
-
-        await this.emailService.sendTemplate(cleanEmail, {
-          templateId: 'email-verification',
-          variables: {
-            userName: user?.firstName || 'there',
-            verificationUrl,
-            appName,
-            expirationHours: 24,
-          },
-        })
-      } else {
-        Logger.warn(
-          `Invitation registration for user ${user.id}: primary address changed before the ` +
-            `verification token was stored; no verification email sent`,
-        )
-      }
-
       Logger.log(
         `✓ User registered via invitation: ${cleanEmail} joined ${invite.organization.name}`,
       )
 
-      return this.signUser(user, false, undefined, sessionInfo)
+      const signedIn = await this.signUser(user, false, undefined, sessionInfo)
+      return { ...signedIn, status: AuthStatus.SIGNED_IN }
     }
     return null
   }
@@ -621,6 +654,17 @@ export class AuthService {
       },
     })
 
+    // The password is right, but an account that never verified its email gets no session and no
+    // 2FA hand-off. Checked only after the password, so it reveals nothing to a guesser. Not a
+    // successful login: lastSuccessfulLogin stays unset, which is what the cleanup job keys on.
+    if (this.isEmailVerificationRequired() && isAwaitingEmailVerification(user)) {
+      await this.data.loginAttempt.create({
+        data: { userId: user.id, email, success: false, reason: 'EMAIL_NOT_VERIFIED' },
+      })
+      await this.resendVerificationForSignInAttempt(user)
+      throw forbiddenWithCode(API_ERROR_CODES.EMAIL_NOT_VERIFIED, EMAIL_NOT_VERIFIED_MESSAGE)
+    }
+
     // Check if 2FA is enabled
     if (user.twoFactorEnabled) {
       const tempToken = this.createTemp2FAToken(user, input.remember || false)
@@ -632,6 +676,7 @@ export class AuthService {
         tempToken,
         user: null, // Don't return user data until 2FA is verified
         token: null,
+        status: AuthStatus.TWO_FACTOR_REQUIRED,
       }
     }
 
@@ -652,7 +697,36 @@ export class AuthService {
       },
     })
 
-    return this.signUser(user, input.remember, undefined, sessionInfo)
+    const signedIn = await this.signUser(user, input.remember, undefined, sessionInfo)
+    return { ...signedIn, status: AuthStatus.SIGNED_IN }
+  }
+
+  /**
+   * Mails a fresh verification link to an unverified account that just tried to sign in (a
+   * password login, or a provider sign-in whose address the provider did not verify), at most once
+   * per VERIFICATION_RESEND_WINDOW_MS per account. Delivery failures are logged, never surfaced:
+   * the sign-in is refused either way.
+   */
+  async resendVerificationForSignInAttempt(user: { id: string }): Promise<void> {
+    const { isBlocked } = await this.throttlerStorage.increment(
+      `verification-resend:${user.id}`,
+      VERIFICATION_RESEND_WINDOW_MS,
+      1,
+      VERIFICATION_RESEND_WINDOW_MS,
+      'verification-resend',
+    )
+    if (isBlocked) return
+
+    const account = await this.data.user.findUnique({
+      where: { id: user.id },
+      include: authUserRelations,
+    })
+    const primaryEmail = account?.emails?.find(entry => entry.primary)?.email
+    if (!account || !primaryEmail) return
+
+    await this.sendWithoutRevealing(async () => {
+      await this.sendVerificationEmail(account, normalizeEmail(primaryEmail), { source: 'self' })
+    }, `Verification email for sign-in attempt by user ${user.id}`)
   }
 
   /**
@@ -894,17 +968,22 @@ export class AuthService {
       if (consumed.count === 0) {
         return null
       }
+      // The first verification is when a password signup's organization is created, in this same
+      // transaction and under the User row lock the compare-and-set above took. A second click on
+      // the link waits on that lock, then finds the token gone; a later verification finds the
+      // organization name already claimed. Either way there is only ever one organization.
+      const activation = await completeAccountVerification(tx, user.id)
       const verified = await tx.email.updateMany({
         where: { userId: user.id, primary: true },
         data: { verified: true },
       })
       const refreshed = await tx.user.findUniqueOrThrow({ where: { id: user.id } })
-      return { updatedUser: refreshed, verifiedEmails: verified }
+      return { updatedUser: refreshed, verifiedEmails: verified, activation }
     })
     if (!result) {
       throw new NotFoundException('Invalid or already used verification token')
     }
-    const { updatedUser, verifiedEmails } = result
+    const { updatedUser, verifiedEmails, activation } = result
 
     // A zero match means the account has no primary Email row at all — the flag now describes
     // something that does not exist. validateEmailDeletion refuses to delete a primary without
@@ -927,7 +1006,10 @@ export class AuthService {
       entityId: user.id,
       entityType: 'User',
       action: 'EMAIL_VERIFIED',
-      changes: { primaryEmailRowsVerified: verifiedEmails.count },
+      changes: {
+        primaryEmailRowsVerified: verifiedEmails.count,
+        ...(activation.organizationId && { organizationId: activation.organizationId }),
+      },
     })
 
     // Send welcome email after successful verification
@@ -1065,6 +1147,8 @@ export class AuthService {
         where: { id: userId },
         data: { emailValidated: true },
       })
+      // An account that changed its address before it ever verified one is verified now.
+      await completeAccountVerification(tx, userId)
       const consumed = await tx.email.updateMany({
         where: { id: email.id, verifyToken: token, verifyExpires: { gt: new Date() } },
         data: {

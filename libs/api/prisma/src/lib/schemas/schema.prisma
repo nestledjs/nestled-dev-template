@@ -520,6 +520,17 @@ model User {
   validateEmailToken        String?                  @unique
   /// @graphqlOmit
   validateEmailTokenExpires DateTime?
+  // When the account first proved control of an email address: the signup verification link, an
+  // accepted invitation, a provider-verified sign-in, an admin, or the grandfather backfill. Unlike
+  // emailValidated, which follows whichever address is primary now, it is never cleared, so an email
+  // change does not lock a working account out. REQUIRE_EMAIL_VERIFICATION refuses sessions,
+  // API tokens and MCP calls for accounts where it is null.
+  /// @crudReadOnly
+  accountVerifiedAt         DateTime?
+  // The organization a password signup asked for. Created, then cleared, the first time the
+  // account verifies its email; never set for invitation or provider signups.
+  /// @graphqlOmit
+  signupOrganizationName    String?
   emails                    Email[]                  @relation("Email_belongsTo_User")
   links                     Link[]                   @relation("Link_belongsTo_User")
   phoneNumbers              PhoneNumber[]            @relation("PhoneNumber_belongsTo_User")
@@ -631,6 +642,7 @@ enum FailureReason {
   INVALID_2FA
   EXPIRED_TOKEN
   TOO_MANY_ATTEMPTS
+  EMAIL_NOT_VERIFIED
 }
 
 enum ImageType {

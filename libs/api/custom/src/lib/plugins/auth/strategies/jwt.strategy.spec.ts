@@ -22,13 +22,13 @@ function extractJwt(strategy: JwtStrategy, request: Request): string | null {
 
 describe('JwtStrategy API token authentication', () => {
   const token = 'a'.repeat(64)
-  let auth: { validateUser: jest.Mock }
+  let auth: { validateUser: jest.Mock; emailVerificationRefusal?: jest.Mock }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
   let strategy: JwtStrategy
 
   beforeEach(() => {
     process.env['JWT_SECRET'] = 'test-secret'
-    auth = { validateUser: jest.fn() }
+    auth = { emailVerificationRefusal: jest.fn().mockReturnValue(null), validateUser: jest.fn() }
     apiTokensService = { validateApiToken: jest.fn(), recordTokenUse: jest.fn() }
     strategy = new JwtStrategy(auth as never, apiTokensService as never)
     ;(strategy as any).success = jest.fn()
@@ -305,13 +305,18 @@ describe('JwtStrategy API token authentication', () => {
 })
 
 describe('JwtStrategy session token validation', () => {
-  let auth: { validateUser: jest.Mock; isTokenCurrent: jest.Mock }
+  let auth: {
+    validateUser: jest.Mock
+    emailVerificationRefusal?: jest.Mock
+    isTokenCurrent: jest.Mock
+  }
   let strategy: JwtStrategy
   const req = { headers: {} } as Request
 
   beforeEach(() => {
     process.env['JWT_SECRET'] = 'test-secret'
     auth = {
+      emailVerificationRefusal: jest.fn().mockReturnValue(null),
       validateUser: jest.fn().mockResolvedValue({ id: 'user-1', authGeneration: 1 }),
       isTokenCurrent: jest.fn().mockResolvedValue(true),
     }
@@ -388,7 +393,11 @@ describe('JwtStrategy session token validation', () => {
 })
 
 describe('JwtStrategy inactive accounts', () => {
-  let auth: { validateUser: jest.Mock; isTokenCurrent: jest.Mock }
+  let auth: {
+    validateUser: jest.Mock
+    emailVerificationRefusal?: jest.Mock
+    isTokenCurrent: jest.Mock
+  }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
   let strategy: JwtStrategy
 
@@ -438,7 +447,11 @@ describe('JwtStrategy inactive accounts', () => {
 describe('JwtStrategy API token internal failures', () => {
   const token = 'b'.repeat(64)
   const req = () => ({ headers: { authorization: `Bearer ${token}` } }) as never
-  let auth: { validateUser: jest.Mock; isTokenCurrent: jest.Mock }
+  let auth: {
+    validateUser: jest.Mock
+    emailVerificationRefusal?: jest.Mock
+    isTokenCurrent: jest.Mock
+  }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
   let strategy: JwtStrategy
   let outcome: { success: jest.Mock; fail: jest.Mock; error: jest.Mock }
@@ -446,6 +459,7 @@ describe('JwtStrategy API token internal failures', () => {
   beforeEach(() => {
     process.env['JWT_SECRET'] = 'test-secret'
     auth = {
+      emailVerificationRefusal: jest.fn().mockReturnValue(null),
       validateUser: jest.fn().mockResolvedValue({ id: 'user-1', authGeneration: 1 }),
       isTokenCurrent: jest.fn().mockResolvedValue(true),
     }

@@ -21,6 +21,11 @@ import {
   storeActiveOrganizationId,
 } from '@nestled-template/shared/apollo'
 import { useMutation } from '@apollo/client/react'
+import { isEmailNotVerifiedError, usePublicSignupEnabled } from '../../signup-settings'
+
+/** EMAIL_NOT_VERIFIED: the password was right, and the API has sent a fresh link (at most once every 15 minutes). */
+export const EMAIL_NOT_VERIFIED_MESSAGE =
+  'Please verify your email address before signing in. We have sent a new verification link to your inbox.'
 
 // A request the session middleware judged signed in goes straight on; any other verdict (signed
 // out, or unknown during an outage) renders the form. The verdict is the API's own answer, so this
@@ -66,6 +71,7 @@ export default function LoginPage() {
   const notice = signInNotice(useLocation().state)
   const [searchParams, setSearchParams] = useSearchParams()
   const [formError, setFormError] = useState<string | null>(null)
+  const publicSignupEnabled = usePublicSignupEnabled()
 
   // OAuth hand-off: a 2FA-enabled user who authenticated with Google/GitHub is redirected here
   // by the provider callback with a short-lived temp token instead of a session cookie, so the
@@ -137,6 +143,10 @@ export default function LoginPage() {
         setFormError('Invalid login credentials')
       }
     } catch (error) {
+      if (isEmailNotVerifiedError(error)) {
+        setFormError(EMAIL_NOT_VERIFIED_MESSAGE)
+        return
+      }
       setFormError((error as Error)?.message || 'Something went wrong')
     }
   }
@@ -245,12 +255,14 @@ export default function LoginPage() {
   return (
     <AuthLayout title="Welcome Back" subtitle="Sign in to your account">
       <div className="space-y-6">
-        <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
-          Don't have an account?{' '}
-          <Link to="/register" className="font-semibold text-emerald-600 hover:text-emerald-500">
-            Sign up
-          </Link>
-        </p>
+        {publicSignupEnabled && (
+          <p className="text-center text-sm text-zinc-600 dark:text-zinc-400">
+            Don't have an account?{' '}
+            <Link to="/register" className="font-semibold text-emerald-600 hover:text-emerald-500">
+              Sign up
+            </Link>
+          </p>
+        )}
         {notice && (
           <div className="text-center text-sky-900 dark:text-sky-100 bg-sky-50 dark:bg-sky-400/10 border border-sky-200 dark:border-sky-400/20 rounded-lg p-3 text-sm">
             {notice}

@@ -3,18 +3,93 @@ import { Link } from 'react-router'
 import { Form } from '@nestledjs/forms'
 import { FormFieldClass } from '@nestledjs/forms-core'
 import { AuthLayout, TurnstileWidget, turnstileSiteKey } from '@nestled-template/web'
-import { RegisterInput, Register } from '@nestled-template/shared/sdk'
+import { AuthStatus, RegisterInput, Register, SignupSettings } from '@nestled-template/shared/sdk'
 import { DEFAULT_POST_LOGIN } from '../../session/return-url'
 import { formTheme } from '@nestled-template/shared/styles'
 import { clearActiveOrganizationForSessionChange } from '@nestled-template/shared/apollo'
-import { useMutation } from '@apollo/client/react'
+import { useMutation, useQuery } from '@apollo/client/react'
 
 interface RegisterFormInput extends RegisterInput {
   organizationName: string
 }
 
+/**
+ * The honeypot: a field people never see or fill (off-screen, out of the tab order, hidden from
+ * assistive technology). A bot that fills every input fills it, and the API then answers exactly
+ * as it does for a real signup without creating anything. Outside the form library on purpose, so
+ * it is a plain DOM input any form-filler finds.
+ */
+function HoneypotField({
+  value,
+  onChange,
+}: Readonly<{ value: string; onChange: (value: string) => void }>) {
+  return (
+    <div aria-hidden="true" style={{ position: 'absolute', left: '-10000px', top: 'auto' }}>
+      <label htmlFor="register-website">Website</label>
+      <input
+        id="register-website"
+        name="website"
+        type="text"
+        tabIndex={-1}
+        autoComplete="off"
+        value={value}
+        onChange={event => onChange(event.target.value)}
+      />
+    </div>
+  )
+}
+
+/** After a signup that needs verification: no session yet, the link is in the inbox. */
+function CheckYourEmail({ email }: Readonly<{ email: string }>) {
+  return (
+    <AuthLayout title="Check your email" subtitle="One more step to finish creating your account">
+      <div className="space-y-6 text-center">
+        <p className="text-sm text-zinc-400">
+          We sent a verification link to <span className="font-semibold">{email}</span>. Open it to
+          activate your account and sign in.
+        </p>
+        <p className="text-sm text-zinc-400">
+          Didn't get it?{' '}
+          <Link
+            to="/resend-verification"
+            className="font-semibold text-emerald-400 hover:text-emerald-300"
+          >
+            Send it again
+          </Link>
+        </p>
+        <Link to="/login" className="text-sm font-semibold text-emerald-400 hover:text-emerald-300">
+          Back to sign in
+        </Link>
+      </div>
+    </AuthLayout>
+  )
+}
+
+/** PUBLIC_SIGNUP_ENABLED=false: accounts come from invitations only. */
+function SignupClosed() {
+  return (
+    <AuthLayout title="Signup is by invitation" subtitle="New accounts need an invitation">
+      <div className="space-y-6 text-center">
+        <p className="text-sm text-zinc-400">
+          Ask a member of your organization to invite you. The invitation email has a link to create
+          your account.
+        </p>
+        <Link to="/login" className="text-sm font-semibold text-emerald-400 hover:text-emerald-300">
+          Already have an account? Log in
+        </Link>
+      </div>
+    </AuthLayout>
+  )
+}
+
 export default function RegisterPage() {
   const [formError, setFormError] = useState<string | null>(null)
+  const [verificationSentTo, setVerificationSentTo] = useState<string | null>(null)
+  const [website, setWebsite] = useState('')
+  // A fresh signed form timestamp for every visit: the API refuses a submission sooner than a
+  // person could fill the form, or long after it was opened.
+  const { data: settingsData } = useQuery(SignupSettings, { fetchPolicy: 'network-only' })
+  const settings = settingsData?.signupSettings
   const [captchaToken, setCaptchaToken] = useState<string | undefined>()
   // Bumping this remounts the widget for a fresh challenge. A Turnstile token is single-use, so
   // every failed attempt — including the common "email already in use" — burns it, and without a
@@ -48,18 +123,24 @@ export default function RegisterPage() {
         variables: {
           input: {
             ...registerInput,
-            organizationName, // Backend now handles this in register mutation
+            organizationName, // Created when the account verifies its email
             captchaToken,
+            formToken: settings?.formToken ?? undefined,
+            website: website || undefined,
           },
         },
       })
 
-      const token = data?.register?.token
+      const result = data?.register
+      if (result?.status === AuthStatus.VerificationRequired) {
+        setVerificationSentTo(result.email ?? registerInput.email)
+        return
+      }
+      const token = result?.token
       if (token) {
         // The new account is signed in: forget an organization stored for a previous user, so its
         // requests never carry another user's `x-organization-id`, and go to the dashboard in a new
         // document, so nothing cached for a previous user is left (see login.tsx `signedIn`).
-        // Email verification can be handled separately if needed
         clearActiveOrganizationForSessionChange()
         globalThis.location.assign(DEFAULT_POST_LOGIN)
       } else {
@@ -69,6 +150,9 @@ export default function RegisterPage() {
       failRegistration((error as Error)?.message || 'Something went wrong')
     }
   }
+
+  if (settings?.publicSignupEnabled === false) return <SignupClosed />
+  if (verificationSentTo) return <CheckYourEmail email={verificationSentTo} />
 
   const fields = [
     FormFieldClass.text('firstName', { label: 'First Name', required: true }),
@@ -111,6 +195,7 @@ export default function RegisterPage() {
           </div>
         )}
         <Form id="register-form" theme={formTheme} fields={fields} submit={processRegister} />
+        <HoneypotField value={website} onChange={setWebsite} />
         <TurnstileWidget key={captchaKey} onToken={setCaptchaToken} />
         <p className="text-xs text-center text-zinc-500">
           By creating an account, you agree to our{' '}
