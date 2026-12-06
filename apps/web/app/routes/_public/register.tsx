@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { Form } from '@nestledjs/forms'
 import { FormFieldClass } from '@nestledjs/forms-core'
@@ -8,6 +8,9 @@ import { DEFAULT_POST_LOGIN } from '../../session/return-url'
 import { formTheme } from '@nestled-template/shared/styles'
 import { clearActiveOrganizationForSessionChange } from '@nestled-template/shared/apollo'
 import { useMutation, useQuery } from '@apollo/client/react'
+
+// Renew the form token this long before it expires, so it is still valid when the API reads it.
+const TOKEN_RENEWAL_MARGIN_SECONDS = 60
 
 interface RegisterFormInput extends RegisterInput {
   organizationName: string
@@ -88,23 +91,57 @@ export default function RegisterPage() {
   const [website, setWebsite] = useState('')
   // A fresh signed form timestamp for every visit: the API refuses a submission sooner than a
   // person could fill the form, or long after it was opened.
-  const { data: settingsData } = useQuery(SignupSettings, { fetchPolicy: 'network-only' })
+  const { data: settingsData, refetch: refetchSettings } = useQuery(SignupSettings, {
+    fetchPolicy: 'network-only',
+  })
   const settings = settingsData?.signupSettings
+  // When this browser received the current form token: its age is measured locally, so a clock
+  // difference with the server does not matter.
+  const tokenReceivedAt = useRef(0)
+  useEffect(() => {
+    tokenReceivedAt.current = Date.now()
+  }, [settings?.formToken])
+  const [preparing, setPreparing] = useState(false)
   const [captchaToken, setCaptchaToken] = useState<string | undefined>()
   // Bumping this remounts the widget for a fresh challenge. A Turnstile token is single-use, so
   // every failed attempt — including the common "email already in use" — burns it, and without a
   // reset the retry would fail the captcha instead of showing the real error.
   const [captchaKey, setCaptchaKey] = useState(0)
   // Throw on a GraphQL error so the catch below sees it (also the client default; kept explicit).
-  const [registerMutation, { loading }] = useMutation(Register, {
+  const [registerMutation, { loading: registering }] = useMutation(Register, {
     errorPolicy: 'none',
   })
+  const loading = registering || preparing
   const captchaRequired = Boolean(turnstileSiteKey())
 
   function failRegistration(message: string) {
     setFormError(message)
     setCaptchaToken(undefined)
     setCaptchaKey(key => key + 1)
+  }
+
+  /**
+   * A form token the API will accept now: renewed when it is missing or about to expire (the page
+   * was open a long time, or the settings request failed), then held until it is old enough. A
+   * token the API would refuse would otherwise get the normal "check your email" answer with no
+   * account behind it. Null when no token can be had.
+   */
+  async function acceptableFormToken(): Promise<string | null | undefined> {
+    let token = settings?.formToken
+    let minSeconds = settings?.formMinSeconds ?? 0
+    const maxAgeSeconds = settings?.formMaxAgeSeconds
+    const age = () => (Date.now() - tokenReceivedAt.current) / 1000
+    const expiring = maxAgeSeconds != null && age() > maxAgeSeconds - TOKEN_RENEWAL_MARGIN_SECONDS
+    if (!token || expiring) {
+      const { data } = await refetchSettings()
+      token = data?.signupSettings?.formToken
+      minSeconds = data?.signupSettings?.formMinSeconds ?? minSeconds
+      tokenReceivedAt.current = Date.now()
+      if (!token) return data?.signupSettings?.publicSignupEnabled === false ? undefined : null
+    }
+    const waitMs = Math.ceil((minSeconds - age()) * 1000)
+    if (waitMs > 0) await new Promise(resolve => setTimeout(resolve, waitMs))
+    return token
   }
 
   async function processRegister(input: RegisterFormInput) {
@@ -115,7 +152,19 @@ export default function RegisterPage() {
       return
     }
 
+    setPreparing(true)
     try {
+      let formToken: string | null | undefined
+      try {
+        formToken = await acceptableFormToken()
+      } catch {
+        formToken = null
+      }
+      if (formToken === null) {
+        failRegistration('We could not reach the server. Please try again.')
+        return
+      }
+
       // Extract organization name from input
       const { organizationName, ...registerInput } = input
 
@@ -125,7 +174,7 @@ export default function RegisterPage() {
             ...registerInput,
             organizationName, // Created when the account verifies its email
             captchaToken,
-            formToken: settings?.formToken ?? undefined,
+            formToken,
             website: website || undefined,
           },
         },
@@ -148,6 +197,8 @@ export default function RegisterPage() {
       }
     } catch (error) {
       failRegistration((error as Error)?.message || 'Something went wrong')
+    } finally {
+      setPreparing(false)
     }
   }
 

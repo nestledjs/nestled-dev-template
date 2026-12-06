@@ -3696,6 +3696,10 @@ export type Setup2FaOutput = {
 
 export type SignupSettings = {
   __typename?: 'SignupSettings'
+  /** Seconds formToken stays valid. A client fetches a new one before then. Null when it does not expire. */
+  formMaxAgeSeconds?: Maybe<Scalars['Int']['output']>
+  /** Seconds formToken must age before register accepts it. A client waits this long after fetching it. */
+  formMinSeconds: Scalars['Int']['output']
   /** Signed form token for register(input.formToken). Submit it no sooner than a few seconds after fetching it. Null when public signup is off. */
   formToken?: Maybe<Scalars['String']['output']>
   /** Whether anyone may register (PUBLIC_SIGNUP_ENABLED). Invitations always work. */
@@ -9820,6 +9824,8 @@ export type SignupSettingsQuery = {
     publicSignupEnabled: boolean
     requireEmailVerification: boolean
     formToken?: string | null
+    formMinSeconds: number
+    formMaxAgeSeconds?: number | null
   }
 }
 
@@ -28133,6 +28139,8 @@ export const SignupSettings = {
                 { kind: 'Field', name: { kind: 'Name', value: 'publicSignupEnabled' } },
                 { kind: 'Field', name: { kind: 'Name', value: 'requireEmailVerification' } },
                 { kind: 'Field', name: { kind: 'Name', value: 'formToken' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'formMinSeconds' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'formMaxAgeSeconds' } },
               ],
             },
           },

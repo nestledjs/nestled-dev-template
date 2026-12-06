@@ -182,10 +182,13 @@ export class AuthService {
   /** What the public signup form needs: whether it is open, and a freshly signed form token. */
   signupSettings(): SignupSettings {
     const publicSignupEnabled = this.isPublicSignupEnabled()
+    const timing = this.formTrap.timing()
     return {
       publicSignupEnabled,
       requireEmailVerification: this.isEmailVerificationRequired(),
       formToken: publicSignupEnabled ? this.formTrap.issueToken() : null,
+      formMinSeconds: timing.minSeconds,
+      formMaxAgeSeconds: timing.maxAgeSeconds,
     }
   }
 

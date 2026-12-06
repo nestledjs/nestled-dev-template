@@ -9,6 +9,8 @@ query SignupSettings {
     publicSignupEnabled
     requireEmailVerification
     formToken
+    formMinSeconds
+    formMaxAgeSeconds
   }
 }
 
