@@ -8,6 +8,7 @@ import {
 } from '../components/AdminRecoveringErrorBoundary'
 import { Form } from '@nestledjs/forms'
 import { useAdminDataContext } from '../context/AdminDataContext'
+import { AdminDataStateMessage } from '../components/AdminDataStateMessage'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   buildFormFields,
@@ -18,6 +19,24 @@ import {
   toReadableText,
 } from '../utils/graphql-utils'
 import { BreadcrumbChevron } from '../components/BreadcrumbChevron'
+import { getCreateBlockingFields, getMissingArgumentName } from '../utils/model-fields'
+
+function formatFieldList(names: string[]): string {
+  const quoted = names.map(name => `\`${name}\``)
+  if (quoted.length <= 1) return quoted.join('')
+  return `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`
+}
+
+/**
+ * The create error to show. Prisma's "Argument `x` is missing." means the API needs a value the
+ * form has no field for (a field hidden from the GraphQL API, such as `/// @graphqlOmit`), so say
+ * that rather than show the raw Prisma text alone.
+ */
+function describeCreateError(modelName: string, message: string): string {
+  const missing = getMissingArgumentName(message)
+  if (!missing) return message
+  return `${toReadableText(modelName)} needs a value for \`${missing}\`, which the data browser cannot set. Create it through the application instead. (${message})`
+}
 
 // Validation functions moved into component to access databaseModels from context
 
@@ -160,6 +179,7 @@ export function AdminDataCreatePage() {
   if (!model) return null
   return (
     <AdminDataCreatePageContent
+      key={model.name}
       model={model}
       basePath={basePath}
       formTheme={formTheme}
@@ -274,6 +294,27 @@ function AdminDataCreatePageContent({
     )
   }
 
+  // A required field with no default that the generated create input leaves out (`/// @crudReadOnly`)
+  // can only be set by the application's own create path: say so instead of offering a form whose
+  // every submission fails.
+  const blockingFields = getCreateBlockingFields(model)
+  if (blockingFields.length > 0) {
+    return (
+      <AdminDataStateMessage
+        type="error"
+        title={`${toReadableText(model.pluralName)} can't be created here`}
+        message={`${toReadableText(model.name)} requires ${formatFieldList(blockingFields)}, which ${
+          blockingFields.length === 1 ? 'is' : 'are'
+        } read-only in the data browser and ${
+          blockingFields.length === 1 ? 'has' : 'have'
+        } no default. Create it through the application instead; existing records can still be viewed and edited.`}
+        basePath={basePath}
+        backLinkText="Back to List"
+        backLinkPath={`${basePath}/${toKebabCase(model.pluralName)}`}
+      />
+    )
+  }
+
   // Build form fields
   const formFields = buildFormFields(sdk, model, 'create', {
     isSubmitting: submissionState.status === 'loading',
@@ -304,7 +345,10 @@ function AdminDataCreatePageContent({
     } catch (error) {
       setSubmissionState({
         status: 'error',
-        message: error instanceof Error ? error.message : 'An unexpected error occurred',
+        message:
+          error instanceof Error
+            ? describeCreateError(model.name, error.message)
+            : 'An unexpected error occurred',
       })
     }
   }
