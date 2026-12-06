@@ -376,7 +376,7 @@ createMcpAdminDataTools({
   isPlatformSuperAdmin: async userId => /* read the flag and active account now */,
   writeAudit: async (tx, records) => tx.auditLog.createMany({ data: records.map(toRow) }),
   confirmSecret, // at least 32 bytes; derive it (HKDF) rather than reuse a signing key
-  policy: { hiddenModels, readOnlyModels, redactFields, unredactFields }, // optional, additive
+  policy: { hiddenModels, readOnlyModels, redactFields, unredactFields, tenant }, // optional, additive
   limits: { maxTake, bulkRowCeiling, ... }, // optional, may only be lowered (bulkRowCeiling: up to 10000)
   logger, // optional; unexpected errors are logged, the caller sees a generic message
 })
@@ -404,9 +404,26 @@ What they cannot reach, whatever the policy says:
   invitation mails its link to `Invite.email`, so writing either would let a token take over an
   account or redirect an invitation. These defaults match by model name only; an app's identity
   table under another name needs `readOnlyModels`.
-- **Redacted fields** (never returned, filtered, sorted or written): any field whose name matches
-  `password|passwd|secret|token|hash|salt|recovery|otp|api_key|private_key|credential`, plus
-  `policy.redactFields`. `unredactFields` lifts only the name pattern for an exact `Model.field`.
+- **Redacted fields** (never returned, filtered, sorted or written): any field the default name
+  rule matches, plus `policy.redactFields`. `unredactFields` lifts only the name rule for an exact
+  `Model.field`. Since 0.5.0 the rule matches whole words (`isMcpAdminDataRedactedFieldName`): the
+  name is split at camelCase and acronym boundaries, digits, `_` and `-` (`twoFactorSecret` is
+  `two factor secret`, `APIKey` is `api key`), and it is redacted when
+  - a word is `password`, `passwd`, `secret`, `hash`, `hashed`, `salt`, `recovery`, `otp`, `totp`,
+    `hotp` or `credential` (or a plural): `passwordHash`, `otpSecret`, `recovery_codes`;
+  - two words make `api key` or `private key`: `apiKey`, `private_key`;
+  - a word is `token` or `tokens`, unless the next word says it is a fact about tokens (`count`,
+    `ttl`, `expires`, `expiry`, `type`, `kind`, `status`, `version`, `limit`, `id`, `issued`,
+    `used`, `revoked`, `created`, ...): `refreshToken` and `tokenHash` are redacted,
+    `tokenTtlHours` and `apiTokensCount` are not;
+  - a run-together lowercase word is one of those compounds or ends in `password`, `passwd`,
+    `secret`, `token`, `hash` or `otp`: `apikey`, `refreshtoken`.
+
+  0.4 matched the same words as substrings, so it also hid ordinary fields: `doNotPublish`
+  (n-o-t-p), `hasHelmet` (h-a-s-h once lowercased), `basalt`. Check `redactedFields` in
+  `data_models` after upgrading; a name the rule no longer catches that does hold a secret goes in
+  `redactFields`.
+
 - **Never written**: ids, `@updatedAt`, `@crudReadOnly` fields (such as `isSuperAdmin`), and
   foreign keys to hidden or read-only models. A foreign key to a visible, writable model is
   writable. So with `Organization` read-only, a row cannot be moved into another organization, and
@@ -418,6 +435,25 @@ What they cannot reach, whatever the policy says:
 Each call is bounded: `take` at most 100, `select` required on models with more than 30 readable
 fields, a `where` of at most 16 KB, 200 keys and values, 3 relation hops and 500 values in a list,
 no `Json` or `Bytes` filters, no raw SQL and no field references. Prototype keys are refused.
+
+Cross-tenant warning (0.5.0). With `policy.tenant` set, a `data_update` or `data_update_many`
+dry run returns `warnings` when the change points rows at a record of another tenant. Nothing is
+refused: re-linking across tenants is the superadmin's call, and the confirmed write goes ahead.
+
+```ts
+policy: { tenant: { model: 'Organization', field: 'organizationId' } }
+```
+
+`model` is the tenant root (a row of it is its own tenant) and `field` the scalar holding the
+tenant id on the models under it. For each changed foreign key, the new tenant is that of the record
+it would point at (its id on the root model, or its `field`), and a row's tenant now is its own
+`field`, its id on the root model, or else the tenant of the record the same key points at now.
+Setting `field` itself counts as a move to that tenant, and other keys changed in the same update
+are checked against the tenant the row moves to. Each warning is
+`{ kind: 'cross-tenant', field, oldTenant, newTenant, rows, message }`, one per field and old
+tenant. Only one hop is followed: a record whose model has no `field` has no tenant, and a cleared
+key, a global row (null tenant) or a record that does not exist gives no warning. Without
+`policy.tenant` there are no warnings.
 
 Writes. Every write transaction is Serializable (a conflict, Prisma `P2034`, is retried up to three
 times), so the `before` values audited are the ones overwritten. A single-row write reads the row, writes it and calls `writeAudit` in one transaction; if
@@ -573,11 +609,28 @@ the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
 `isSameResource`, `firstForwardedValue`) for the app's token middleware, the registration helpers
 (`validateMcpClientRegistration`, `assertRegistrationFloor`, `McpRegistrationError` and the limits),
 the superadmin data tools (`createMcpAdminDataTools`, `mcpAdminDataAccess`,
-`MCP_ADMIN_DATA_READ_TOOLS`, `MCP_ADMIN_DATA_WRITE_TOOLS`, `buildAdminDataCatalog`, the scope
+`MCP_ADMIN_DATA_READ_TOOLS`, `MCP_ADMIN_DATA_WRITE_TOOLS`, `buildAdminDataCatalog`,
+`isMcpAdminDataRedactedFieldName`, `adminDataFieldWords`, the scope
 constants and helpers, the confirm-token helpers and the types), the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegisteredRedirectUri`,
 `isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
+
+### 0.5.0
+
+Behaviour change in the superadmin data tools, plus one optional addition:
+
+- **The default redaction rule matches whole words** (see Superadmin data tools). Fields that only
+  contained a secret word inside another word are now returned, filterable and writable: `otp` in
+  `doNotPublish`, `hash` in `hasHelmet`, `salt` in `basalt`, and `token` followed by a metadata
+  word (`tokenTtlHours`, `apiTokensCount`). Every name the README listed as a secret is still
+  redacted. An app that relied on the substring match to hide a secret field whose name has no
+  secret word adds it to `policy.redactFields`; check `redactedFields` in `data_models`.
+- **`isMcpAdminDataRedactedFieldName`** and **`adminDataFieldWords`** are exported.
+  `MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN` is still exported but deprecated: it is the 0.4 substring
+  pattern and the catalog no longer uses it.
+- **`policy.tenant`** (optional): the cross-tenant warning in `data_update` and `data_update_many`
+  dry runs. Off unless set; a warning only, never a refusal. `AdminDataRelation` gains `toFields`.
 
 ### 0.4.1
 

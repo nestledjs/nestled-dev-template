@@ -40,11 +40,104 @@ export const MCP_ADMIN_DATA_READ_ONLY_MODELS: readonly string[] = Object.freeze(
 ])
 
 /**
- * Scalar field names that are redacted (never returned, filtered or written) unless the app lifts
- * one by name with `unredactFields`.
+ * The 0.4 substring pattern. No longer used by the catalog, which matches whole words since 0.5.0
+ * (see {@link isMcpAdminDataRedactedFieldName}): as a substring, `otp` matched `doNotPublish` and
+ * `hash` matched `hasHeadphones`.
+ *
+ * @deprecated Use {@link isMcpAdminDataRedactedFieldName}.
  */
 export const MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN =
   /(password|passwd|secret|token|hash|salt|recovery|otp|api_?key|private_?key|credential)/i
+
+/** Words that make a field name secret wherever they stand in it. */
+const SECRET_WORDS = new Set([
+  'password',
+  'passwords',
+  'passwd',
+  'secret',
+  'secrets',
+  'hash',
+  'hashed',
+  'hashes',
+  'salt',
+  'salted',
+  'recovery',
+  'otp',
+  'otps',
+  'totp',
+  'hotp',
+  'credential',
+  'credentials',
+])
+
+/** Two words that together make a field name secret (`apiKey`, `private_key`). */
+const SECRET_PAIRS = new Set(['api key', 'api keys', 'private key', 'private keys'])
+
+/**
+ * Lowercase run-together names (`apikey`, `refreshtoken`): one word that is a secret compound, or
+ * that ends in one of these.
+ */
+const SECRET_COMPOUNDS = new Set(['apikey', 'apikeys', 'privatekey', 'privatekeys', 'secretkey'])
+const SECRET_SUFFIXES = ['password', 'passwd', 'secret', 'token', 'hash', 'otp']
+
+/**
+ * `token` is the one secret word that also names facts about tokens. Followed by one of these it
+ * is metadata (`tokenTtlHours`, `apiTokensCount`, `tokenExpiresAt`), not the token.
+ */
+const TOKEN_METADATA = new Set([
+  'count',
+  'counts',
+  'ttl',
+  'expires',
+  'expiry',
+  'expiration',
+  'expired',
+  'lifetime',
+  'type',
+  'kind',
+  'status',
+  'version',
+  'limit',
+  'max',
+  'min',
+  'id',
+  'ids',
+  'issued',
+  'used',
+  'revoked',
+  'created',
+])
+
+/**
+ * A field name split into lowercase words at camelCase boundaries, acronyms, digits, `_` and `-`:
+ * `twoFactorSecret` is `two factor secret`, `APIKey` is `api key`, `refresh_token` is
+ * `refresh token`.
+ */
+export function adminDataFieldWords(name: string): string[] {
+  return (name.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+/g) ?? []).map(word => word.toLowerCase())
+}
+
+/**
+ * Whether the default rule redacts a field by its name (0.5.0). The name is split into words
+ * ({@link adminDataFieldWords}), and it is secret when a word is one of `password`, `passwd`,
+ * `secret`, `hash`, `hashed`, `salt`, `recovery`, `otp`, `totp`, `hotp`, `credential` (or a
+ * plural), when two words make `api key` or `private key`, or when a word is `token` or `tokens`
+ * not followed by a metadata word (`count`, `ttl`, `expires`, `type`, `status`, `id`, ...). A
+ * lowercase run-together word (`refreshtoken`, `apikey`) counts when it is or ends in one of these.
+ *
+ * Whole words only: `doNotPublish` (n-o-t-p) and `hasHeadphones` (h-a-s-h) are not secret.
+ */
+export function isMcpAdminDataRedactedFieldName(name: string): boolean {
+  const words = adminDataFieldWords(name)
+  return words.some((word, i) => {
+    if (SECRET_WORDS.has(word) || SECRET_COMPOUNDS.has(word)) return true
+    if (i + 1 < words.length && SECRET_PAIRS.has(`${word} ${words[i + 1]}`)) return true
+    if (word === 'token' || word === 'tokens') {
+      return i + 1 >= words.length || !TOKEN_METADATA.has(words[i + 1])
+    }
+    return SECRET_SUFFIXES.some(suffix => word.length > suffix.length && word.endsWith(suffix))
+  })
+}
 
 /** Fields never written, on any model. */
 const NEVER_WRITTEN_FIELDS = new Set(['updatedAt'])
@@ -75,6 +168,8 @@ export interface AdminDataRelation {
   toMany: boolean
   /** The scalars on THIS model holding the key (empty on the side without the foreign key). */
   fromFields: string[]
+  /** 0.5.0: the target's fields the key holds (its id when the schema does not say). */
+  toFields?: string[]
   onDelete?: string
 }
 
@@ -179,6 +274,7 @@ function buildField(field: McpDataField, rules: FieldRules): AdminDataField {
           target: field.type,
           toMany: Boolean(field.isList),
           fromFields: field.relationFromFields ?? [],
+          toFields: field.relationToFields,
           onDelete: field.relationOnDelete,
         }
       : undefined
@@ -228,10 +324,7 @@ function redactionRule(policy: McpAdminDataPolicy) {
   return (model: string, field: McpDataField): boolean => {
     if (explicit.has(`${model}.${field.name}`) || explicit.has(`*.${field.name}`)) return true
     if (field.kind === 'object') return false
-    return (
-      MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN.test(field.name) &&
-      !unredact.has(`${model}.${field.name}`)
-    )
+    return isMcpAdminDataRedactedFieldName(field.name) && !unredact.has(`${model}.${field.name}`)
   }
 }
 
@@ -283,6 +376,7 @@ export function buildAdminDataCatalog(
           target: field.type,
           toMany: Boolean(field.isList),
           fromFields: field.relationFromFields ?? [],
+          toFields: field.relationToFields,
         })
       }
     }

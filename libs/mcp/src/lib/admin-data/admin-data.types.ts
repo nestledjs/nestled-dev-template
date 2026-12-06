@@ -56,6 +56,40 @@ export interface McpAdminDataPolicy {
    * (exact, no wildcard). Lifts only the name pattern: a field in `redactFields` stays redacted.
    */
   unredactFields?: string[]
+  /**
+   * 0.5.0: the app's tenant, for the cross-tenant warning in `data_update` and `data_update_many`
+   * dry runs. Without it there is no warning. Nothing is refused either way.
+   */
+  tenant?: McpAdminDataTenant
+}
+
+/**
+ * Where a row's tenant is: the tenant root model, whose rows are their own tenant, and the scalar
+ * that holds the tenant id on the models under it. `{ model: 'Organization', field:
+ * 'organizationId' }` in an app whose rows belong to organizations.
+ */
+export interface McpAdminDataTenant {
+  /** The tenant root model (`Organization`). A row of it is its own tenant. */
+  model: string
+  /** The scalar holding a row's tenant id on the other models (`organizationId`). */
+  field: string
+}
+
+/**
+ * A dry run's warning (0.5.0) that an update re-points rows at a record of another tenant. Only a
+ * warning: the confirmed write goes ahead.
+ */
+export interface McpAdminDataCrossTenantWarning {
+  kind: 'cross-tenant'
+  /** The foreign key (or tenant field) the update changes. */
+  field: string
+  /** The rows' tenant now. */
+  oldTenant: string
+  /** The tenant of the record the field would point at. */
+  newTenant: string
+  /** How many of the matched rows this applies to. */
+  rows: number
+  message: string
 }
 
 /** Limits on what one call may do. Each may only be lowered, except `bulkRowCeiling`. */
