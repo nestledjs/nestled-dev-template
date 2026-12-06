@@ -18,7 +18,10 @@ All notable changes to `@nestledjs/data-browser`, from 1.0.30 on.
   forms search select does not catch it. Picker options now keep their identity while their
   contents are unchanged, `AdminDataProvider` wraps the app's search adapter so a deliberate abort
   is dropped (any other failure still rejects), and the reload after a save ignores an abort. The
-  edit page also keeps the form on screen while it reloads the saved record.
+  edit page also keeps the form on screen while it reloads the saved record, and a reload that
+  fails (rejecting, or resolving with an error under `errorPolicy: 'all'`) is reported in the
+  banner with the last loaded record kept on screen, instead of replacing the form with an error
+  page.
 - An edit page kept the last record's status banner after navigating to another record, since the
   router reuses the page. The page now starts fresh per record, and a new save clears a failed
   delete's banner as well as the last save's.

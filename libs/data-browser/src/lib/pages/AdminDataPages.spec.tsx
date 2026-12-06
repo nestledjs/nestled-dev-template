@@ -559,6 +559,80 @@ describe('admin data pages', () => {
     ).toBeInTheDocument()
   })
 
+  it('reports a reload that resolves with an error and keeps the saved record on screen', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    let reloadFailed = false
+    const refetch = vi.fn(async () => {
+      // errorPolicy 'all': a failed reload resolves with `error`, and the hook drops `data`.
+      reloadFailed = true
+      return { data: undefined, error: new Error('Reload refused') }
+    })
+    useQuery.mockImplementation(() =>
+      reloadFailed
+        ? {
+            data: undefined,
+            previousData: { user: { id: 'user-1', name: 'Ada' } },
+            loading: false,
+            error: new Error('Reload refused'),
+            refetch,
+          }
+        : { data: { user: { id: 'user-1', name: 'Ada' } }, loading: false, error: null, refetch },
+    )
+    useMutation.mockReturnValue([vi.fn().mockResolvedValue({ data: {} })])
+
+    renderWithProvider(<AdminDataEditPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit Form' }))
+
+    expect(
+      await screen.findByText('User updated successfully! Reloading it failed: Reload refused'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('form', { name: 'edit-user-form' })).toBeInTheDocument()
+    expect(screen.queryByText('Error Loading Data')).not.toBeInTheDocument()
+  })
+
+  it('keeps a loaded record on screen when the query later fails, and says so', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    let failed = false
+    useQuery.mockImplementation(() =>
+      failed
+        ? {
+            data: undefined,
+            // Apollo keeps the last result as `previousData`.
+            previousData: { user: { id: 'user-1', name: 'Ada' } },
+            loading: false,
+            error: new Error('Network unavailable'),
+            refetch: vi.fn(),
+          }
+        : {
+            data: { user: { id: 'user-1', name: 'Ada' } },
+            loading: false,
+            error: null,
+            refetch: vi.fn(),
+          },
+    )
+    useMutation.mockReturnValue([vi.fn()])
+
+    const view = renderWithProvider(<AdminDataEditPage />)
+    expect(await screen.findByTestId('edit-user-form-defaults')).toHaveTextContent('Ada')
+
+    failed = true
+    view.rerender(
+      <AdminDataProvider
+        sdk={sdk}
+        databaseModels={[userModel, organizationModel]}
+        basePath="/admin/data"
+        formTheme={{}}
+      >
+        <AdminDataEditPage />
+      </AdminDataProvider>,
+    )
+
+    expect(
+      await screen.findByText('Reloading this user failed: Network unavailable'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('edit-user-form-defaults')).toHaveTextContent('Ada')
+  })
+
   it('says a model cannot be created here when a required field is read-only with no default', () => {
     routeParams = { dataType: 'invite' }
     const inviteModel = {

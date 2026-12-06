@@ -164,9 +164,6 @@ export function AdminDataProvider({
   return <SearchQueryProvider useSearchQuery={searchQuery}>{content}</SearchQueryProvider>
 }
 
-// A promise that never settles: the caller's `.then` never runs for a search nobody wants anymore.
-const NEVER = new Promise<never>(() => undefined)
-
 /**
  * Wraps a search adapter so its `refetch` drops a deliberate abort. `@nestledjs/forms` search
  * selects call `refetch(...).then(...)` with no `catch`, and Apollo Client 4 rejects that promise
@@ -181,7 +178,10 @@ export function withSilentAborts(useOuter: UseSearchQuery): UseSearchQuery {
     const quietRefetch = useCallback<SearchQueryResult['refetch']>(
       variables =>
         refetch(variables).catch((error: unknown) => {
-          if (isAbortError(error)) return NEVER
+          // A fresh promise that never settles: the caller's `.then` never runs for a search
+          // nobody wants anymore, and the chain is collected with it (a shared one would keep
+          // every abandoned chain alive).
+          if (isAbortError(error)) return new Promise<never>(() => undefined)
           throw error
         }),
       [refetch],
