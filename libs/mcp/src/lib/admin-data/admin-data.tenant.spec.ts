@@ -152,10 +152,19 @@ describe('the cross-tenant warning in update dry runs (0.5.0)', () => {
     ])
   })
 
-  it('does not warn for a change within the tenant, a cleared key, or another field', async () => {
+  it('does not warn for a change within the tenant, a cleared key, a missing record, or another field', async () => {
     const t = await tools()
     for (const data of [{ projectId: 'p-a2' }, { projectId: null }, { title: 'renamed' }]) {
       const dry = await t.call('data_update', { model: 'Task', id: 't-1', data, dryRun: true })
+      expect(dry.isError).toBe(false)
+      expect(dry.json).not.toHaveProperty('warnings')
+    }
+    // A key to a record that does not exist, on the tenant root or below it.
+    for (const [model, id, data] of [
+      ['Project', 'p-a1', { organizationId: 'org-missing' }],
+      ['Task', 't-1', { projectId: 'p-missing' }],
+    ] as const) {
+      const dry = await t.call('data_update', { model, id, data, dryRun: true })
       expect(dry.isError).toBe(false)
       expect(dry.json).not.toHaveProperty('warnings')
     }
