@@ -817,6 +817,9 @@ export class UserFilterInput3 {
   @Field(() => BooleanFilterInput, { nullable: true })
   emailValidated?: BooleanFilterInput
 
+  @Field(() => DateTimeFilterInput, { nullable: true })
+  accountVerifiedAt?: DateTimeFilterInput
+
   @Field(() => StringFilterInput, { nullable: true })
   avatarId?: StringFilterInput
 
@@ -1392,6 +1395,9 @@ export class UserRelationFilterInput2 {
 
   @Field(() => BooleanFilterInput, { nullable: true })
   emailValidated?: BooleanFilterInput
+
+  @Field(() => DateTimeFilterInput, { nullable: true })
+  accountVerifiedAt?: DateTimeFilterInput
 
   @Field(() => StringFilterInput, { nullable: true })
   avatarId?: StringFilterInput
@@ -2344,6 +2350,9 @@ export class UserFilterInput2 {
   @Field(() => BooleanFilterInput, { nullable: true })
   emailValidated?: BooleanFilterInput
 
+  @Field(() => DateTimeFilterInput, { nullable: true })
+  accountVerifiedAt?: DateTimeFilterInput
+
   @Field(() => EmailListRelationFilterInput2, { nullable: true })
   emails?: EmailListRelationFilterInput2
 
@@ -3126,6 +3135,9 @@ export class UserRelationFilterInput {
 
   @Field(() => BooleanFilterInput, { nullable: true })
   emailValidated?: BooleanFilterInput
+
+  @Field(() => DateTimeFilterInput, { nullable: true })
+  accountVerifiedAt?: DateTimeFilterInput
 
   @Field(() => EmailListRelationFilterInput2, { nullable: true })
   emails?: EmailListRelationFilterInput2
@@ -4168,6 +4180,9 @@ export class UserFilterInput {
 
   @Field(() => BooleanFilterInput, { nullable: true })
   emailValidated?: BooleanFilterInput
+
+  @Field(() => DateTimeFilterInput, { nullable: true })
+  accountVerifiedAt?: DateTimeFilterInput
 
   @Field(() => EmailListRelationFilterInput, { nullable: true })
   emails?: EmailListRelationFilterInput
@@ -6465,6 +6480,9 @@ export class ListUserInput extends CorePagingInput {
 
   @Field({ nullable: true })
   emailValidated?: boolean
+
+  @Field(() => GraphQLISODateTime, { nullable: true })
+  accountVerifiedAt?: Date
 
   @Field({ nullable: true })
   avatarId?: string

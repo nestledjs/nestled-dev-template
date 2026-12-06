@@ -1,6 +1,7 @@
 import { ACCESS_POLICY_KEY } from '@nestled-template/api/utils'
 import { ConfigService } from '@nestjs/config'
 import { AuthResolver } from './auth.resolver'
+import { AuthStatus } from './dto'
 import { AuthService } from './auth.service'
 import { OAuthService } from './oauth.service'
 import { SessionService } from './session.service'
@@ -202,6 +203,15 @@ describe('AuthResolver', () => {
 
     authService.register.mockResolvedValueOnce({ user } as any)
     await expect(resolver.register(context, {} as any)).rejects.toThrow('Unable to register')
+  })
+
+  it('answers a signup that needs verification with no session cookie and no user', async () => {
+    const pending = { status: AuthStatus.VERIFICATION_REQUIRED, email: 'new@example.com' }
+    authService.register.mockResolvedValueOnce(pending as any)
+
+    await expect(resolver.register(context, {} as any)).resolves.toEqual(pending)
+    expect(authService.setCookie).not.toHaveBeenCalled()
+    expect(resolver.user(pending as any)).toBeNull()
   })
 
   it('logs out by invalidating the session from a cookie or bearer token and always clears cookies', async () => {

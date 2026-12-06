@@ -4,6 +4,14 @@ query Me {
   }
 }
 
+query SignupSettings {
+  signupSettings {
+    publicSignupEnabled
+    requireEmailVerification
+    formToken
+  }
+}
+
 query AvailableOAuthProviders {
   availableOAuthProviders {
     provider

@@ -1,0 +1,251 @@
+id: 2026-12-06-signup-hardening
+title: >-
+  Signup hardening: email verification before an account works, provider-signup checks, login rate
+  limit in Redis, public-signup switch, register bot traps, abandoned-signup cleanup
+priority: high
+area: auth
+type: security
+delivery: code-patch
+
+intent: >
+  ROLLOUT ORDER, per app. Do not deploy this change before steps 1-3:
+    1. Merge the code with the migration, then run the grandfather backfill as a DRY RUN against the
+       app's database: `pnpm accounts:backfill-verified`. It lists every account it would mark
+       verified (id, address, created, last sign-in, reason) and changes nothing.
+    2. The owner reviews that list.
+    3. Apply it: `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also
+       record the primary address as verified).
+    4. Deploy. REQUIRE_EMAIL_VERIFICATION defaults to true; until step 3 has run, every existing
+       account that never verified an email is held at the "verify your email" screen.
+    5. Later, once the backfill has run and the app has been live for a while, preview the cleanup
+       (`pnpm accounts:cleanup-unverified`, counts only) and then turn on the daily job with
+       UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. It is off by default.
+  Set CLEANUP_EXCLUDED_EMAIL_DOMAINS before step 1 if the app has service or agent identities (see
+  the agent hints).
+
+  1. Verification before the account works. New column `User.accountVerifiedAt` (migration
+  20261206120000_account_verified_at; set once, never cleared). It is the gate, not
+  `emailValidated`: the template's triggers derive `emailValidated` from the primary Email row, so
+  it goes false after an email change, and gating on it would lock out a verified user who changes
+  address. The migration backfills it from `emailValidated = true` and adds a trigger that sets it
+  whenever `emailValidated` becomes true. New column `User.signupOrganizationName` holds the
+  organization a password signup asked for. New FailureReason `EMAIL_NOT_VERIFIED`.
+  - `AuthService.register`: public-signup switch, then the form traps, then `assertSignupAllowed`
+    (unchanged, still first among the real checks), then create the user and send the verification
+    email. With REQUIRE_EMAIL_VERIFICATION it creates no organization, roles or membership and no
+    session, writes a `USER_SIGNUP_PENDING_VERIFICATION` audit row, and returns
+    `{ status: VERIFICATION_REQUIRED, email, token: null, user: null }`. The resolver sets the cookie
+    only when a token is returned. `UserToken` gained `status: AuthStatus` (SIGNED_IN,
+    TWO_FACTOR_REQUIRED, VERIFICATION_REQUIRED) and `email`, rather than a new union type, so the
+    change is additive for API clients.
+  - Organization bootstrap moved to libs/api/custom/src/lib/shared/account-verification.ts:
+    `completeAccountVerification(tx, userId)` runs inside the verify transaction (`verifyEmail`,
+    `verifyEmailChange`, and the admin "verify email" action) after the token compare-and-set has
+    locked the User row. `bootstrapSignupOrganization` claims `signupOrganizationName` with a
+    compare-and-set (`updateMany where not null -> null`) and creates the organization, default
+    roles, Owner membership, `activeOrganizationId` and the USER_REGISTERED audit row only when the
+    claim wins and the user has no membership. Two concurrent verify clicks serialize on the row
+    lock; the second finds the name cleared and creates nothing.
+  - `login`: a correct password on an unverified account records a failed attempt
+    (EMAIL_NOT_VERIFIED), resends the verification link (at most once per 15 minutes per account,
+    through the throttler storage) and throws a 403 with `extensions.code = EMAIL_NOT_VERIFIED`. No
+    session, no 2FA challenge.
+  - Existing sessions, API tokens and MCP: `JwtStrategy.authenticateAsync` wraps passport's
+    per-request `success`, so every guard built on `AuthGuard('jwt')` (GqlAuthGuard,
+    GqlAuthAdminGuard, the organization-scoped guard, REST controllers) refuses an unverified
+    account with EMAIL_NOT_VERIFIED, on the session path and the API-token path alike, unless the
+    operation is marked `@AllowUnverifiedEmail()` (libs/api/utils/src/lib/guards/email-verification.ts,
+    passed by `GqlAuthGuard.getAuthenticateOptions`). Marked: `me` (the app shell needs it to show
+    the verify screen; nested fields under it are allowed with it) and `resendMyVerificationEmail`.
+    `verifyEmail`, `resendVerificationEmail` and `logout` are public and unaffected, as is every other
+    public operation. `ApiTokenAuthMiddleware` (the MCP endpoint) refuses a token whose owner is
+    unverified the same way it refuses a deactivated owner: nothing attached, so MCP answers 401.
+    An emulated session passes (the admin is acting).
+  - `registerWithInvitation` marks the account verified (the invitation link proves the address)
+    and no longer sends a verification email. Seeded users are created verified.
+  - New field `User.emailVerificationPending` (true when verification is required and the account
+    has not verified) and new public query `signupSettings { publicSignupEnabled,
+    requireEmailVerification, formToken }`.
+  - Web: register shows "check your email" (link to /resend-verification) for VERIFICATION_REQUIRED;
+    login shows "verify your email first" for EMAIL_NOT_VERIFIED; the signed-in layout renders a
+    verify screen (resend, log out) instead of the app, and preloads nothing, when
+    `me.emailVerificationPending`. The OAuth error page has messages for the new codes.
+
+  2. Provider signups (oauth.service.ts). The profile carries `emailVerified` (Google's
+  `email_verified === true`; GitHub's `verified` from /user/emails, which is now always fetched).
+  A new account runs the public-signup switch, a per-IP limit with the signup throttle's settings
+  (key `oauth-signup:<ip>`), and `EmailHygieneService.assertUsableForSignup` (disposable domains,
+  MX); the provider's redirect stands in for the captcha. It is created verified only when the
+  provider verified the address; otherwise the callback sends a verification link and redirects to
+  /auth/oauth-error?error=email_not_verified with no session. Linking to an existing account by
+  address needs a provider-verified address, and (with verification required) an account that has
+  verified itself, so neither side can take over the other with an unproven address. Refusals
+  redirect with `email_not_verified`, `account_not_verified`, `signup_disabled`,
+  `email_not_accepted` or `too_many_attempts`.
+
+  3. Abandoned-signup cleanup. libs/api/custom/src/lib/plugins/auth/unverified-accounts/ holds the
+  logic, shared by the daily job (`UnverifiedAccountCleanupService`, `@Cron` 03:00) and the two
+  scripts. Candidates: `accountVerifiedAt` and `emailValidated` unset, `lastSuccessfulLogin` null,
+  not a super admin, no OAuthAccount, no platform role, no ACCEPTED invite for their address, not a
+  member of an organization with another member, not in CLEANUP_EXCLUDED_EMAIL_DOMAINS, not matched
+  by `PROTECTED_ACCOUNT_CONDITIONS`. Deactivated (`isActive=false`, `deactivatedAt`) after
+  UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7); deleted after UNVERIFIED_ACCOUNT_DELETE_DAYS (30), one
+  transaction per account that re-checks the criteria under a row lock, deletes the account's auth
+  records and any organization it alone belongs to that holds no rows beyond its roles, membership
+  and audit rows (every table with an `organizationId` column is checked, product tables
+  included); an account that still holds data, or that some other table refers to, is kept. One
+  AuditLog row per run (`UNVERIFIED_ACCOUNTS_CLEANED`, attributed to the oldest active super admin,
+  since AuditLog.userId is required). The service schedules itself with a timer (03:00 server
+  time, only when enabled at startup); no scheduler module or dependency. The grandfather
+  backfill (`findGrandfatherCandidates`) marks
+  unverified accounts that signed in and belong to an organization holding data, that have a
+  login-provider account, or that were invited; it never touches excluded or protected accounts.
+
+  4-5. Login rate limit, kept in Redis. ThrottlerModule now has a `login` throttler
+  (LOGIN_THROTTLE_LIMIT per LOGIN_THROTTLE_TTL, default 10 per 900 s, per IP through the same
+  `TRUST_PROXY_HOPS` handling) applied to `login` and `forgotPassword` with `@LoginThrottle()`;
+  login skips the 3-per-hour `signup` throttler. Storage is
+  `createThrottlerStorage()`: `@nest-lab/throttler-storage-redis` on REDIS_URL (or
+  REDIS_PRIVATE_URL), wrapped in `ResilientThrottlerStorage`, which falls back to memory while Redis
+  is unreachable; memory only when no URL is set (local dev, tests).
+
+  6. PUBLIC_SIGNUP_ENABLED (default true; the older PUBLIC_REGISTRATION_ENABLED is read when it is
+  unset, and the new name wins when both are set). False: `register` is refused with
+  `SIGNUP_DISABLED`, provider sign-in creates no new account, the web hides its signup links and
+  shows an "invitation only" page at /register. Invitations always work.
+
+  7. Register bot traps (signup-form-trap.service.ts). `signupSettings.formToken` is
+  `<ms>.<HMAC-SHA256(JWT_SECRET)>`; `register` takes it as `formToken` with the honeypot `website`.
+  A filled honeypot, a missing or forged token, one younger than SIGNUP_FORM_MIN_SECONDS (3) or
+  older than SIGNUP_FORM_MAX_AGE_SECONDS (3600) gets exactly the VERIFICATION_REQUIRED answer and
+  creates nothing. Off under NODE_ENV=test (SIGNUP_FORM_TRAP_ENABLED).
+
+  package.json is not mirrored by promotion; apply these by hand: add dependencies
+  "@nest-lab/throttler-storage-redis": "^1.2.0" (it needs ioredis and @nestjs/throttler 6, which
+  the template already has), and scripts
+  "accounts:backfill-verified": "tsx --tsconfig scripts/tsconfig.json scripts/backfill-verified-accounts.ts"
+  and
+  "accounts:cleanup-unverified": "tsx --tsconfig scripts/tsconfig.json scripts/cleanup-unverified-accounts.ts".
+  New env vars (all optional; documented in .env.example): PUBLIC_SIGNUP_ENABLED (true),
+  REQUIRE_EMAIL_VERIFICATION (true), LOGIN_THROTTLE_ENABLED (true outside tests),
+  LOGIN_THROTTLE_TTL (900), LOGIN_THROTTLE_LIMIT (10), SIGNUP_FORM_TRAP_ENABLED (true outside
+  tests), SIGNUP_FORM_MIN_SECONDS (3), SIGNUP_FORM_MAX_AGE_SECONDS (3600),
+  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED (false), UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7),
+  UNVERIFIED_ACCOUNT_DELETE_DAYS (30), CLEANUP_EXCLUDED_EMAIL_DOMAINS (empty).
+
+why: >
+  Bot signups got working accounts before verification: register created an organization and
+  signed the new account in at once, so an unverified address had full use of the app, and the
+  provider sign-in path created accounts with none of the signup checks. Login had no per-IP limit,
+  the signup limit lived in memory (reset on every deploy, not shared between instances), apps
+  added their own public-signup switches under different names, and abandoned bot accounts were
+  never removed.
+
+affectedPaths:
+  - libs/api/prisma/src/lib/schemas/schema.prisma
+  - libs/api/prisma/src/lib/migrations/20261206120000_account_verified_at/migration.sql
+  - libs/api/prisma/src/lib/seed/seed.ts
+  - libs/api/config/src/lib/configuration.ts
+  - libs/api/config/src/lib/config.service.ts
+  - libs/api/config/src/lib/signup-settings.spec.ts
+  - libs/api/utils/src/index.ts
+  - libs/api/utils/src/lib/errors/api-error-code.ts
+  - libs/api/utils/src/lib/guards/email-verification.ts
+  - libs/api/utils/src/lib/guards/gql-auth.guard.ts
+  - libs/api/utils/src/lib/guards/gql-throttler.guard.ts
+  - libs/api/custom/src/lib/shared/account-verification.ts
+  - libs/api/custom/src/lib/shared/account-verification.spec.ts
+  - libs/api/custom/src/lib/middleware/api-token-auth.middleware.ts
+  - libs/api/custom/src/lib/middleware/api-token-auth.middleware.spec.ts
+  - libs/api/custom/src/lib/plugins/admin/admin.service.ts
+  - libs/api/custom/src/lib/plugins/auth/**
+  - apps/web/app/signup-settings.ts
+  - apps/web/app/routes/_public/register.tsx
+  - apps/web/app/routes/_public/login.tsx
+  - apps/web/app/routes/_public/_layout.tsx
+  - apps/web/app/routes/_authenticated/_layout.tsx
+  - apps/web/app/routes/auth/oauth-error.tsx
+  - apps/web/tests/**
+  - apps/api-e2e/src/auth/**
+  - apps/api-e2e/src/support/test-helpers.ts
+  - libs/shared/sdk/src/graphql/auth/auth-fragments.graphql
+  - libs/shared/sdk/src/graphql/auth/auth-queries.graphql
+  - scripts/backfill-verified-accounts.ts
+  - scripts/cleanup-unverified-accounts.ts
+  - .env.example
+  - .nestled-updates/security/public-operations.json
+  - .nestled-updates/security/guard-baseline.json
+  - package.json
+
+skipIf:
+  - >-
+    The project has no public password signup and no provider sign-in (accounts are only created by
+    invitation or by an operator). Then only parts 4-5 (login limit, Redis storage) and the
+    cleanup job apply; record the rest as not-applicable.
+
+verification:
+  - pnpm install
+  - pnpm db-update
+  - pnpm typecheck
+  - pnpm exec nx test api-custom --skip-nx-cache
+  - pnpm exec nx test api-utils --skip-nx-cache
+  - pnpm exec nx test web --skip-nx-cache
+  - pnpm test:e2e
+  - pnpm nestled-doctor
+  - >-
+    pnpm accounts:backfill-verified (dry run) against a local copy of the data lists the expected
+    accounts and changes nothing.
+
+agentHints:
+  - >-
+    Run the backfill dry run against the app's real database and give the owner the list BEFORE
+    the release that carries this note is deployed. Never pass --apply without the owner's review.
+    If the owner wants more time, the app can deploy with REQUIRE_EMAIL_VERIFICATION=false (no
+    behavior change for existing users; new signups still get their organization at once) and turn
+    it on after the backfill.
+  - >-
+    Service and agent identities: if the app has accounts that are not people (an agent or service
+    domain, a flag such as `isAgent`), set CLEANUP_EXCLUDED_EMAIL_DOMAINS to their domains, and add a
+    condition for any such flag to `PROTECTED_ACCOUNT_CONDITIONS` in
+    unverified-accounts/unverified-accounts.ts, before running either script or enabling the job.
+    Confirm with the dry runs that none of them is listed. If those identities authenticate with
+    API tokens and are not verified, mark them verified (or set REQUIRE_EMAIL_VERIFICATION=false)
+    before deploying, or their tokens stop working.
+  - >-
+    An app that already has its own public-signup switch: map it onto PUBLIC_SIGNUP_ENABLED and
+    remove the local one. If the app's own switch defaulted to OFF and the deployment never set it,
+    set PUBLIC_SIGNUP_ENABLED=false (or PUBLIC_REGISTRATION_ENABLED=false) in its environment
+    before deploying: the template default is true, and adopting it silently would open signup.
+  - >-
+    An app whose register flow creates more than the template's organization (a trial, a
+    subscription, a CRM contact, seeded product data): move that work to
+    `bootstrapSignupOrganization` (or call it from there), inside the verify transaction, keeping
+    it idempotent; external calls go after the transaction commits. Keep USER_REGISTERED where the
+    organization is created.
+  - >-
+    The verification gate lives in JwtStrategy, so it covers guards the app wrote itself, as long
+    as they extend AuthGuard('jwt'). A guard that authenticates some other way (its own token
+    check, a websocket handshake) needs `isAwaitingEmailVerification(user)` and the
+    REQUIRE_EMAIL_VERIFICATION setting checked by hand. An authenticated operation an unverified
+    user must reach (an onboarding query the verify screen shows) gets `@AllowUnverifiedEmail()`;
+    nothing else should.
+  - >-
+    The web part assumes the template's signed-in layout (`_authenticated/_layout.tsx`, which reads
+    the session verdict's user) and `/resend-verification`, `/logout` routes. Where the app resolves
+    `Me` elsewhere, show the verify screen wherever it decides a user is signed in, and do not
+    preload organization data for an unverified user (every such query is refused with a 403 and
+    would show the access-denied screen). Where a route is missing, link to the app's own
+    equivalent.
+  - >-
+    Redis: the throttler uses REDIS_URL with lazy connect and a 1 s command timeout, and falls back
+    to memory on errors, so a Redis outage never blocks sign-in. An app with several API replicas
+    gets shared counts only when they share that Redis. Check TRUST_PROXY_HOPS is set for the
+    app's proxy (1 on Railway), or every visitor shares one login bucket.
+  - >-
+    The e2e helpers now register, read the verification token from the database, verify, and log in
+    (apps/api-e2e/src/support/test-helpers.ts). Port that to any app-specific e2e helper that
+    expected `register` to return a session.
+  - >-
+    Merging redeploys the API (package.json, lockfile and a migration change). A project with a
+    long-running worker on the same deploy trigger should confirm it is idle first and say in its
+    report which services the merge restarts.

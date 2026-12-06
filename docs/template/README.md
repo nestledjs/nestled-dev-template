@@ -176,6 +176,37 @@ STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_CURRENCY=usd
 ```
 
+## Signup Protection
+
+New password signups must verify their email before they get a session or an organization
+(`REQUIRE_EMAIL_VERIFICATION`, default on); the organization they asked for is created when the
+verify link is opened. An account that has not verified (an older session, an API token, an MCP
+client) is refused everything except `me`, `verifyEmail`, `resendVerificationEmail`,
+`resendMyVerificationEmail` and `logout`, and the web app shows it a "verify your email" screen.
+
+| Variable                                                                               | Default       | What it does                                                                          |
+| -------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `PUBLIC_SIGNUP_ENABLED` (legacy alias `PUBLIC_REGISTRATION_ENABLED`)                   | `true`        | `false`: invitations only. The new name wins when both are set.                       |
+| `REQUIRE_EMAIL_VERIFICATION`                                                           | `true`        | No session or organization before the email is verified.                              |
+| `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per-IP limit on `login` and `forgotPassword`.                                         |
+| `SIGNUP_FORM_TRAP_ENABLED` / `SIGNUP_FORM_MIN_SECONDS` / `SIGNUP_FORM_MAX_AGE_SECONDS` | on / 3 / 3600 | Honeypot and signed form timestamp on register.                                       |
+| `REDIS_URL`                                                                            | unset         | Where rate-limit counts are kept; memory when unset or unreachable.                   |
+| `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED`                                                   | `false`       | The daily cleanup of abandoned signups.                                               |
+| `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` / `UNVERIFIED_ACCOUNT_DELETE_DAYS`                | 7 / 30        | When the cleanup deactivates, then deletes.                                           |
+| `CLEANUP_EXCLUDED_EMAIL_DOMAINS`                                                       | empty         | Domains (and subdomains) the backfill and cleanup never touch, e.g. agent identities. |
+| `E2E_ALLOWED_DB_HOSTS`                                                                 | empty         | Extra database hosts the e2e suite may use (a CI service), besides this machine.      |
+
+Turning verification on for an existing database, in this order:
+
+1. `pnpm accounts:backfill-verified`: a dry run that lists the existing accounts it would mark
+   verified (signed in with an organization holding data, a login-provider account, or invited).
+2. The owner reviews the list.
+3. `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also record their
+   primary address as verified).
+4. Deploy.
+5. Later, preview the cleanup with `pnpm accounts:cleanup-unverified` (a dry run), then set
+   `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true`.
+
 ## Deployment
 
 For cookie-based auth across web and API domains, deploy both services under the

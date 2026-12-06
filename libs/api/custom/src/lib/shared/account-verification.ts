@@ -1,0 +1,156 @@
+import { defaultPermissions, defaultRoles, type Prisma } from '@nestled-template/api/prisma'
+
+type Tx = Prisma.TransactionClient
+
+/** Accounts verification may refuse: what JwtStrategy, the MCP middleware and login read. */
+export type VerifiableUser = {
+  accountVerifiedAt?: Date | string | null
+  isEmulating?: boolean | null
+}
+
+/**
+ * Whether REQUIRE_EMAIL_VERIFICATION holds this account back: it has never verified an email.
+ * Only an explicit null counts. A row read before the column existed (a cached user, a mock)
+ * carries no field at all and is not treated as unverified. An admin emulating the account is
+ * acting as themselves, so emulation passes.
+ */
+export function isAwaitingEmailVerification(user: object | null | undefined): boolean {
+  if (!user) return false
+  const { accountVerifiedAt, isEmulating } = user as VerifiableUser
+  if (isEmulating) return false
+  return accountVerifiedAt === null
+}
+
+export type AccountVerificationOutcome = {
+  /** The account had never been verified before this call. */
+  firstVerification: boolean
+  /** The organization created for a password signup, or null when none was created. */
+  organizationId: string | null
+}
+
+/**
+ * Records that the account has verified an email and, for a password signup, creates the
+ * organization it asked for. Call it inside the transaction that verified the account, AFTER a
+ * write that locked the User row (the token compare-and-set does): two verify clicks then
+ * serialize on that lock, and the second finds `signupOrganizationName` already cleared.
+ *
+ * Idempotent: the organization is created at most once, only while `signupOrganizationName` is
+ * still set (it is cleared by a compare-and-set in this same transaction), and never for an
+ * account that already belongs to an organization.
+ */
+export async function completeAccountVerification(
+  tx: Tx,
+  userId: string,
+  now: Date = new Date(),
+): Promise<AccountVerificationOutcome> {
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      firstName: true,
+      isSuperAdmin: true,
+      accountVerifiedAt: true,
+      signupOrganizationName: true,
+    },
+  })
+  if (!user) return { firstVerification: false, organizationId: null }
+  const firstVerification = user.accountVerifiedAt === null
+  if (firstVerification) {
+    await tx.user.updateMany({
+      where: { id: userId, accountVerifiedAt: null },
+      data: { accountVerifiedAt: now },
+    })
+  }
+  const organizationId = await bootstrapSignupOrganization(tx, user)
+  return { firstVerification, organizationId }
+}
+
+/**
+ * Creates a password signup's organization, its default roles and the Owner membership, makes it
+ * the active organization, and records USER_REGISTERED. Returns the organization's id, or null when
+ * there was nothing to create: no pending organization name, another transaction claimed it first,
+ * or the account already belongs to an organization.
+ */
+export async function bootstrapSignupOrganization(
+  tx: Tx,
+  user: { id: string; isSuperAdmin: boolean; signupOrganizationName: string | null },
+): Promise<string | null> {
+  const name = user.signupOrganizationName?.trim()
+  if (!name) return null
+
+  // The claim: only one transaction clears the pending name, so only one creates the organization.
+  const claimed = await tx.user.updateMany({
+    where: { id: user.id, signupOrganizationName: { not: null } },
+    data: { signupOrganizationName: null },
+  })
+  if (claimed.count === 0) return null
+
+  const membership = await tx.organizationMember.findFirst({
+    where: { userId: user.id },
+    select: { id: true },
+  })
+  if (membership) return null
+
+  const organization = await tx.organization.create({ data: { name } })
+  await createDefaultOrganizationRoles(tx, organization.id)
+
+  const ownerRole = await tx.role.findFirst({
+    where: { name: 'Owner', organizationId: organization.id },
+    select: { id: true },
+  })
+  if (!ownerRole) {
+    throw new Error('Failed to create Owner role for organization')
+  }
+
+  await tx.organizationMember.create({
+    data: { userId: user.id, organizationId: organization.id, roleId: ownerRole.id },
+  })
+  await tx.user.update({
+    where: { id: user.id },
+    data: { activeOrganizationId: organization.id },
+  })
+  await tx.auditLog.create({
+    data: {
+      userId: user.id,
+      organizationId: organization.id,
+      entityId: user.id,
+      entityType: 'User',
+      action: 'USER_REGISTERED',
+      changes: { organizationId: organization.id, isSuperAdmin: user.isSuperAdmin },
+    },
+  })
+  return organization.id
+}
+
+/** The default roles (Owner, Admin, Member...) for a new organization, with their permissions. */
+export async function createDefaultOrganizationRoles(
+  tx: Tx,
+  organizationId: string,
+): Promise<void> {
+  // Global permissions are idempotent upserts, safe on a fresh database. Sequential: queries on one
+  // interactive transaction run one at a time anyway.
+  for (const permission of defaultPermissions) {
+    await tx.permission.upsert({
+      where: { action_subject: { action: permission.action, subject: permission.subject } },
+      update: {},
+      create: permission,
+    })
+  }
+
+  const allPermissions = await tx.permission.findMany()
+
+  for (const roleTemplate of defaultRoles) {
+    const rolePermissions = allPermissions.filter(permission =>
+      roleTemplate.permissions.includes(`${permission.subject}:${permission.action}`),
+    )
+    await tx.role.create({
+      data: {
+        name: roleTemplate.name,
+        description: roleTemplate.description,
+        isSystem: true,
+        organizationId,
+        permissions: { connect: rolePermissions.map(permission => ({ id: permission.id })) },
+      },
+    })
+  }
+}

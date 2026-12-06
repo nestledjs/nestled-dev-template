@@ -3,6 +3,7 @@ import { Prisma, PrismaClient } from '@nestled-template/api/prisma'
 import { DATABASE_MODELS } from '@nestled-template/shared/sdk'
 import { CorePagingInput } from './dto/core-paging.input'
 import { PrismaPg } from '@prisma/adapter-pg'
+import { assertTestDatabaseIsLocal } from './test-database-guard'
 
 // `take` was previously passed to Prisma unbounded, so a caller could ask for the entire table in
 // one request. The ceiling matches the admin data browser's export limit, which is the largest
@@ -48,6 +49,8 @@ type PrismaClientWithQueryEvents = PrismaClient & {
 
 function createAdapter() {
   const connectionString = process.env['DATABASE_URL'] || ''
+  // A test process never reaches a remote database (see test-database-guard).
+  assertTestDatabaseIsLocal(connectionString)
 
   // Auto-detect SSL for cloud databases (Heroku, Railway, AWS RDS)
   const requireSsl =

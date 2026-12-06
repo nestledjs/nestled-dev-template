@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest'
+import { CombinedGraphQLErrors } from '@apollo/client'
+import { isEmailNotVerifiedError } from '../app/signup-settings'
+import { EMAIL_NOT_VERIFIED_MESSAGE } from '../app/routes/_public/login'
+
+function graphQLError(code: string) {
+  return new CombinedGraphQLErrors({
+    errors: [{ message: 'refused', extensions: { code } }],
+  } as never)
+}
+
+describe('isEmailNotVerifiedError', () => {
+  it('recognises the API refusing an unverified account', () => {
+    expect(isEmailNotVerifiedError(graphQLError('EMAIL_NOT_VERIFIED'))).toBe(true)
+  })
+
+  it('is false for other refusals and plain errors', () => {
+    expect(isEmailNotVerifiedError(graphQLError('UNAUTHENTICATED'))).toBe(false)
+    expect(isEmailNotVerifiedError(new Error('EMAIL_NOT_VERIFIED'))).toBe(false)
+    expect(isEmailNotVerifiedError(null)).toBe(false)
+  })
+
+  it('pairs with a login message that tells the user where the link is', () => {
+    expect(EMAIL_NOT_VERIFIED_MESSAGE).toMatch(/verify your email/i)
+  })
+})
