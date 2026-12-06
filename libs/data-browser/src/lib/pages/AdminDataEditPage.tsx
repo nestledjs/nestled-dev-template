@@ -23,6 +23,7 @@ import {
   toReadableText,
 } from '../utils/graphql-utils'
 import { BreadcrumbChevron } from '../components/BreadcrumbChevron'
+import { isAbortError } from '../utils/abort'
 
 function toLowerCamelCase(name: string): string {
   if (!name) return ''
@@ -331,9 +332,11 @@ export function AdminDataEditPage() {
     )
   }
 
-  // At this point we know model exists and is valid
+  // At this point we know model exists and is valid. Keyed by record: the router keeps this
+  // element mounted when only the id changes, and a banner from the last record must not stay.
   return (
     <AdminDataEditPageContent
+      key={`${validatedDataType}:${validatedId}`}
       model={model}
       id={validatedId}
       basePath={basePath}
@@ -725,8 +728,9 @@ function AdminDataEditPageContent({
     )
   }
 
-  // Show loading state
-  if (loading) {
+  // Show loading state. Only before the first result: a refetch (after a save) keeps the form and
+  // its status banner on screen instead of unmounting them.
+  if (loading && !data) {
     return (
       <AdminDataStateMessage
         type="loading"
@@ -767,7 +771,9 @@ function AdminDataEditPageContent({
 
   // Handle form submission
   const handleSubmit = async (formData: Record<string, unknown>) => {
+    // A new save replaces whatever the last save or delete reported.
     setSubmissionState({ status: 'loading' })
+    setDeleteState(previous => (previous.status === 'error' ? { status: 'idle' } : previous))
 
     const result = await executeUpdateMutation(updateMutation, formData, model, id, idVariableName)
 
@@ -781,7 +787,19 @@ function AdminDataEditPageContent({
     }
 
     if (result.success) {
-      await refetch()
+      try {
+        await refetch()
+      } catch (refetchError) {
+        // Apollo rejects a refetch it cancelled (superseded, or the page unmounted) with
+        // "The operation was aborted."; nothing is wrong. Any other failure is reported.
+        if (isAbortError(refetchError)) return
+        setSubmissionState({
+          status: 'error',
+          message: `${result.message} Reloading it failed: ${
+            refetchError instanceof Error ? refetchError.message : String(refetchError)
+          }`,
+        })
+      }
     }
   }
 

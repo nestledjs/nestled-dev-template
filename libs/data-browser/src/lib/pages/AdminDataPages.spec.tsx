@@ -454,6 +454,167 @@ describe('admin data pages', () => {
     })
   })
 
+  it('clears the last record’s error banner when the route moves to another record', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    useQuery.mockImplementation((_query: unknown, options: any) => ({
+      data: { user: { id: options?.variables?.userId, name: 'Ada', active: true } },
+      loading: false,
+      error: null,
+      refetch: vi.fn(),
+    }))
+    useMutation.mockReturnValue([vi.fn().mockRejectedValue(new Error('Email is invalid'))])
+
+    const view = renderWithProvider(<AdminDataEditPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit Form' }))
+    expect(await screen.findByText('Email is invalid')).toBeInTheDocument()
+
+    // The router keeps the page mounted when only the id changes.
+    routeParams = { dataType: 'user', id: 'user-2' }
+    view.rerender(
+      <AdminDataProvider
+        sdk={sdk}
+        databaseModels={[userModel, organizationModel]}
+        basePath="/admin/data"
+        formTheme={{}}
+      >
+        <AdminDataEditPage />
+      </AdminDataProvider>,
+    )
+
+    expect(await screen.findByTestId('edit-user-form-defaults')).toHaveTextContent('user-2')
+    expect(screen.queryByText('Email is invalid')).not.toBeInTheDocument()
+  })
+
+  it('replaces a failed save’s banner with the next save’s result', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    const updateMutation = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Email is invalid'))
+      .mockResolvedValueOnce({ data: { updateUser: { id: 'user-1' } } })
+    useQuery.mockReturnValue({
+      data: { user: { id: 'user-1', name: 'Ada', active: true } },
+      loading: false,
+      error: null,
+      refetch: vi.fn().mockResolvedValue({}),
+    })
+    useMutation.mockReturnValue([updateMutation])
+
+    renderWithProvider(<AdminDataEditPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit Form' }))
+    expect(await screen.findByText('Email is invalid')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Form' }))
+    expect(await screen.findByText('User updated successfully!')).toBeInTheDocument()
+    expect(screen.queryByText('Email is invalid')).not.toBeInTheDocument()
+  })
+
+  it('keeps the form and its banner on screen while the saved record reloads', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    let reloading = false
+    useQuery.mockImplementation(() => ({
+      data: { user: { id: 'user-1', name: 'Ada', active: true } },
+      loading: reloading,
+      error: null,
+      refetch: vi.fn(() => {
+        reloading = true
+        return new Promise(() => undefined)
+      }),
+    }))
+    useMutation.mockReturnValue([vi.fn().mockResolvedValue({ data: {} })])
+
+    renderWithProvider(<AdminDataEditPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit Form' }))
+
+    expect(await screen.findByText('User updated successfully!')).toBeInTheDocument()
+    expect(screen.getByRole('form', { name: 'edit-user-form' })).toBeInTheDocument()
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+  })
+
+  it('ignores a reload Apollo aborted after a save, and reports one that failed', async () => {
+    routeParams = { dataType: 'user', id: 'user-1' }
+    const refetch = vi
+      .fn()
+      // Apollo 4 rejects a cancelled refetch with "The operation was aborted.".
+      .mockRejectedValueOnce(new DOMException('The operation was aborted.', 'AbortError'))
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+    useQuery.mockReturnValue({
+      data: { user: { id: 'user-1', name: 'Ada', active: true } },
+      loading: false,
+      error: null,
+      refetch,
+    })
+    useMutation.mockReturnValue([vi.fn().mockResolvedValue({ data: {} })])
+
+    renderWithProvider(<AdminDataEditPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Submit Form' }))
+    expect(await screen.findByText('User updated successfully!')).toBeInTheDocument()
+    await waitFor(() => expect(refetch).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(/aborted/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Form' }))
+    expect(
+      await screen.findByText(
+        'User updated successfully! Reloading it failed: Network unavailable',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('says a model cannot be created here when a required field is read-only with no default', () => {
+    routeParams = { dataType: 'invite' }
+    const inviteModel = {
+      name: 'Invite',
+      pluralName: 'Invites',
+      fields: [
+        { name: 'id', type: 'String', kind: 'scalar', isId: true, hasDefaultValue: true },
+        {
+          name: 'email',
+          type: 'String',
+          kind: 'scalar',
+          isOptional: false,
+          hasDefaultValue: false,
+        },
+        {
+          name: 'token',
+          type: 'String',
+          kind: 'scalar',
+          isOptional: false,
+          hasDefaultValue: false,
+          isReadOnly: true,
+          isCrudReadOnly: true,
+          documentation: '@crudReadOnly',
+        },
+      ],
+    }
+
+    renderWithProvider(<AdminDataCreatePage />, [inviteModel])
+
+    expect(screen.getByText("Invites can't be created here")).toBeInTheDocument()
+    expect(screen.getByText(/requires `token`, which is read-only/)).toBeInTheDocument()
+    expect(screen.queryByRole('form')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Back to List' })).toHaveAttribute(
+      'href',
+      '/admin/data/invites',
+    )
+  })
+
+  it('explains a create the API refuses for a missing argument the form cannot set', async () => {
+    routeParams = { dataType: 'user' }
+    useMutation.mockReturnValue([
+      vi
+        .fn()
+        .mockRejectedValue(
+          new Error('Invalid `prisma.user.create()` invocation: Argument `token` is missing.'),
+        ),
+    ])
+
+    renderWithProvider(<AdminDataCreatePage />)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Form' }))
+
+    expect(
+      await screen.findByText(/User needs a value for `token`, which the data browser cannot set/),
+    ).toBeInTheDocument()
+  })
+
   it('renders edit loading, query error, not-found, and schema-error states', async () => {
     routeParams = { dataType: 'user', id: 'user-1' }
     useQuery.mockReturnValue({

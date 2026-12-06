@@ -80,6 +80,12 @@ import { ApolloSearchProvider } from '@nestledjs/forms/apollo'
 </ApolloProvider>
 ```
 
+`AdminDataProvider` wraps that adapter for the admin routes, so a relation search Apollo cancels
+(a newer search, or the field unmounting) is dropped instead of surfacing as an uncaught "The
+operation was aborted." error. A relation picker searches only the related model's own string
+fields: the `displayFieldConfig` `search` (or `display`) fields that qualify, else the model's
+name-like string fields, else a String id.
+
 ### Step 3: Create Route Wrapper
 
 Create `apps/web/app/routes/admin/data/_layout.tsx`:

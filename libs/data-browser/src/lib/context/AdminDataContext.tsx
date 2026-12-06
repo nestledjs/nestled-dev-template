@@ -1,4 +1,11 @@
-import React, { createContext, useContext, useMemo, type ReactNode } from 'react'
+import React, { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
+import {
+  SearchQueryContext,
+  SearchQueryProvider,
+  type SearchQueryResult,
+  type UseSearchQuery,
+} from '@nestledjs/forms-core'
+import { isAbortError } from '../utils/abort'
 
 /**
  * Configuration for how to display and search relation fields
@@ -144,7 +151,43 @@ export function AdminDataProvider({
     [sdk, databaseModels, basePath, formTheme, displayFieldConfig, probe, unavailableCopy],
   )
 
-  return <AdminDataContext.Provider value={value}>{children}</AdminDataContext.Provider>
+  // Relation pickers search through the app's search adapter (ApolloSearchProvider). Wrap it so
+  // a search cancelled on purpose does not reach the console as an uncaught rejection.
+  const outerSearchQuery = useContext(SearchQueryContext)
+  const searchQuery = useMemo(
+    () => (outerSearchQuery ? withSilentAborts(outerSearchQuery) : null),
+    [outerSearchQuery],
+  )
+
+  const content = <AdminDataContext.Provider value={value}>{children}</AdminDataContext.Provider>
+  if (!searchQuery) return content
+  return <SearchQueryProvider useSearchQuery={searchQuery}>{content}</SearchQueryProvider>
+}
+
+// A promise that never settles: the caller's `.then` never runs for a search nobody wants anymore.
+const NEVER = new Promise<never>(() => undefined)
+
+/**
+ * Wraps a search adapter so its `refetch` drops a deliberate abort. `@nestledjs/forms` search
+ * selects call `refetch(...).then(...)` with no `catch`, and Apollo Client 4 rejects that promise
+ * with "The operation was aborted." when a newer search supersedes it or the field unmounts (a
+ * save re-rendering the form, a navigation), so each one surfaced as an uncaught error. Any other
+ * failure still rejects as before.
+ */
+export function withSilentAborts(useOuter: UseSearchQuery): UseSearchQuery {
+  return function useSearchQueryWithoutAbortNoise(document, options) {
+    const result = useOuter(document, options)
+    const { data, loading, refetch } = result
+    const quietRefetch = useCallback<SearchQueryResult['refetch']>(
+      variables =>
+        refetch(variables).catch((error: unknown) => {
+          if (isAbortError(error)) return NEVER
+          throw error
+        }),
+      [refetch],
+    )
+    return useMemo(() => ({ data, loading, refetch: quietRefetch }), [data, loading, quietRefetch])
+  } as UseSearchQuery
 }
 
 /**
