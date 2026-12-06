@@ -2,7 +2,7 @@ import { useQuery } from '@apollo/client/react'
 import { useMemo } from 'react'
 import { useAdminDataContext } from '../context/AdminDataContext'
 import { getAdminDocuments } from '../utils/graphql-utils'
-import { getSmartSearchFields } from '../utils/string-utils'
+import { getRelationSearchFields } from '../utils/model-fields'
 import { useDebounce } from './useDebounce'
 
 type RelationField = {
@@ -73,22 +73,12 @@ export function useRelationData(
     [relatedModel, relatedModelName],
   )
 
-  // Get searchable fields for the related model
-  const searchableFields = useMemo(() => {
-    if (!relatedModel) return []
-
-    return relatedModel.fields
-      .filter(f => {
-        const fieldType = f.type.toLowerCase()
-        return (
-          !f.relationName &&
-          (fieldType === 'string' || fieldType.includes('text') || fieldType === 'boolean')
-        )
-      })
-      .map(f => f.name)
-  }, [relatedModel])
-
-  const searchFields = useMemo(() => getSmartSearchFields(searchableFields), [searchableFields])
+  // Search only the related model's own string fields: the API searches each with `contains`,
+  // which Prisma refuses on a Boolean or on a field the model does not have.
+  const searchFields = useMemo(
+    () => (relatedModel ? getRelationSearchFields(relatedModel) : []),
+    [relatedModel],
+  )
 
   // Query variables for relation search
   const queryVariables = useMemo(

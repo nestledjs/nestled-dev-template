@@ -7,6 +7,7 @@ import type { DisplayFieldConfig } from '../context/AdminDataContext'
 import { RelationFieldWrapper } from '../components/RelationFieldWrapper'
 import { getPluralName } from './get-plural-names'
 import { normalizeModelNameForDocument } from './string-utils'
+import { getRelationSearchFields } from './model-fields'
 
 /**
  * Dynamically get enum values from the SDK
@@ -291,6 +292,61 @@ function buildInitialOptions(
   return []
 }
 
+interface RelationPickerOptions {
+  searchFields: string[]
+  initialOptions: Array<{ value: string; label: string }>
+  selectOptionsFunction: (items: unknown[]) => Array<{ value: string; label: string }>
+}
+
+const RELATION_PICKER_CACHE_LIMIT = 500
+const relationPickerCache = new Map<string, RelationPickerOptions>()
+
+/**
+ * The same picker options object for the same picker contents, across renders.
+ *
+ * A `@nestledjs/forms` search select re-runs its search whenever `searchFields`,
+ * `selectOptionsFunction` or `initialOptions` change identity. The pages rebuild their fields on
+ * every render, so each render (a save starting, a save finishing, the record reloading) sent one
+ * search per relation field and cancelled the one before it; Apollo rejects each cancelled
+ * search with "The operation was aborted.". Keyed by content, the options keep their identity
+ * while nothing they depend on changes.
+ */
+function getStableRelationPickerOptions(
+  pickerKey: string,
+  displayFields: string[],
+  searchFields: string[],
+  initialOptions: Array<{ value: string; label: string }>,
+  getDisplayLabel: (item: any) => string,
+): RelationPickerOptions {
+  const key = JSON.stringify([pickerKey, displayFields, searchFields, initialOptions])
+  const cached = relationPickerCache.get(key)
+  if (cached) return cached
+
+  const created: RelationPickerOptions = {
+    searchFields,
+    initialOptions,
+    selectOptionsFunction: (items: unknown[]) => {
+      const queryOptions = items.map((item: any) => ({
+        value: item.id,
+        label: getDisplayLabel(item),
+      }))
+      return mergeAndSortOptions(initialOptions, queryOptions)
+    },
+  }
+  if (relationPickerCache.size >= RELATION_PICKER_CACHE_LIMIT) {
+    const oldest = relationPickerCache.keys().next().value
+    if (oldest !== undefined) relationPickerCache.delete(oldest)
+  }
+  relationPickerCache.set(key, created)
+  return created
+}
+
+interface RelationFieldContext {
+  basePath: string
+  displayFieldConfig?: DisplayFieldConfig
+  databaseModels?: DatabaseModel[]
+}
+
 /**
  * Build a relation (searchSelectApollo or text fallback) form field
  */
@@ -301,7 +357,7 @@ function buildRelationFormField(
   currentItem: any,
   operation: string,
   sdk: any,
-  ctx: { basePath: string; displayFieldConfig?: DisplayFieldConfig },
+  ctx: RelationFieldContext,
 ): FormField {
   const { basePath, displayFieldConfig } = ctx
   const relationFieldName = field.relationFromFields?.[0] || `${field.name}Id`
@@ -323,7 +379,14 @@ function buildRelationFormField(
 
   const config = displayFieldConfig?.[field.type]
   const displayFields = config?.display || ['name', 'title']
-  const searchFields = config?.search || displayFields
+  const preferredSearchFields = config?.search || displayFields
+  // Search only fields the related model has, as strings: an Organization has no `title`, and
+  // naming it made Prisma refuse every search ("Unknown argument `title`"). Without the model's
+  // metadata, keep the preferred fields as before.
+  const relatedModel = ctx.databaseModels?.find((m: DatabaseModel) => m.name === field.type)
+  const searchFields = relatedModel
+    ? getRelationSearchFields(relatedModel, preferredSearchFields)
+    : preferredSearchFields
 
   const getDisplayLabel = (item: any) => {
     const allValues = displayFields
@@ -332,21 +395,22 @@ function buildRelationFormField(
     return allValues.length > 0 ? allValues.join(' ') : item.id
   }
 
-  const initialOptions = buildInitialOptions(field, currentItem, operation, getDisplayLabel)
+  const pickerOptions = getStableRelationPickerOptions(
+    `${field.type}|${relationFieldName}`,
+    displayFields,
+    searchFields,
+    buildInitialOptions(field, currentItem, operation, getDisplayLabel),
+    getDisplayLabel,
+  )
+  const { initialOptions } = pickerOptions
 
   return FormFieldClass.searchSelectApollo(relationFieldName, {
     label,
     required: options.required,
     dataType: properPluralName.charAt(0).toLowerCase() + properPluralName.slice(1),
     document: relationDocument,
-    searchFields,
-    selectOptionsFunction: (items: unknown[]) => {
-      const queryOptions = items.map((item: any) => ({
-        value: item.id,
-        label: getDisplayLabel(item),
-      }))
-      return mergeAndSortOptions(initialOptions, queryOptions)
-    },
+    searchFields: pickerOptions.searchFields,
+    selectOptionsFunction: pickerOptions.selectOptionsFunction,
     ...(initialOptions.length > 0 && { initialOptions }),
     ...(relationValue !== undefined && { value: relationValue }),
     customWrapper: (fieldElement: React.ReactNode) =>
@@ -384,8 +448,7 @@ function buildRegularFormField(
   sdk: any,
   currentItem: any,
   operation: string,
-  basePath: string,
-  displayFieldConfig?: DisplayFieldConfig,
+  ctx: RelationFieldContext,
 ): FormField {
   const label = field.name
     .replaceAll(/([a-z])([A-Z])/g, '$1 $2')
@@ -448,10 +511,7 @@ function buildRegularFormField(
         : FormFieldClass.dateTimePicker(field.name, options)
 
     default:
-      return buildDefaultFormField(field, options, initialValue, sdk, currentItem, operation, {
-        basePath,
-        displayFieldConfig,
-      })
+      return buildDefaultFormField(field, options, initialValue, sdk, currentItem, operation, ctx)
   }
 }
 
@@ -465,10 +525,9 @@ function buildDefaultFormField(
   sdk: any,
   currentItem: any,
   operation: string,
-  ctx: { basePath: string; displayFieldConfig?: DisplayFieldConfig },
+  ctx: RelationFieldContext,
 ): FormField {
   const label = options.label
-  const { basePath, displayFieldConfig } = ctx
   const enumValues = getEnumValues(sdk, field.type)
   if (enumValues) {
     if (field.isList) {
@@ -501,10 +560,7 @@ function buildDefaultFormField(
   }
 
   if (field.relationName && !field.isList) {
-    return buildRelationFormField(field, label, options, currentItem, operation, sdk, {
-      basePath,
-      displayFieldConfig,
-    })
+    return buildRelationFormField(field, label, options, currentItem, operation, sdk, ctx)
   }
 
   if (field.kind === 'enum' && field.enumValues) {
@@ -663,7 +719,11 @@ export function buildFormFields(
   // Process regular fields first
   regularFields.forEach((field: any) => {
     formFields.push(
-      buildRegularFormField(field, sdk, currentItem, operation, basePath, displayFieldConfig),
+      buildRegularFormField(field, sdk, currentItem, operation, {
+        basePath,
+        displayFieldConfig,
+        databaseModels,
+      }),
     )
   })
 
