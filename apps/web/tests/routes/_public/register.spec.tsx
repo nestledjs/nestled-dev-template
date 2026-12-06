@@ -107,6 +107,14 @@ vi.mock('@nestledjs/forms-core', () => ({
 describe('Register Component', () => {
   let mockRegisterMutation: ReturnType<typeof vi.fn>
   let signupSettings: Record<string, unknown>
+  let refetchSettings: ReturnType<typeof vi.fn>
+  const renewedSettings = {
+    publicSignupEnabled: true,
+    requireEmailVerification: true,
+    formToken: 'renewed-form-token',
+    formMinSeconds: 0,
+    formMaxAgeSeconds: 3600,
+  }
 
   beforeEach(() => {
     mockRegisterMutation = vi.fn()
@@ -117,7 +125,10 @@ describe('Register Component', () => {
       requireEmailVerification: true,
       formToken: 'signed-form-token',
     }
-    vi.mocked(useQuery).mockImplementation(() => ({ data: { signupSettings } }) as any)
+    refetchSettings = vi.fn(async () => ({ data: { signupSettings: renewedSettings } }))
+    vi.mocked(useQuery).mockImplementation(
+      () => ({ data: { signupSettings }, refetch: refetchSettings }) as any,
+    )
   })
 
   const renderRegister = async () => {
@@ -583,6 +594,71 @@ describe('Register Component', () => {
 
       expect(screen.getByRole('heading', { name: 'Signup is by invitation' })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /create account/i })).not.toBeInTheDocument()
+    })
+
+    const verificationRequired = {
+      data: {
+        register: { token: null, status: 'VERIFICATION_REQUIRED', email: 'john@example.com' },
+      },
+    }
+    const submit = async (user: ReturnType<typeof userEvent.setup>) => {
+      await fill(user)
+      await user.click(screen.getByRole('button', { name: /create account/i }))
+    }
+
+    it('fetches a form token when the page has none, and sends that one', async () => {
+      const user = userEvent.setup()
+      signupSettings = { ...signupSettings, formToken: null }
+      mockRegisterMutation.mockResolvedValue(verificationRequired)
+
+      await renderRegister()
+      await submit(user)
+
+      await waitFor(() => expect(mockRegisterMutation).toHaveBeenCalled())
+      expect(refetchSettings).toHaveBeenCalledTimes(1)
+      expect(mockRegisterMutation.mock.calls[0][0].variables.input.formToken).toBe(
+        'renewed-form-token',
+      )
+    })
+
+    it('renews a form token about to expire before submitting', async () => {
+      const user = userEvent.setup()
+      signupSettings = { ...signupSettings, formMaxAgeSeconds: 30 }
+      mockRegisterMutation.mockResolvedValue(verificationRequired)
+
+      await renderRegister()
+      await submit(user)
+
+      await waitFor(() => expect(mockRegisterMutation).toHaveBeenCalled())
+      expect(mockRegisterMutation.mock.calls[0][0].variables.input.formToken).toBe(
+        'renewed-form-token',
+      )
+    })
+
+    it('says so, and sends nothing, when no form token can be had', async () => {
+      const user = userEvent.setup()
+      signupSettings = { ...signupSettings, formToken: null }
+      refetchSettings.mockRejectedValue(new Error('network down'))
+
+      await renderRegister()
+      await submit(user)
+
+      expect(await screen.findByText(/could not reach the server/i)).toBeInTheDocument()
+      expect(mockRegisterMutation).not.toHaveBeenCalled()
+    })
+
+    it('holds the submission until the form token is old enough', async () => {
+      const user = userEvent.setup()
+      signupSettings = { ...signupSettings, formMinSeconds: 2 }
+      mockRegisterMutation.mockResolvedValue(verificationRequired)
+
+      await renderRegister()
+      const startedAt = Date.now()
+      await submit(user)
+
+      await waitFor(() => expect(mockRegisterMutation).toHaveBeenCalled(), { timeout: 4000 })
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1900)
+      expect(refetchSettings).not.toHaveBeenCalled()
     })
 
     it('has a honeypot people never see, and sends what a bot puts in it', async () => {

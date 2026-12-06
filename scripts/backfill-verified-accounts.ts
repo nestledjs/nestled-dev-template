@@ -13,12 +13,16 @@
  *   pnpm accounts:backfill-verified --apply --mark-email-verified
  *                                              # ...and record their primary address as verified
  *
- * Runs against DATABASE_URL. Run it before deploying the release that turns verification on.
+ * Runs against DATABASE_URL (DATABASE_SSL honored, as the API does). It reads the
+ * `User.accountVerifiedAt` column, so apply the migration first (`pnpm prisma:deploy`: it is
+ * additive and safe while the current API serves), then run this before deploying the release that
+ * turns verification on.
  */
 import 'dotenv/config'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@nestled-template/api/prisma'
 import { configuration } from '@nestled-template/api/config'
+import { databaseSsl } from '../libs/api/core/data-access/src/lib/database-ssl'
 import {
   applyGrandfather,
   findGrandfatherCandidates,
@@ -38,7 +42,9 @@ async function main(): Promise<void> {
     throw new Error('DATABASE_URL is not set')
   }
   const { excludedEmailDomains } = configuration().unverifiedAccountCleanup
-  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
+  const db = new PrismaClient({
+    adapter: new PrismaPg({ connectionString, ssl: databaseSsl(connectionString) }),
+  })
   try {
     const candidates = await findGrandfatherCandidates(db, { excludedEmailDomains })
     console.log(

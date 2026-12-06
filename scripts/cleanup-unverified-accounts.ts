@@ -16,6 +16,7 @@ import 'dotenv/config'
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@nestled-template/api/prisma'
 import { configuration } from '@nestled-template/api/config'
+import { databaseSsl } from '../libs/api/core/data-access/src/lib/database-ssl'
 import { runUnverifiedAccountCleanup } from '../libs/api/custom/src/lib/plugins/auth/unverified-accounts/unverified-accounts'
 
 const apply = process.argv.slice(2).includes('--apply')
@@ -26,7 +27,9 @@ async function main(): Promise<void> {
     throw new Error('DATABASE_URL is not set')
   }
   const settings = configuration().unverifiedAccountCleanup
-  const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) })
+  const db = new PrismaClient({
+    adapter: new PrismaPg({ connectionString, ssl: databaseSsl(connectionString) }),
+  })
   try {
     const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: !apply })
     console.log(

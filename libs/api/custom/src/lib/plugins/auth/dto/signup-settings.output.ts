@@ -1,4 +1,4 @@
-import { Field, ObjectType } from '@nestjs/graphql'
+import { Field, Int, ObjectType } from '@nestjs/graphql'
 
 /** What the public signup form needs to know before it is shown. */
 @ObjectType()
@@ -20,4 +20,17 @@ export class SignupSettings {
       'Signed form token for register(input.formToken). Submit it no sooner than a few seconds after fetching it. Null when public signup is off.',
   })
   formToken?: string | null
+
+  @Field(() => Int, {
+    description:
+      'Seconds formToken must age before register accepts it. A client waits this long after fetching it.',
+  })
+  formMinSeconds!: number
+
+  @Field(() => Int, {
+    nullable: true,
+    description:
+      'Seconds formToken stays valid. A client fetches a new one before then. Null when it does not expire.',
+  })
+  formMaxAgeSeconds?: number | null
 }

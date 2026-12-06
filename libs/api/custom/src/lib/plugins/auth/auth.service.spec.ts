@@ -3183,6 +3183,8 @@ describe('AuthService signup hardening', () => {
       publicSignupEnabled: false,
       requireEmailVerification: true,
       formToken: null,
+      formMinSeconds: 3,
+      formMaxAgeSeconds: 3600,
     })
   })
 
@@ -3191,6 +3193,8 @@ describe('AuthService signup hardening', () => {
       publicSignupEnabled: true,
       requireEmailVerification: true,
       formToken: expect.stringMatching(/^\d+\.[\w-]{43}$/),
+      formMinSeconds: 3,
+      formMaxAgeSeconds: 3600,
     })
   })
 

@@ -8,19 +8,22 @@ type: security
 delivery: code-patch
 
 intent: >
-  ROLLOUT ORDER, per app. Do not deploy this change before steps 1-3:
-    1. Merge the code with the migration, then run the grandfather backfill as a DRY RUN against the
-       app's database: `pnpm accounts:backfill-verified`. It lists every account it would mark
-       verified (id, address, created, last sign-in, reason) and changes nothing.
-    2. The owner reviews that list.
-    3. Apply it: `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also
+  ROLLOUT ORDER, per app. Do not deploy the new API before steps 1-4:
+    1. Apply the migration (`pnpm prisma:deploy` against the app's database) while the
+       current API keeps serving. It is additive (two nullable columns, an enum value, a trigger)
+       and the running code ignores it. The backfill reads the new column, so it cannot run before.
+    2. Run the grandfather backfill as a DRY RUN against the app's database:
+       `pnpm accounts:backfill-verified`. It lists every account it would mark verified (id,
+       address, created, last sign-in, reason) and changes nothing.
+    3. The owner reviews that list.
+    4. Apply it: `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also
        record the primary address as verified).
-    4. Deploy. REQUIRE_EMAIL_VERIFICATION defaults to true; until step 3 has run, every existing
+    5. Deploy. REQUIRE_EMAIL_VERIFICATION defaults to true; until step 4 has run, every existing
        account that never verified an email is held at the "verify your email" screen.
-    5. Later, once the backfill has run and the app has been live for a while, preview the cleanup
+    6. Later, once the backfill has run and the app has been live for a while, preview the cleanup
        (`pnpm accounts:cleanup-unverified`, counts only) and then turn on the daily job with
        UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. It is off by default.
-  Set CLEANUP_EXCLUDED_EMAIL_DOMAINS before step 1 if the app has service or agent identities (see
+  Set CLEANUP_EXCLUDED_EMAIL_DOMAINS before step 2 if the app has service or agent identities (see
   the agent hints).
 
   1. Verification before the account works. New column `User.accountVerifiedAt` (migration
@@ -170,6 +173,10 @@ affectedPaths:
   - apps/api-e2e/src/support/test-helpers.ts
   - libs/shared/sdk/src/graphql/auth/auth-fragments.graphql
   - libs/shared/sdk/src/graphql/auth/auth-queries.graphql
+  - libs/api/core/data-access/src/lib/database-ssl.ts
+  - libs/api/core/data-access/src/lib/database-ssl.spec.ts
+  - libs/api/core/data-access/src/lib/api-core-data-access.service.ts
+  - libs/api/core/data-access/src/index.ts
   - scripts/backfill-verified-accounts.ts
   - scripts/cleanup-unverified-accounts.ts
   - .env.example
@@ -198,8 +205,10 @@ verification:
 
 agentHints:
   - >-
-    Run the backfill dry run against the app's real database and give the owner the list BEFORE
-    the release that carries this note is deployed. Never pass --apply without the owner's review.
+    Apply the migration first (it is additive and safe under the running API), then run the
+    backfill dry run against the app's real database and give the owner the list BEFORE the
+    release that carries this note is deployed. The scripts connect the way the API does
+    (DATABASE_URL, with DATABASE_SSL honored). Never pass --apply without the owner's review.
     If the owner wants more time, the app can deploy with REQUIRE_EMAIL_VERIFICATION=false (no
     behavior change for existing users; new signups still get their organization at once) and turn
     it on after the backfill.
