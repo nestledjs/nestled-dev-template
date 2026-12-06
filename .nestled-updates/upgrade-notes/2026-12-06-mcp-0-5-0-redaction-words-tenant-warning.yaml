@@ -13,9 +13,9 @@ intent: >
   secret word as a substring, so ordinary fields were hidden from reads, filters and writes: `otp`
   matched a boolean such as `doNotPublish`, `hash` matched `hasHelmet` (h-a-s-h once lowercased),
   and `token` matched counts and settings such as `apiTokensCount` and `tokenTtlHours`. 0.5.0
-  splits a field name into words (camelCase, acronyms, snake_case) and matches whole words or known
-  compounds; `token` followed by a metadata word (`count`, `ttl`, `expires`, `type`, `id`, ...) is
-  no longer redacted. Real secrets stay redacted (`otp`, `otpSecret`, `passwordHash`,
+  splits a field name into words (camelCase, acronyms, snake_case) and matches within a word, never
+  across words; the word `token` followed by a metadata word (`count`, `ttl`, `expires`, `type`,
+  ...) is no longer redacted, while token ids and versions stay redacted. Real secrets stay redacted (`otp`, `otpSecret`, `passwordHash`,
   `refreshToken`, `accessToken`, `apiKey`, `webhookSecret`, `tokenHash`, `twoFactorSecret`,
   `recoveryCodes` and their snake_case forms).
 
@@ -54,7 +54,9 @@ agentHints:
     Compare `redactedFields` in `data_models` before and after the bump. A field 0.4 hid only
     because a secret word appeared inside another word is now visible; if such a field does hold a
     secret, add it to the project's `policy.redactFields`. Entries in `unredactFields` that only
-    worked around the substring match can be removed (they are harmless if kept).
+    worked around the substring match can be removed (they are harmless if kept). If 0.5.0 shows
+    a secret whose name runs words together or starts with otpauth (for example a TOTP setup URL or
+    a lowercase run-together key name) in `data_models`, add it to `policy.redactFields`.
   - >-
     `policy.tenant` is optional. A project whose rows belong to a tenant model (an organization,
     workspace or account table) may set it in its admin data policy to get the dry-run warning.

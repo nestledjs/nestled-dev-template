@@ -49,40 +49,41 @@ export const MCP_ADMIN_DATA_READ_ONLY_MODELS: readonly string[] = Object.freeze(
 export const MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN =
   /(password|passwd|secret|token|hash|salt|recovery|otp|api_?key|private_?key|credential)/i
 
-/** Words that make a field name secret wherever they stand in it. */
-const SECRET_WORDS = new Set([
+/**
+ * Inside any one word (never across a camelCase, acronym, digit, `_` or `-` boundary), these make a
+ * field name secret wherever they stand: `passwordHash`, `stripesecretkey`, `credentialsjson`.
+ */
+const SECRET_WITHIN_WORD = [
   'password',
-  'passwords',
   'passwd',
   'secret',
-  'secrets',
-  'hash',
-  'hashed',
-  'hashes',
-  'salt',
-  'salted',
-  'recovery',
-  'otp',
-  'otps',
-  'totp',
-  'hotp',
   'credential',
-  'credentials',
+  'recovery',
+  'apikey',
+  'privatekey',
+]
+
+/** These make it secret at the start or end of a word: `otpauthUrl`, `totp`, `saltvalue`. */
+const SECRET_WORD_EDGES = ['otp', 'hash', 'salt']
+
+/** Ordinary words that begin or end with one of {@link SECRET_WORD_EDGES}. */
+const ORDINARY_WORDS = new Set([
+  'basalt',
+  'basalts',
+  'hashtag',
+  'hashtags',
+  'footprint',
+  'footprints',
+  'saltwater',
 ])
 
 /** Two words that together make a field name secret (`apiKey`, `private_key`). */
 const SECRET_PAIRS = new Set(['api key', 'api keys', 'private key', 'private keys'])
 
 /**
- * Lowercase run-together names (`apikey`, `refreshtoken`): one word that is a secret compound, or
- * that ends in one of these.
- */
-const SECRET_COMPOUNDS = new Set(['apikey', 'apikeys', 'privatekey', 'privatekeys', 'secretkey'])
-const SECRET_SUFFIXES = ['password', 'passwd', 'secret', 'token', 'hash', 'otp']
-
-/**
- * `token` is the one secret word that also names facts about tokens. Followed by one of these it
- * is metadata (`tokenTtlHours`, `apiTokensCount`, `tokenExpiresAt`), not the token.
+ * `token` is the one secret word that also names facts about tokens. As a word of its own and
+ * followed by one of these it is metadata (`tokenTtlHours`, `apiTokensCount`, `tokenExpiresAt`),
+ * not the token. Not `id` or `version`: a token row's id or a revocation counter stays redacted.
  */
 const TOKEN_METADATA = new Set([
   'count',
@@ -96,12 +97,9 @@ const TOKEN_METADATA = new Set([
   'type',
   'kind',
   'status',
-  'version',
   'limit',
   'max',
   'min',
-  'id',
-  'ids',
   'issued',
   'used',
   'revoked',
@@ -119,23 +117,30 @@ export function adminDataFieldWords(name: string): string[] {
 
 /**
  * Whether the default rule redacts a field by its name (0.5.0). The name is split into words
- * ({@link adminDataFieldWords}), and it is secret when a word is one of `password`, `passwd`,
- * `secret`, `hash`, `hashed`, `salt`, `recovery`, `otp`, `totp`, `hotp`, `credential` (or a
- * plural), when two words make `api key` or `private key`, or when a word is `token` or `tokens`
- * not followed by a metadata word (`count`, `ttl`, `expires`, `type`, `status`, `id`, ...). A
- * lowercase run-together word (`refreshtoken`, `apikey`) counts when it is or ends in one of these.
+ * ({@link adminDataFieldWords}), and it is secret when
+ * - a word contains `password`, `passwd`, `secret`, `credential`, `recovery`, `apikey` or
+ *   `privatekey` (`passwordHash`, `stripesecretkey`, `recoverycodes`);
+ * - a word starts or ends with `otp`, `hash` or `salt` (`otpauthUrl`, `totpSecret`, `saltvalue`),
+ *   except a few ordinary words (`basalt`, `hashtag`, `saltwater`, `footprint`);
+ * - two words make `api key` or `private key` (`apiKey`, `private_key`);
+ * - a word contains `token`, except the word `token` or `tokens` followed by a metadata word
+ *   (`count`, `ttl`, `expires`, `type`, `status`, ...): `refreshToken`, `tokenvalue`, `tokenId`
+ *   are secret, `tokenTtlHours` and `apiTokensCount` are not.
  *
- * Whole words only: `doNotPublish` (n-o-t-p) and `hasHeadphones` (h-a-s-h) are not secret.
+ * Matches never span a word boundary, so `doNotPublish` (n-o-t-p) and `hasHeadphones` (h-a-s-h)
+ * are not secret.
  */
 export function isMcpAdminDataRedactedFieldName(name: string): boolean {
   const words = adminDataFieldWords(name)
   return words.some((word, i) => {
-    if (SECRET_WORDS.has(word) || SECRET_COMPOUNDS.has(word)) return true
+    if (ORDINARY_WORDS.has(word)) return false
     if (i + 1 < words.length && SECRET_PAIRS.has(`${word} ${words[i + 1]}`)) return true
     if (word === 'token' || word === 'tokens') {
       return i + 1 >= words.length || !TOKEN_METADATA.has(words[i + 1])
     }
-    return SECRET_SUFFIXES.some(suffix => word.length > suffix.length && word.endsWith(suffix))
+    if (word.includes('token')) return true
+    if (SECRET_WITHIN_WORD.some(part => word.includes(part))) return true
+    return SECRET_WORD_EDGES.some(edge => word.startsWith(edge) || word.endsWith(edge))
   })
 }
 

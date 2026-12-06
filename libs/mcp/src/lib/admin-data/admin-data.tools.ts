@@ -186,9 +186,34 @@ function tenantReader(ctx: ToolContext): AdminDataTenantReader {
   return (model, where, select) => delegate(ctx.options.client, model).findMany({ where, select })
 }
 
-/** The dry-run result's `warnings`, present only when there is one. */
-function warningsOf(warnings: unknown[]): { warnings?: unknown[] } {
-  return warnings.length > 0 ? { warnings } : {}
+/**
+ * The dry-run result's `warnings`, present only when there is one. The tenant check is advisory:
+ * if its lookup fails, the dry run goes on without warnings and the failure is logged.
+ */
+async function dryRunWarnings(
+  ctx: ToolContext,
+  model: AdminDataModel,
+  rows: Record<string, unknown>[],
+  data: Record<string, unknown>,
+): Promise<{ warnings?: unknown[] }> {
+  try {
+    const warnings = await crossTenantWarnings(
+      ctx.catalog,
+      ctx.tenant,
+      model,
+      rows,
+      data,
+      tenantReader(ctx),
+    )
+    return warnings.length > 0 ? { warnings } : {}
+  } catch (err) {
+    ctx.options.logger?.warn?.(
+      `mcp-admin cross-tenant check failed model=${model.name}: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    )
+    return {}
+  }
 }
 
 function readableModel(ctx: ToolContext, name: unknown): AdminDataModel {
@@ -567,20 +592,12 @@ function registerSingleWriteTools(server: McpServer, ctx: ToolContext, names: st
           })
           if (!before) throw notFound()
           const shown = serializeRow(model, before, fields)
-          const warnings = await crossTenantWarnings(
-            ctx.catalog,
-            ctx.tenant,
-            model,
-            [before],
-            data,
-            tenantReader(ctx),
-          )
           return {
             dryRun: true,
             model: model.name,
             before: shown,
             after: { ...shown, ...serializeRow(model, data, changed) },
-            ...warningsOf(warnings),
+            ...(await dryRunWarnings(ctx, model, [before], data)),
           }
         }
         const result = await inTransaction(options.client, async tx => {
@@ -733,11 +750,7 @@ async function bulk(ctx: ToolContext, op: 'update_many' | 'delete_many', args: B
       count: rows.length,
       sample,
       ...(data ? { changes: serializeRow(model, data, changed) } : {}),
-      ...(data
-        ? warningsOf(
-            await crossTenantWarnings(catalog, ctx.tenant, model, rows, data, tenantReader(ctx)),
-          )
-        : {}),
+      ...(data ? await dryRunWarnings(ctx, model, rows, data) : {}),
       ...(op === 'delete_many'
         ? { cascades: await deleteImpact(ctx, options.client, model, ids) }
         : {}),
@@ -875,7 +888,7 @@ export function createMcpAdminDataTools(options: McpAdminDataOptions): McpToolRe
     throw new TypeError('@nestledjs/mcp admin data: client must be a Prisma client')
   }
   const catalog = buildAdminDataCatalog(options.models, options.policy, options.limits)
-  const tenant = checkAdminDataTenant(options.policy?.tenant)
+  const tenant = checkAdminDataTenant(options.policy?.tenant, options.models)
   const now = options.now ?? (() => new Date())
   const writable = [...catalog.models.values()]
     .filter(model => model.access === 'writable')
