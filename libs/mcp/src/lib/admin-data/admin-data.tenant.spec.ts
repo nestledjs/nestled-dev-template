@@ -30,7 +30,8 @@ const link = (name: string, type: string, from: string): McpDataField => ({
 
 /**
  * Organization is the tenant root; Project carries organizationId; Task has no tenant field and
- * belongs to one through its project; Milestone has both.
+ * belongs to one through its project; Milestone has both; Note holds organizationId as a plain
+ * scalar, with no declared relation.
  */
 const MODELS: McpDataModel[] = [
   { name: 'Organization', modelPropertyName: 'organization', fields: [id, scalar('name')] },
@@ -61,6 +62,11 @@ const MODELS: McpDataModel[] = [
       link('project', 'Project', 'projectId'),
     ],
   },
+  {
+    name: 'Note',
+    modelPropertyName: 'note',
+    fields: [id, scalar('body'), scalar('organizationId', { isOptional: true })],
+  },
 ]
 
 const SEED = {
@@ -79,10 +85,12 @@ const SEED = {
     { id: 't-3', title: 'stay', projectId: 'p-a1' },
   ],
   milestone: [{ id: 'm-1', title: 'one', organizationId: 'org-a', projectId: 'p-a1' }],
+  note: [{ id: 'n-1', body: 'hello', organizationId: 'org-a' }],
 }
 
 async function tools(policy: McpAdminDataPolicy = { tenant: TENANT }) {
   const client = createFakeClient(structuredClone(SEED))
+  const warned: string[] = []
   const registrar = createMcpAdminDataTools({
     models: MODELS,
     client,
@@ -90,9 +98,10 @@ async function tools(policy: McpAdminDataPolicy = { tenant: TENANT }) {
     writeAudit: async () => undefined,
     confirmSecret: SECRET,
     policy,
+    logger: { log: () => undefined, warn: message => warned.push(message) },
   })
   const connected = await connectTools(registrar, adminAuth([READ, WRITE]))
-  return { ...connected, client }
+  return { ...connected, client, warned }
 }
 
 describe('the cross-tenant warning in update dry runs (0.5.0)', () => {
@@ -224,6 +233,79 @@ describe('the cross-tenant warning in update dry runs (0.5.0)', () => {
       dryRun: true,
     })
     expect(cross.json).not.toHaveProperty('warnings')
+  })
+
+  it('checks a tenant field that is not a declared foreign key against the tenant root', async () => {
+    const t = await tools()
+    const cross = await t.call('data_update', {
+      model: 'Note',
+      id: 'n-1',
+      data: { organizationId: 'org-b' },
+      dryRun: true,
+    })
+    expect(cross.json.warnings).toEqual([
+      expect.objectContaining({ field: 'organizationId', oldTenant: 'org-a', newTenant: 'org-b' }),
+    ])
+    const missing = await t.call('data_update', {
+      model: 'Note',
+      id: 'n-1',
+      data: { organizationId: 'org-missing' },
+      dryRun: true,
+    })
+    expect(missing.isError).toBe(false)
+    expect(missing.json).not.toHaveProperty('warnings')
+  })
+
+  it('drops the warning, never the dry run, when the tenant lookup fails', async () => {
+    const t = await tools()
+    t.client.project.findMany = jest.fn(async () => {
+      throw new Error('lookup failed')
+    })
+    const single = await t.call('data_update', {
+      model: 'Task',
+      id: 't-1',
+      data: { projectId: 'p-b1' },
+      dryRun: true,
+    })
+    expect(single.isError).toBe(false)
+    expect(single.json.after.projectId).toBe('p-b1')
+    expect(single.json).not.toHaveProperty('warnings')
+
+    const many = await t.call('data_update_many', {
+      model: 'Task',
+      where: { title: 'move' },
+      data: { projectId: 'p-b1' },
+      dryRun: true,
+    })
+    expect(many.isError).toBe(false)
+    expect(many.json.count).toBe(2)
+    expect(typeof many.json.confirm).toBe('string')
+    expect(many.json).not.toHaveProperty('warnings')
+    expect(t.warned).toEqual([
+      expect.stringMatching(/cross-tenant check failed model=Task: lookup failed/),
+      expect.stringMatching(/cross-tenant check failed model=Task: lookup failed/),
+    ])
+  })
+
+  it('refuses a tenant setting naming a model or field the catalog does not have', () => {
+    const create = (tenant: McpAdminDataPolicy['tenant']) =>
+      createMcpAdminDataTools({
+        models: MODELS,
+        client: createFakeClient(),
+        isPlatformSuperAdmin: async () => true,
+        writeAudit: async () => undefined,
+        confirmSecret: SECRET,
+        policy: { tenant },
+      })
+    expect(() => create({ model: 'Workspace', field: 'organizationId' })).toThrow(
+      /policy\.tenant\.model "Workspace" is not a model/,
+    )
+    expect(() => create({ model: 'Organization', field: 'workspaceId' })).toThrow(
+      /policy\.tenant\.field "workspaceId" is not a scalar field/,
+    )
+    expect(() => create({ model: 'Organization', field: 'organization' })).toThrow(
+      /policy\.tenant\.field "organization"/,
+    )
   })
 
   it('refuses a malformed tenant setting at startup', () => {

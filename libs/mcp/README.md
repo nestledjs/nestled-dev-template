@@ -406,18 +406,22 @@ What they cannot reach, whatever the policy says:
   table under another name needs `readOnlyModels`.
 - **Redacted fields** (never returned, filtered, sorted or written): any field the default name
   rule matches, plus `policy.redactFields`. `unredactFields` lifts only the name rule for an exact
-  `Model.field`. Since 0.5.0 the rule matches whole words (`isMcpAdminDataRedactedFieldName`): the
-  name is split at camelCase and acronym boundaries, digits, `_` and `-` (`twoFactorSecret` is
-  `two factor secret`, `APIKey` is `api key`), and it is redacted when
-  - a word is `password`, `passwd`, `secret`, `hash`, `hashed`, `salt`, `recovery`, `otp`, `totp`,
-    `hotp` or `credential` (or a plural): `passwordHash`, `otpSecret`, `recovery_codes`;
+  `Model.field`. Since 0.5.0 the rule matches within words, never across them
+  (`isMcpAdminDataRedactedFieldName`): the name is split at camelCase and acronym boundaries,
+  digits, `_` and `-` (`twoFactorSecret` is `two factor secret`, `APIKey` is `api key`), and it is
+  redacted when
+  - a word contains `password`, `passwd`, `secret`, `credential`, `recovery`, `apikey` or
+    `privatekey`: `passwordHash`, `recovery_codes`, run-together `stripesecretkey`,
+    `credentialsjson`, `privatekeypem`;
+  - a word starts or ends with `otp`, `hash` or `salt`: `otpSecret`, `totpSecret`, `otpauthUrl`,
+    `saltvalue`, except the ordinary words `basalt`, `hashtag`, `saltwater` and `footprint` (and
+    their plurals);
   - two words make `api key` or `private key`: `apiKey`, `private_key`;
-  - a word is `token` or `tokens`, unless the next word says it is a fact about tokens (`count`,
-    `ttl`, `expires`, `expiry`, `type`, `kind`, `status`, `version`, `limit`, `id`, `issued`,
-    `used`, `revoked`, `created`, ...): `refreshToken` and `tokenHash` are redacted,
-    `tokenTtlHours` and `apiTokensCount` are not;
-  - a run-together lowercase word is one of those compounds or ends in `password`, `passwd`,
-    `secret`, `token`, `hash` or `otp`: `apikey`, `refreshtoken`.
+  - a word contains `token`, except the word `token` or `tokens` followed by a word that says it is
+    a fact about tokens (`count`, `ttl`, `expires`, `expiry`, `expiration`, `lifetime`, `type`,
+    `kind`, `status`, `limit`, `max`, `min`, `issued`, `used`, `revoked`, `created`):
+    `refreshToken`, `tokenHash`, `tokenvalue`, `tokenId` and `tokenVersion` are redacted,
+    `tokenTtlHours` and `apiTokensCount` are not.
 
   0.4 matched the same words as substrings, so it also hid ordinary fields: `doNotPublish`
   (n-o-t-p), `hasHelmet` (h-a-s-h once lowercased), `basalt`. Check `redactedFields` in
@@ -449,11 +453,16 @@ tenant id on the models under it. For each changed foreign key, the new tenant i
 it would point at (its id on the root model, or its `field`), and a row's tenant now is its own
 `field`, its id on the root model, or else the tenant of the record the same key points at now.
 Setting `field` itself counts as a move to that tenant, and other keys changed in the same update
-are checked against the tenant the row moves to. Each warning is
+are checked against the tenant the row moves to. A `field` that is not a declared foreign key is
+looked up on the tenant root like one (no warning when the root model is not in the catalog). Each
+warning is
 `{ kind: 'cross-tenant', field, oldTenant, newTenant, rows, message }`, one per field and old
 tenant. Only one hop is followed: a record whose model has no `field` has no tenant, and a cleared
-key, a global row (null tenant) or a record that does not exist gives no warning. Without
-`policy.tenant` there are no warnings.
+key, a global row (null tenant) or a record that does not exist gives no warning. The check is
+advisory: if one of its lookups fails, the dry run returns without warnings and the failure goes
+to `logger.warn`. Without `policy.tenant` there are no warnings. At startup `policy.tenant.model`
+must name a model of `models`, and `field` a scalar on another model, or
+`createMcpAdminDataTools` throws.
 
 Writes. Every write transaction is Serializable (a conflict, Prisma `P2034`, is retried up to three
 times), so the `before` values audited are the ones overwritten. A single-row write reads the row, writes it and calls `writeAudit` in one transaction; if
@@ -620,17 +629,20 @@ constants and helpers, the confirm-token helpers and the types), the redirect an
 
 Behaviour change in the superadmin data tools, plus one optional addition:
 
-- **The default redaction rule matches whole words** (see Superadmin data tools). Fields that only
-  contained a secret word inside another word are now returned, filterable and writable: `otp` in
-  `doNotPublish`, `hash` in `hasHelmet`, `salt` in `basalt`, and `token` followed by a metadata
-  word (`tokenTtlHours`, `apiTokensCount`). Every name the README listed as a secret is still
-  redacted. An app that relied on the substring match to hide a secret field whose name has no
-  secret word adds it to `policy.redactFields`; check `redactedFields` in `data_models`.
+- **The default redaction rule matches within words, never across them** (see Superadmin data
+  tools). Fields where a secret word only straddled a word boundary, or ordinary words, are now
+  returned, filterable and writable: `otp` in `doNotPublish`, `hash` in `hasHelmet`, `basalt`,
+  `hashtag`, and `token` followed by a metadata word (`tokenTtlHours`, `apiTokensCount`).
+  Run-together names (`stripesecretkey`, `otpauthUrl`, `tokenvalue`) and token ids and versions
+  (`tokenId`, `tokenVersion`) stay redacted. An app that relied on the substring match to hide a
+  secret field the new rule misses adds it to `policy.redactFields`; check `redactedFields` in
+  `data_models`.
 - **`isMcpAdminDataRedactedFieldName`** and **`adminDataFieldWords`** are exported.
   `MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN` is still exported but deprecated: it is the 0.4 substring
   pattern and the catalog no longer uses it.
 - **`policy.tenant`** (optional): the cross-tenant warning in `data_update` and `data_update_many`
-  dry runs. Off unless set; a warning only, never a refusal. `AdminDataRelation` gains `toFields`.
+  dry runs. Off unless set; a warning only, never a refusal, and a failed lookup only drops the
+  warning. Checked at startup against `models`. `AdminDataRelation` gains `toFields`.
 
 ### 0.4.1
 
