@@ -38,6 +38,8 @@ export {
   MCP_ADMIN_DATA_MAX_BULK_ROW_CEILING,
   MCP_ADMIN_DATA_READ_ONLY_MODELS,
   MCP_ADMIN_DATA_REDACTED_FIELD_PATTERN,
+  adminDataFieldWords,
+  isMcpAdminDataRedactedFieldName,
   type AdminDataCatalog,
   type AdminDataField,
   type AdminDataModel,
