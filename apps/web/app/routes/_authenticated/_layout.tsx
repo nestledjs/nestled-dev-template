@@ -98,9 +98,7 @@ export function VerifyEmailRequired({ email }: Readonly<{ email?: string }>) {
           to start using your account.
         </p>
         {message && (
-          <p role="status" className="text-sm text-zinc-700 dark:text-zinc-300">
-            {message}
-          </p>
+          <output className="block text-sm text-zinc-700 dark:text-zinc-300">{message}</output>
         )}
         <button
           type="button"

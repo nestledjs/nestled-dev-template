@@ -88,7 +88,7 @@ intent: >
   scripts. Candidates: `accountVerifiedAt` and `emailValidated` unset, `lastSuccessfulLogin` null,
   not a super admin, no OAuthAccount, no platform role, no ACCEPTED invite for their address, not a
   member of an organization with another member, not in CLEANUP_EXCLUDED_EMAIL_DOMAINS, not matched
-  by `PROTECTED_ACCOUNT_CONDITIONS`. Deactivated (`isActive=false`, `deactivatedAt`) after
+  by `protectedAccountConditions()`. Deactivated (`isActive=false`, `deactivatedAt`) after
   UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7); deleted after UNVERIFIED_ACCOUNT_DELETE_DAYS (30), one
   transaction per account that re-checks the criteria under a row lock, deletes the account's auth
   records and any organization it alone belongs to that holds no rows beyond its roles, membership
@@ -206,7 +206,7 @@ agentHints:
   - >-
     Service and agent identities: if the app has accounts that are not people (an agent or service
     domain, a flag such as `isAgent`), set CLEANUP_EXCLUDED_EMAIL_DOMAINS to their domains, and add a
-    condition for any such flag to `PROTECTED_ACCOUNT_CONDITIONS` in
+    condition for any such flag to `protectedAccountConditions()` in
     unverified-accounts/unverified-accounts.ts, before running either script or enabling the job.
     Confirm with the dry runs that none of them is listed. If those identities authenticate with
     API tokens and are not verified, mark them verified (or set REQUIRE_EMAIL_VERIFICATION=false)
