@@ -35,6 +35,8 @@ why: >
 packageReleases:
   - name: '@nestledjs/mcp'
     sourcePath: libs/mcp
+    targetVersion: 0.5.0
+    versionRange: ^0.5.0
 
 skipIf:
   - The project has not adopted 2026-12-03-mcp-0-4-0-admin-data (no superadmin data tools).
