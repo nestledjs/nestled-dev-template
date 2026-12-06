@@ -55,7 +55,7 @@
   },
   "type": "module",
   "devDependencies": {
-    "@nestledjs/forms": "0.10.0",
+    "@nestledjs/forms": "0.10.1",
     "@nestledjs/forms-core": "0.10.0",
     "graphql": "16.14.2"
   }

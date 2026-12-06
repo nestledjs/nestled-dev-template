@@ -115,7 +115,7 @@
     "@nestjs/passport": "^11.0.5",
     "@nestjs/platform-express": "^11.2.8",
     "@nestjs/throttler": "^6.5.0",
-    "@nestledjs/forms": "0.10.0",
+    "@nestledjs/forms": "0.10.1",
     "@nestledjs/forms-core": "0.10.0",
     "@nestledjs/generators": "4.0.0",
     "@nx/devkit": "24.0.5",
