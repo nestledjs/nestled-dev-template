@@ -459,12 +459,9 @@ export class ApiTokensService {
         })
       : []
     const member = new Set(memberships.map(m => `${m.userId} ${m.organizationId}`))
+    const checked = new Set(needsMembership)
     return rows.map(row =>
-      toApiToken(
-        row,
-        !needsMembership.includes(row) || member.has(`${row.userId} ${row.organizationId}`),
-        now,
-      ),
+      toApiToken(row, !checked.has(row) || member.has(`${row.userId} ${row.organizationId}`), now),
     )
   }
 
