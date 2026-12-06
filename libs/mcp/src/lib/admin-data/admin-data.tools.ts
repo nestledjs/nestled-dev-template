@@ -26,11 +26,18 @@ import {
   serializeRow,
 } from './admin-data.input'
 import { compareCodeUnits } from './admin-data.confirm'
+import {
+  checkAdminDataTenant,
+  crossTenantWarnings,
+  tenantSelectFields,
+  type AdminDataTenantReader,
+} from './admin-data.tenant'
 import { hasMcpScope, MCP_ADMIN_DATA_SCOPE, MCP_ADMIN_DATA_WRITE_SCOPE } from './admin-data.scopes'
 import type {
   McpAdminAuditRecord,
   McpAdminDataClient,
   McpAdminDataOptions,
+  McpAdminDataTenant,
 } from './admin-data.types'
 import { isPlainObject, McpAdminDataInputError, sanitizeWhere } from './admin-data.where'
 
@@ -171,6 +178,17 @@ interface ToolContext {
   secret: Buffer
   now: () => Date
   auth: McpAuthContext & { tokenId: string }
+  tenant?: McpAdminDataTenant
+}
+
+/** Reads for the cross-tenant check, on the client (dry runs only). */
+function tenantReader(ctx: ToolContext): AdminDataTenantReader {
+  return (model, where, select) => delegate(ctx.options.client, model).findMany({ where, select })
+}
+
+/** The dry-run result's `warnings`, present only when there is one. */
+function warningsOf(warnings: unknown[]): { warnings?: unknown[] } {
+  return warnings.length > 0 ? { warnings } : {}
 }
 
 function readableModel(ctx: ToolContext, name: unknown): AdminDataModel {
@@ -519,7 +537,8 @@ function registerSingleWriteTools(server: McpServer, ctx: ToolContext, names: st
     {
       description:
         'Superadmin data tools: update one row by id. dryRun returns the before and after values ' +
-        'without saving. Audited with the previous values.',
+        "without saving, and warnings when the change points the row at another tenant's " +
+        'record (allowed; check it is intended). Audited with the previous values.',
       inputSchema: schema<{ model: string; id: string | number; data: unknown; dryRun?: boolean }>(
         {
           model: modelArg(names),
@@ -544,15 +563,24 @@ function registerSingleWriteTools(server: McpServer, ctx: ToolContext, names: st
         if (args.dryRun) {
           const before = await delegate(options.client, model).findUnique({
             where,
-            select: selectOf(fields),
+            select: selectOf([...new Set([...fields, ...tenantSelectFields(ctx.tenant, model)])]),
           })
           if (!before) throw notFound()
           const shown = serializeRow(model, before, fields)
+          const warnings = await crossTenantWarnings(
+            ctx.catalog,
+            ctx.tenant,
+            model,
+            [before],
+            data,
+            tenantReader(ctx),
+          )
           return {
             dryRun: true,
             model: model.name,
             before: shown,
             after: { ...shown, ...serializeRow(model, data, changed) },
+            ...warningsOf(warnings),
           }
         }
         const result = await inTransaction(options.client, async tx => {
@@ -659,10 +687,10 @@ async function bulk(ctx: ToolContext, op: 'update_many' | 'delete_many', args: B
   const changed = data ? Object.keys(data) : []
   const id = model.idField.name
   const fields = data ? [id, ...changed.filter(name => name !== id)] : model.readableFields
-  const find = (source: object) =>
+  const find = (source: object, extra: string[] = []) =>
     delegate(source, model).findMany({
       where,
-      select: selectOf(fields),
+      select: selectOf([...new Set([...fields, ...extra])]),
       orderBy: { [id]: 'asc' },
       take: catalog.limits.bulkRowCeiling + 1,
     })
@@ -682,7 +710,7 @@ async function bulk(ctx: ToolContext, op: 'update_many' | 'delete_many', args: B
   const tool = `data_${op}`
 
   if (dryRun) {
-    const rows = await find(options.client)
+    const rows = await find(options.client, data ? tenantSelectFields(ctx.tenant, model) : [])
     if (rows.length > catalog.limits.bulkRowCeiling) throw ceilingRefusal()
     const ids = rows.map(row => row[id])
     log(ctx, tool, model.name, `dryRun rows=${rows.length}`)
@@ -705,6 +733,11 @@ async function bulk(ctx: ToolContext, op: 'update_many' | 'delete_many', args: B
       count: rows.length,
       sample,
       ...(data ? { changes: serializeRow(model, data, changed) } : {}),
+      ...(data
+        ? warningsOf(
+            await crossTenantWarnings(catalog, ctx.tenant, model, rows, data, tenantReader(ctx)),
+          )
+        : {}),
       ...(op === 'delete_many'
         ? { cascades: await deleteImpact(ctx, options.client, model, ids) }
         : {}),
@@ -781,7 +814,9 @@ function registerBulkWriteTools(server: McpServer, ctx: ToolContext, names: stri
     server,
     'data_update_many',
     {
-      description: `Superadmin data tools: update every row matching where. ${flow}`,
+      description:
+        `Superadmin data tools: update every row matching where. ${flow} The dry run also ` +
+        "warns when the change points rows at another tenant's record (allowed; check it is intended).",
       inputSchema: schema<BulkArgs>(
         {
           model: modelArg(names),
@@ -840,6 +875,7 @@ export function createMcpAdminDataTools(options: McpAdminDataOptions): McpToolRe
     throw new TypeError('@nestledjs/mcp admin data: client must be a Prisma client')
   }
   const catalog = buildAdminDataCatalog(options.models, options.policy, options.limits)
+  const tenant = checkAdminDataTenant(options.policy?.tenant)
   const now = options.now ?? (() => new Date())
   const writable = [...catalog.models.values()]
     .filter(model => model.access === 'writable')
@@ -856,6 +892,7 @@ export function createMcpAdminDataTools(options: McpAdminDataOptions): McpToolRe
         secret,
         now,
         auth: auth as McpAuthContext & { tokenId: string },
+        tenant,
       }
       registerReadTools(server, ctx)
       if (access === 'write' && writable.length > 0) {

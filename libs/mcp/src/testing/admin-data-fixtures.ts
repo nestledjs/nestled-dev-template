@@ -214,7 +214,17 @@ export function createFakeClient(seed: Record<string, Record<string, any>[]> = {
     }
   }
 
-  const models = ['user', 'post', 'comment', 'apiToken', 'userSession', 'wide']
+  const models = [
+    ...new Set([
+      'user',
+      'post',
+      'comment',
+      'apiToken',
+      'userSession',
+      'wide',
+      ...Object.keys(seed),
+    ]),
+  ]
   const client: any = { calls, tables }
   for (const name of models) client[name] = delegateFor('client', name, () => tables)
 
