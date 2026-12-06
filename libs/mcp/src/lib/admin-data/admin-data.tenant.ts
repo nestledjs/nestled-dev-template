@@ -92,11 +92,8 @@ async function tenantsOf(
   const out = new Map<string, string>()
   const wanted = values.filter(value => key(value) !== null)
   if (wanted.length === 0) return out
+  // Read even a root id, so a record that does not exist gives no tenant (and no warning).
   const isRoot = target.name === tenant.model
-  if (isRoot && targetField === target.idField.name) {
-    for (const value of wanted) out.set(key(value) as string, key(value) as string)
-    return out
-  }
   const tenantField = isRoot ? target.idField.name : ownTenantField(tenant, target)
   const keyField = target.fields.get(targetField)
   if (!tenantField || !keyField?.readable) return out
