@@ -635,7 +635,7 @@ function AdminDataEditPageContent({
   const responseFieldName = getModelResponseFieldName(model.name)
 
   // Query for existing data - use skip to prevent running when documents are missing
-  const { data, loading, error, refetch } = useQuery(
+  const { data, previousData, loading, error, refetch } = useQuery(
     QUERY ||
       gql`
         query PlaceholderQuery {
@@ -701,6 +701,13 @@ function AdminDataEditPageContent({
     }
   }, [deleteState.status])
 
+  // The record as last loaded (Apollo keeps the last result as `previousData`). A reload that fails (with errorPolicy 'all' it resolves with an
+  // error and may drop `data`) keeps the record on screen with the failure reported, rather than
+  // replacing the form, and any save confirmation, with an error page.
+  const loadedItem = isRecord(data) ? data[responseFieldName] : undefined
+  const previousItem = isRecord(previousData) ? previousData[responseFieldName] : undefined
+  const item = isRecord(loadedItem) ? loadedItem : previousItem
+
   // Early returns after ALL hooks are called
   if (!documents || !QUERY || !UPDATE_MUTATION || !DELETE_MUTATION) {
     return (
@@ -713,8 +720,8 @@ function AdminDataEditPageContent({
     )
   }
 
-  // Handle query errors
-  if (error) {
+  // Handle query errors (with nothing loaded to show)
+  if (error && !item) {
     return (
       <AdminDataStateMessage
         type="error"
@@ -730,7 +737,7 @@ function AdminDataEditPageContent({
 
   // Show loading state. Only before the first result: a refetch (after a save) keeps the form and
   // its status banner on screen instead of unmounting them.
-  if (loading && !data) {
+  if (loading && !item) {
     return (
       <AdminDataStateMessage
         type="loading"
@@ -740,9 +747,6 @@ function AdminDataEditPageContent({
       />
     )
   }
-
-  // Get the item data
-  const item = isRecord(data) ? data[responseFieldName] : undefined
 
   if (!isRecord(item)) {
     return (
@@ -788,7 +792,17 @@ function AdminDataEditPageContent({
 
     if (result.success) {
       try {
-        await refetch()
+        // With errorPolicy 'all' a failed reload resolves with `error` rather than rejecting.
+        const reload: unknown = await refetch()
+        const reloadError = isRecord(reload) ? reload.error : undefined
+        if (reloadError) {
+          setSubmissionState({
+            status: 'error',
+            message: `${result.message} Reloading it failed: ${
+              reloadError instanceof Error ? reloadError.message : String(reloadError)
+            }`,
+          })
+        }
       } catch (refetchError) {
         // Apollo rejects a refetch it cancelled (superseded, or the page unmounted) with
         // "The operation was aborted."; nothing is wrong. Any other failure is reported.
@@ -872,6 +886,18 @@ function AdminDataEditPageContent({
         onConfirm={handleDelete}
         onCancel={() => setShowDeleteConfirm(false)}
       />
+
+      {/* A failed reload of a record still on screen (a save's own banner reports it first) */}
+      {error && submissionState.status !== 'error' && (
+        <div className="mb-6 rounded-md p-4 bg-red-50 border border-red-200">
+          <div className="flex">
+            <ExclamationCircleIcon className="h-5 w-5 flex-shrink-0 text-red-400" />
+            <p className="ml-3 text-sm font-medium text-red-800">
+              Reloading this {toReadableText(model.name).toLowerCase()} failed: {error.message}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Submission Status */}
       <StatusMessage
