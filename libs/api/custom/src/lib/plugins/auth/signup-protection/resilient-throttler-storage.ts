@@ -109,7 +109,7 @@ export function createThrottlerStorage(
   return new ResilientThrottlerStorage(
     new ThrottlerStorageRedisService(client),
     new ThrottlerStorageService(),
-    async () => {
+    () => {
       client.disconnect()
     },
   )

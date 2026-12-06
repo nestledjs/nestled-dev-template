@@ -102,6 +102,7 @@ describe('AuthService', () => {
       permission: {
         findMany: jest.fn(),
         upsert: jest.fn().mockResolvedValue({}),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       passwordHistory: {
         create: jest.fn(),

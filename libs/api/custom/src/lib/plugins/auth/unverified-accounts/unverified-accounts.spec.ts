@@ -4,6 +4,12 @@ import {
 } from './unverified-account-cleanup.service'
 import {
   applyGrandfather,
+  deleteUnverifiedAccount,
+  findGrandfatherCandidates,
+  findUnverifiedAccounts,
+  organizationHoldsData,
+  resetOrganizationTableCache,
+  systemAuditActorId,
   protectedAccountExclusions,
   runUnverifiedAccountCleanup,
   unverifiedAccountWhere,
@@ -228,5 +234,225 @@ describe('cleanup schedule', () => {
     expect(jest.getTimerCount()).toBe(1)
     enabled.onApplicationShutdown()
     expect(jest.getTimerCount()).toBe(0)
+  })
+})
+
+/**
+ * A Prisma stand-in for the account-level helpers: `tables` are the tables with an organizationId
+ * column, `rowsIn` the ones holding a row for the organization asked about.
+ */
+function accountDb(options: {
+  locked?: number
+  members?: Record<string, number>
+  memberships?: string[]
+  rowsIn?: string[]
+  failDelete?: Error
+}) {
+  const tables = ['Role', 'OrganizationMember', 'AuditLog', 'Project', 'Invite']
+  const db: any = {
+    $queryRaw: jest.fn(async (query: { sql: string }) => {
+      if (query.sql.includes('information_schema'))
+        return tables.map(table_name => ({ table_name }))
+      const table = tables.find(name => query.sql.includes(`"${name}"`))
+      return [{ found: (options.rowsIn ?? []).includes(table ?? '') }]
+    }),
+    user: {
+      updateMany: jest.fn().mockResolvedValue({ count: options.locked ?? 1 }),
+      delete: jest.fn(async () => {
+        if (options.failDelete) throw options.failDelete
+      }),
+    },
+    organizationMember: {
+      findMany: jest
+        .fn()
+        .mockResolvedValue((options.memberships ?? []).map(organizationId => ({ organizationId }))),
+      groupBy: jest.fn(async () =>
+        (options.memberships ?? []).map(organizationId => ({
+          organizationId,
+          _count: { _all: options.members?.[organizationId] ?? 1 },
+        })),
+      ),
+      deleteMany: jest.fn(),
+    },
+    organization: { deleteMany: jest.fn() },
+    role: { deleteMany: jest.fn() },
+    auditLog: { deleteMany: jest.fn() },
+    userSession: { deleteMany: jest.fn() },
+    loginAttempt: { deleteMany: jest.fn() },
+    securityEvent: { deleteMany: jest.fn() },
+    passwordHistory: { deleteMany: jest.fn() },
+    userPreference: { deleteMany: jest.fn() },
+    apiToken: { deleteMany: jest.fn() },
+    phoneNumber: { deleteMany: jest.fn() },
+    email: { deleteMany: jest.fn() },
+  }
+  db.$transaction = jest.fn(async (work: any) => work(db))
+  return db
+}
+
+describe('deleteUnverifiedAccount', () => {
+  const now = new Date('2026-12-06T03:00:00Z')
+  beforeEach(() => resetOrganizationTableCache())
+
+  it('deletes the account and the organization only it belongs to', async () => {
+    const db = accountDb({ memberships: ['org-1'] })
+
+    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('deleted')
+
+    expect(db.organization.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['org-1'] } } })
+    expect(db.email.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user-1' } })
+    expect(db.user.delete).toHaveBeenCalledWith({ where: { id: 'user-1' } })
+    // Locked and re-checked against the criteria, at the delete cutoff.
+    expect(db.user.updateMany.mock.calls[0][0].where).toMatchObject({
+      id: 'user-1',
+      accountVerifiedAt: null,
+      createdAt: { lt: new Date(now.getTime() - 30 * DAY) },
+    })
+  })
+
+  it('keeps an account that no longer qualifies', async () => {
+    const db = accountDb({ locked: 0 })
+    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(db.user.delete).not.toHaveBeenCalled()
+  })
+
+  it('keeps an account whose organization has another member', async () => {
+    const db = accountDb({ memberships: ['org-1'], members: { 'org-1': 2 } })
+    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(db.organization.deleteMany).not.toHaveBeenCalled()
+  })
+
+  it('keeps an account whose organization holds data in any table', async () => {
+    const db = accountDb({ memberships: ['org-1'], rowsIn: ['Project'] })
+    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(db.user.delete).not.toHaveBeenCalled()
+  })
+
+  it('keeps an account another table still refers to', async () => {
+    const db = accountDb({ failDelete: new Error('foreign key violation') })
+    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+  })
+})
+
+describe('organizationHoldsData', () => {
+  beforeEach(() => resetOrganizationTableCache())
+
+  it('ignores the rows signup creates (roles, membership, audit)', async () => {
+    const db = accountDb({ rowsIn: ['Role', 'OrganizationMember', 'AuditLog'] })
+    expect(await organizationHoldsData(db, 'org-1')).toBe(false)
+  })
+
+  it('finds a row in any other table', async () => {
+    expect(await organizationHoldsData(accountDb({ rowsIn: ['Invite'] }), 'org-1')).toBe(true)
+  })
+
+  it('reads the table list once, and again after a failure', async () => {
+    const db = accountDb({})
+    db.$queryRaw.mockRejectedValueOnce(new Error('connection reset'))
+    await expect(organizationHoldsData(db, 'org-1')).rejects.toThrow('connection reset')
+    await organizationHoldsData(db, 'org-1')
+    await organizationHoldsData(db, 'org-2')
+    const listings = db.$queryRaw.mock.calls.filter((call: any) =>
+      call[0].sql.includes('information_schema'),
+    )
+    expect(listings).toHaveLength(2)
+  })
+})
+
+describe('findUnverifiedAccounts', () => {
+  it('leaves out invited accounts and members of shared organizations', async () => {
+    const created = new Date('2026-10-01T00:00:00Z')
+    const db = {
+      user: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'a',
+            createdAt: created,
+            lastSuccessfulLogin: null,
+            emails: [{ email: 'a@x.com', primary: true }],
+          },
+          {
+            id: 'b',
+            createdAt: created,
+            lastSuccessfulLogin: null,
+            emails: [{ email: 'B@x.com', primary: true }],
+          },
+          {
+            id: 'c',
+            createdAt: created,
+            lastSuccessfulLogin: null,
+            emails: [{ email: 'c@x.com', primary: false }],
+          },
+        ]),
+      },
+      invite: { findMany: jest.fn().mockResolvedValue([{ email: 'b@x.com' }]) },
+      organizationMember: {
+        findMany: jest.fn().mockResolvedValue([
+          { userId: 'a', organization: { _count: { members: 1 } } },
+          { userId: 'c', organization: { _count: { members: 3 } } },
+        ]),
+      },
+    }
+
+    const accounts = await findUnverifiedAccounts(db as any, new Date(), settings)
+
+    expect(accounts).toEqual([
+      { id: 'a', email: 'a@x.com', createdAt: created, lastSuccessfulLogin: null },
+    ])
+    expect(db.invite.findMany.mock.calls[0][0].where).toMatchObject({ status: 'ACCEPTED' })
+  })
+})
+
+describe('findGrandfatherCandidates', () => {
+  beforeEach(() => resetOrganizationTableCache())
+
+  it('lists signed-in accounts with data, provider accounts and invited accounts, with reasons', async () => {
+    const created = new Date('2025-01-01T00:00:00Z')
+    const row = (id: string, extra: object) => ({
+      id,
+      createdAt: created,
+      lastSuccessfulLogin: null,
+      emails: [{ email: `${id}@x.com`, primary: true }],
+      _count: { oAuthAccounts: 0 },
+      organizations: [],
+      ...extra,
+    })
+    const db = accountDb({ memberships: ['org-worker'], rowsIn: ['Project'] })
+    db.user.findMany = jest.fn().mockResolvedValue([
+      row('worker', {
+        lastSuccessfulLogin: created,
+        organizations: [{ organizationId: 'org-worker' }],
+      }),
+      row('idle', { lastSuccessfulLogin: created }),
+      row('provider', { _count: { oAuthAccounts: 1 } }),
+      row('invited', {}),
+      row('bot', {}),
+    ])
+    db.invite = { findMany: jest.fn().mockResolvedValue([{ email: 'invited@x.com' }]) }
+
+    const candidates = await findGrandfatherCandidates(db, settings)
+
+    expect(candidates.map(candidate => [candidate.id, candidate.reasons])).toEqual([
+      ['worker', ['signed-in-with-data']],
+      ['provider', ['login-provider']],
+      ['invited', ['invited']],
+    ])
+    expect(db.user.findMany.mock.calls[0][0].where).toEqual({
+      accountVerifiedAt: null,
+      AND: protectedAccountExclusions(settings),
+    })
+  })
+})
+
+describe('systemAuditActorId', () => {
+  it('is the oldest active super admin, or null', async () => {
+    const findFirst = jest.fn().mockResolvedValueOnce({ id: 'admin-1' }).mockResolvedValueOnce(null)
+    const db = { user: { findFirst } }
+    expect(await systemAuditActorId(db as any)).toBe('admin-1')
+    expect(await systemAuditActorId(db as any)).toBeNull()
+    expect(findFirst.mock.calls[0][0]).toMatchObject({
+      where: { isSuperAdmin: true, isActive: true },
+      orderBy: { createdAt: 'asc' },
+    })
   })
 })

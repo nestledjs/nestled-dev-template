@@ -38,7 +38,7 @@ function fakeDatabase(initial: {
         return { id: `org-${organizations.length}` }
       }),
     },
-    permission: { upsert: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+    permission: { createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     role: {
       create: jest.fn(),
       findFirst: jest.fn().mockResolvedValue({ id: 'role-owner' }),
