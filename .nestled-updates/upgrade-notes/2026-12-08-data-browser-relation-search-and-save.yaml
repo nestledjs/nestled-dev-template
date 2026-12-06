@@ -28,6 +28,8 @@ why: >
 packageReleases:
   - name: '@nestledjs/data-browser'
     sourcePath: libs/data-browser
+    targetVersion: 1.0.32
+    versionRange: ^1.0.32
 
 skipIf:
   - The project has no admin data routes (no `@nestledjs/data-browser` dependency).
