@@ -34,9 +34,12 @@ describe('signup hardening settings', () => {
     'UNVERIFIED_ACCOUNT_DELETE_DAYS',
     'CLEANUP_EXCLUDED_EMAIL_DOMAINS',
     'LOGIN_THROTTLE_LIMIT',
+    'LOGIN_THROTTLE_IP_LIMIT',
     'LOGIN_THROTTLE_TTL',
     'LOGIN_THROTTLE_ENABLED',
     'SIGNUP_FORM_TRAP_ENABLED',
+    'UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS',
+    'UNVERIFIED_ACCOUNT_DELETE_DAYS',
   ]
 
   beforeEach(() => {
@@ -52,7 +55,11 @@ describe('signup hardening settings', () => {
     const config = configuration()
     expect(config.signupProtection.requireEmailVerification).toBe(false)
     expect(config.signupProtection.verifyBeforeSensitiveActions).toBe(false)
-    expect(config.signupProtection.loginThrottle).toMatchObject({ ttlSeconds: 900, limit: 10 })
+    expect(config.signupProtection.loginThrottle).toMatchObject({
+      ttlSeconds: 900,
+      limit: 10,
+      ipLimit: 100,
+    })
     expect(config.unverifiedAccountCleanup).toEqual({
       enabled: false,
       deactivateDays: 7,
@@ -102,6 +109,28 @@ describe('signup hardening settings', () => {
   ])('refuses to start on an unrecognised %s', key => {
     process.env[key] = 'ture'
     expect(() => configuration()).toThrow(new RegExp(`${key} must be true/false, 1/0 or yes/no`))
+  })
+
+  it.each([
+    ['7', '13'],
+    ['10', '16'],
+    ['0', '30'],
+  ])(
+    'refuses to start when the sweep would delete too soon (deactivate %s, delete %s)',
+    (deactivate, remove) => {
+      process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'] = deactivate
+      process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'] = remove
+      expect(() => configuration()).toThrow(/UNVERIFIED_ACCOUNT_DELETE_DAYS .* must be at least/)
+    },
+  )
+
+  it('accepts the sweep days with a week of notice or more', () => {
+    process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'] = '7'
+    process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'] = '14'
+    expect(configuration().unverifiedAccountCleanup).toMatchObject({
+      deactivateDays: 7,
+      deleteDays: 14,
+    })
   })
 
   it('refuses an unrecognised PUBLIC_SIGNUP_ENABLED', () => {

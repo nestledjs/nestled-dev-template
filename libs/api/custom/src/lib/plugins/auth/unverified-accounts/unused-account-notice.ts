@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@nestled-template/api/prisma'
 import {
-  EMAIL_VERIFICATION_CODE_TTL_MINUTES,
+  UNUSED_ACCOUNT_NOTICE_CODE_TTL_HOURS,
   generateVerificationCode,
   hashVerificationCode,
   verificationCodeExpiry,
@@ -30,13 +30,14 @@ export function verificationCodeFields(
   userId: string,
   email: string,
   code: string,
+  ttlMinutes?: number,
 ): Pick<
   Prisma.UserUpdateInput,
   'emailVerificationCodeHash' | 'emailVerificationCodeExpires' | 'emailVerificationCodeAttempts'
 > {
   return {
     emailVerificationCodeHash: hashVerificationCode(secret, userId, email, code),
-    emailVerificationCodeExpires: verificationCodeExpiry(),
+    emailVerificationCodeExpires: verificationCodeExpiry(new Date(), ttlMinutes),
     emailVerificationCodeAttempts: 0,
   }
 }
@@ -112,7 +113,13 @@ export async function mailUnusedAccountNotice(
   const code = generateVerificationCode()
   const stored = await storeForPrimary(deps.db, userId, email, {
     keepAccountTokenId: nonce,
-    ...verificationCodeFields(deps.secret, userId, email, code),
+    ...verificationCodeFields(
+      deps.secret,
+      userId,
+      email,
+      code,
+      UNUSED_ACCOUNT_NOTICE_CODE_TTL_HOURS * 60,
+    ),
   })
   if (!stored) return false
 
@@ -131,7 +138,7 @@ export async function mailUnusedAccountNotice(
       keepAccountUrl: `${deps.siteUrl}/verify-email?type=keep&token=${encodeURIComponent(token)}`,
       deletionDate: deleteOn.toISOString().slice(0, 10),
       verificationCode: code,
-      codeExpirationMinutes: EMAIL_VERIFICATION_CODE_TTL_MINUTES,
+      codeExpirationHours: UNUSED_ACCOUNT_NOTICE_CODE_TTL_HOURS,
     },
   })
   return true

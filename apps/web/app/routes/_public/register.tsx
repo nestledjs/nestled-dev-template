@@ -208,7 +208,9 @@ export default function RegisterPage() {
         return
       }
       const token = result?.token
-      if (token) {
+      // SIGNED_IN without a token: the API's answer to a submission it silently refused (its form
+      // checks). Treated like a signup: the dashboard then asks for a sign-in.
+      if (token || result?.status === AuthStatus.SignedIn) {
         // The new account is signed in: forget an organization stored for a previous user, so its
         // requests never carry another user's `x-organization-id`, and go to the dashboard in a new
         // document, so nothing cached for a previous user is left (see login.tsx `signedIn`).

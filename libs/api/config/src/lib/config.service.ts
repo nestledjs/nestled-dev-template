@@ -49,7 +49,7 @@ export class ConfigService {
     publicSignupEnabled: boolean
     requireEmailVerification: boolean
     verifyBeforeSensitiveActions: boolean
-    loginThrottle: { enabled: boolean; ttlSeconds: number; limit: number }
+    loginThrottle: { enabled: boolean; ttlSeconds: number; limit: number; ipLimit: number }
     formTrap: { enabled: boolean; minSeconds: number; maxAgeSeconds: number }
   } {
     return this.config.getOrThrow('signupProtection')
