@@ -19,6 +19,7 @@ import {
 } from './database-guards'
 import globalTeardown from './global-teardown'
 import { runSql, testDatabaseUrl } from './test-db'
+import { E2E_JWT_SECRET } from './verification'
 
 type E2EGlobalState = typeof globalThis & {
   __API_PROCESS__?: ChildProcess | null
@@ -228,6 +229,11 @@ module.exports = async function globalSetup() {
   // before the link, the guard on sessions, API tokens and MCP), so it runs with it on. Forced, like
   // the keys above, so a stray value in a dev shell cannot change what the suite tests.
   process.env.REQUIRE_EMAIL_VERIFICATION = 'true'
+  // The API and the specs must share the signing key: specs sign a "keep my account" link, run the
+  // cleanup script (which signs one) and hash a verification code the way the API does. Defaulted,
+  // not forced, so CI's own value stands; set here, it also wins over a key the API would read from
+  // a .env file.
+  process.env.JWT_SECRET ||= E2E_JWT_SECRET
 
   // Always use the test database (TEST_DATABASE_URL, or what scripts/test-db.sh resolves from .env)
   process.env.DATABASE_URL = testDatabaseUrl

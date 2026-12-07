@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApolloProvider, createQueryPreloader } from '@apollo/client/react'
 import { ApolloClient, ApolloLink, InMemoryCache, Observable } from '@apollo/client'
 import { MyOrganizationsWithMembers } from '@nestled-template/shared/sdk'
 import { useGlobalCtx } from '@nestled-template/web'
+import { APOLLO_EMAIL_VERIFICATION_REQUIRED_EVENT } from '@nestled-template/shared/apollo'
 import { App } from '../../app/app'
 import AuthenticatedLayout, { middleware } from '../../app/routes/_authenticated/_layout'
 import { requireSession } from '../../app/session/session-middleware.server'
@@ -197,5 +198,42 @@ describe('an account that has not verified its email', () => {
     })
 
     expect(operations).toEqual(['ResendMyVerificationEmail'])
+  })
+
+  it('can enter the code from the email instead', async () => {
+    await renderUnverified()
+
+    fireEvent.change(screen.getByLabelText(/6-digit code/i), { target: { value: '123456' } })
+    await act(async () => {
+      screen.getByRole('button', { name: 'Verify' }).click()
+    })
+
+    expect(operations).toEqual(['VerifyMyEmailCode'])
+  })
+})
+
+describe('an action that needs a verified email (VERIFY_BEFORE_SENSITIVE_ACTIONS)', () => {
+  it('prompts over the page to verify, with resend and code entry, and can be dismissed', async () => {
+    await renderMembers()
+    expect(await screen.findByText('Members page')).toBeInTheDocument()
+
+    await act(async () => {
+      globalThis.dispatchEvent(new CustomEvent(APOLLO_EMAIL_VERIFICATION_REQUIRED_EVENT))
+    })
+
+    expect(screen.getByRole('dialog', { name: 'Verify your email to do this' })).toBeInTheDocument()
+    // The page stays underneath: the account works, only this action waits.
+    expect(screen.getByText('Members page')).toBeInTheDocument()
+    expect(screen.getByLabelText(/6-digit code/i)).toBeInTheDocument()
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Send a new email' }).click()
+    })
+    expect(operations).toContain('ResendMyVerificationEmail')
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Not now' }).click()
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

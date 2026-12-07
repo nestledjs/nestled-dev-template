@@ -32,6 +32,13 @@ export const API_ERROR_CODES = {
    * session, so the user can resend the link or sign out.
    */
   EMAIL_NOT_VERIFIED: 'EMAIL_NOT_VERIFIED',
+  /**
+   * The account may use the app but has not verified its email, and this operation needs a
+   * verified one (VERIFY_BEFORE_SENSITIVE_ACTIONS, `@RequireVerifiedEmail()`): inviting teammates,
+   * creating API or MCP tokens, or an app's own operation. The client offers to resend the link or
+   * take the code, and keeps the session.
+   */
+  EMAIL_VERIFICATION_REQUIRED_FOR_ACTION: 'EMAIL_VERIFICATION_REQUIRED_FOR_ACTION',
   /** Public signup is turned off (PUBLIC_SIGNUP_ENABLED=false). Invitations still work. */
   SIGNUP_DISABLED: 'SIGNUP_DISABLED',
 } as const

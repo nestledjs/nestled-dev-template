@@ -115,7 +115,10 @@
     "exportUserData": ["GqlAuthGuard"],
     "deleteUserAccount": ["GqlAuthGuard"],
     "transferOrganizationOwnership": ["GqlAuthGuard"],
-    "signupSettings": []
+    "signupSettings": [],
+    "verifyEmailCode": ["GqlThrottlerGuard"],
+    "verifyMyEmailCode": ["GqlAuthGuard", "GqlUserThrottlerGuard"],
+    "keepAccount": []
   },
   "libs/api/custom/src/lib/plugins/auth/oauth.controller.ts": {
     "googleCallback": [],

@@ -2,7 +2,9 @@ import { Injectable, Logger, OnApplicationBootstrap, OnApplicationShutdown } fro
 import { ConfigService } from '@nestjs/config'
 import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
 import { recordAuditLog } from '../../../shared/audit-log'
+import { AuthService } from '../auth.service'
 import {
+  type AccountSummary,
   type CleanupResult,
   type CleanupSettings,
   runUnverifiedAccountCleanup,
@@ -30,18 +32,20 @@ const DEFAULT_CLEANUP: CleanupConfig = {
 }
 
 /**
- * Removes abandoned signups once a day: accounts that never verified their email and never signed
- * in are deactivated after UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS and deleted after
- * UNVERIFIED_ACCOUNT_DELETE_DAYS (see runUnverifiedAccountCleanup for who is never touched).
+ * The unused-account sweep, once a day: an account that never verified its email, was not used
+ * after the day it signed up, and holds no data is deactivated after
+ * UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS and mailed one "keep my account" notice (a link that verifies
+ * the email and reactivates it, plus a code), then deleted after UNVERIFIED_ACCOUNT_DELETE_DAYS if
+ * it is still unused. See runUnverifiedAccountCleanup for what "unused" means and who is never
+ * touched.
  *
- * Does nothing until UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true, and refuses to run (with a logged
- * warning) unless REQUIRE_EMAIL_VERIFICATION=true as well: with verification optional, a real user
- * who signed up, used the app from the register session and never clicked the link matches the
- * cleanup (register does not set lastSuccessfulLogin). Turn it on only after the grandfather
- * backfill has run, or it would also count real users who signed up before verification was
- * required. Each run writes one AuditLog row with its counts. It schedules itself (a timer, no
- * scheduler module): daily at 03:00 server time, only when enabled at startup. Every API instance
- * runs it, and a second run on the same day finds nothing left.
+ * Does nothing until UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. It does not depend on
+ * REQUIRE_EMAIL_VERIFICATION: "unused" looks at activity after the signup day, so a real user who
+ * kept using the session register gave them is never swept. Review the dry run
+ * (`pnpm accounts:cleanup-unverified`) before turning it on. Each run writes one AuditLog row with
+ * its counts. It schedules itself (a timer, no scheduler module): daily at 03:00 server time, only
+ * when enabled at startup. Every API instance runs it; each account is re-checked under its row
+ * lock, so a second run on the same day finds nothing left to do.
  */
 @Injectable()
 export class UnverifiedAccountCleanupService
@@ -53,10 +57,11 @@ export class UnverifiedAccountCleanupService
   constructor(
     private readonly data: ApiCoreDataAccessService,
     private readonly config: ConfigService,
+    private readonly auth: AuthService,
   ) {}
 
   onApplicationBootstrap(): void {
-    if (this.mayRun(this.settings())) this.scheduleNext()
+    if (this.settings().enabled) this.scheduleNext()
   }
 
   onApplicationShutdown(): void {
@@ -74,12 +79,12 @@ export class UnverifiedAccountCleanupService
 
   async runScheduled(): Promise<CleanupResult | null> {
     const settings = this.settings()
-    if (!this.mayRun(settings)) return null
+    if (!settings.enabled) return null
     try {
       return await this.run(settings)
     } catch (error) {
       this.logger.error(
-        `Unverified account cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+        `Unused account sweep failed: ${error instanceof Error ? error.message : 'unknown error'}`,
         error instanceof Error ? error.stack : undefined,
       )
       return null
@@ -87,10 +92,14 @@ export class UnverifiedAccountCleanupService
   }
 
   private async run(settings: CleanupConfig): Promise<CleanupResult> {
-    const result = await runUnverifiedAccountCleanup(this.data, settings, { dryRun: false })
+    const result = await runUnverifiedAccountCleanup(this.data, settings, {
+      dryRun: false,
+      notify: (account: AccountSummary, deleteOn: Date) =>
+        this.auth.sendUnusedAccountNotice(account.id, deleteOn),
+    })
     this.logger.log(
-      `Unverified account cleanup: ${result.deactivated} deactivated, ${result.deleted} deleted, ` +
-        `${result.kept} kept`,
+      `Unused account sweep: ${result.deactivated} deactivated and notified, ` +
+        `${result.deleted} deleted, ${result.kept} kept, ${result.noticeFailed} notices not sent`,
     )
     // The audit row records counts, not the accounts' addresses.
     const { toDelete: _toDelete, toDeactivate: _toDeactivate, ...counts } = result
@@ -113,22 +122,6 @@ export class UnverifiedAccountCleanupService
       this.logger.warn('No active super admin to attribute the cleanup audit row to; not recorded')
     }
     return result
-  }
-
-  /**
-   * Enabled, and REQUIRE_EMAIL_VERIFICATION on. Enabled without it, the job warns and does nothing:
-   * an account only stays unverified and never-signed-in by abandoning signup when it cannot sign in
-   * until it verifies.
-   */
-  private mayRun(settings: CleanupConfig): boolean {
-    if (!settings.enabled) return false
-    if (this.config.get<boolean>('signupProtection.requireEmailVerification') === true) return true
-    this.logger.warn(
-      'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED is set but REQUIRE_EMAIL_VERIFICATION is not: the ' +
-        'unverified account cleanup will not run. With verification optional, real users who never ' +
-        'followed the verification link would match it.',
-    )
-    return false
   }
 
   private settings(): CleanupConfig {

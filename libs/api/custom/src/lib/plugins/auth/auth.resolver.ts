@@ -43,6 +43,7 @@ import {
   ResetPasswordInput,
   Setup2FAOutput,
   VerifyEmailInput,
+  VerifyEmailCodeInput,
   Verify2FAInput,
   OAuthProviderInfo,
   LinkOAuthInput,
@@ -330,6 +331,38 @@ export class AuthResolver {
   @Public()
   verifyEmail(@Args('input') input: VerifyEmailInput) {
     return this.service.verifyEmail(input.token)
+  }
+
+  // The 6-digit code from the verification email, signed out: same effect as the link. Limited per
+  // client IP here (the login limit) and per address and account in the service; every failure
+  // gets one answer, so it reveals nothing about which addresses have accounts.
+  @Mutation(() => Boolean)
+  @UseGuards(GqlThrottlerGuard)
+  @SkipThrottle({ signup: true })
+  @LoginThrottle()
+  @Public()
+  verifyEmailCode(@Args('input') input: VerifyEmailCodeInput): Promise<boolean> {
+    return this.service.verifyEmailCode(input.email, input.code)
+  }
+
+  // The same code for the signed-in account's own address (the "verify your email" screen and
+  // prompt). Open to an unverified account; limited per account.
+  @Mutation(() => User)
+  @UseGuards(GqlAuthGuard, GqlUserThrottlerGuard)
+  @SkipThrottle({ signup: true })
+  @LoginThrottle()
+  @Authenticated()
+  @AllowUnverifiedEmail()
+  verifyMyEmailCode(@CtxUser() user: User, @Args('code') code: string) {
+    return this.service.verifyMyEmailCode(user.id, code)
+  }
+
+  // The "keep my account" link from the unused-account sweep's notice: verifies the email and
+  // reactivates the account. Signed, single use, idempotent; signs no one in.
+  @Mutation(() => Boolean)
+  @Public()
+  keepAccount(@Args('token') token: string): Promise<boolean> {
+    return this.service.keepAccount(token)
   }
 
   @Mutation(() => UserToken, { nullable: true })

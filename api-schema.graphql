@@ -258,6 +258,7 @@ type AdminUserDetails {
   termsAcceptedAt: DateTime
   twoFactorEnabled: Boolean!
   twoFactorMethod: TwoFactorMethod!
+  unusedAccountDeactivatedAt: DateTime
   updatedAt: DateTime!
 }
 
@@ -1648,6 +1649,7 @@ input ListUserInput {
   termsAcceptedAt: DateTime
   twoFactorEnabled: Boolean
   twoFactorMethod: TwoFactorMethod
+  unusedAccountDeactivatedAt: DateTime
   updatedAt: DateTime
 }
 
@@ -1823,6 +1825,7 @@ type Mutation {
   generateApiToken(input: GenerateApiTokenInput!): GenerateApiTokenOutput!
   invalidateAllSessions: Float!
   invalidateSession(sessionId: String!): Boolean!
+  keepAccount(token: String!): Boolean!
   linkOAuthAccount(input: LinkOAuthInput!): Boolean!
   login(input: LoginInput!): UserToken
   logout: Boolean
@@ -1891,6 +1894,8 @@ type Mutation {
   verify2FACode(input: Verify2FAInput!): Boolean!
   verifyEmail(input: VerifyEmailInput!): User!
   verifyEmailChange(token: String!): User!
+  verifyEmailCode(input: VerifyEmailCodeInput!): Boolean!
+  verifyMyEmailCode(code: String!): User!
 }
 
 type OAuthAccount {
@@ -3708,6 +3713,7 @@ type User {
   termsAcceptedAt: DateTime
   twoFactorEnabled: Boolean!
   twoFactorMethod: TwoFactorMethod!
+  unusedAccountDeactivatedAt: DateTime
   updatedAt: DateTime!
 }
 
@@ -3754,6 +3760,7 @@ input UserFilterInput {
   termsAcceptedAt: DateTimeFilterInput
   twoFactorEnabled: BooleanFilterInput
   twoFactorMethod: TwoFactorMethodFilterInput
+  unusedAccountDeactivatedAt: DateTimeFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -3796,6 +3803,7 @@ input UserFilterInput2 {
   termsAcceptedAt: DateTimeFilterInput
   twoFactorEnabled: BooleanFilterInput
   twoFactorMethod: TwoFactorMethodFilterInput
+  unusedAccountDeactivatedAt: DateTimeFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -3821,6 +3829,7 @@ input UserFilterInput3 {
   termsAcceptedAt: DateTimeFilterInput
   twoFactorEnabled: BooleanFilterInput
   twoFactorMethod: TwoFactorMethodFilterInput
+  unusedAccountDeactivatedAt: DateTimeFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -3922,6 +3931,7 @@ input UserRelationFilterInput {
   termsAcceptedAt: DateTimeFilterInput
   twoFactorEnabled: BooleanFilterInput
   twoFactorMethod: TwoFactorMethodFilterInput
+  unusedAccountDeactivatedAt: DateTimeFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -3949,6 +3959,7 @@ input UserRelationFilterInput2 {
   termsAcceptedAt: DateTimeFilterInput
   twoFactorEnabled: BooleanFilterInput
   twoFactorMethod: TwoFactorMethodFilterInput
+  unusedAccountDeactivatedAt: DateTimeFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -3991,6 +4002,11 @@ input UserUpdateOrganizationInput {
 
 input Verify2FAInput {
   code: String!
+}
+
+input VerifyEmailCodeInput {
+  code: String!
+  email: String!
 }
 
 input VerifyEmailInput {

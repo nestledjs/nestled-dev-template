@@ -9,6 +9,7 @@ fragment __AdminUserSummary on User {
   displayName
   emailValidated
   accountVerifiedAt
+  unusedAccountDeactivatedAt
   avatarId
   activeOrganizationId
   twoFactorEnabled
