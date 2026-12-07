@@ -21,8 +21,19 @@ import {
   storeActiveOrganizationId,
 } from '@nestled-template/shared/apollo'
 import { useMutation } from '@apollo/client/react'
-import { isEmailNotVerifiedError, usePublicSignupEnabled } from '../../signup-settings'
+import {
+  isAccountPausedUnusedError,
+  isEmailNotVerifiedError,
+  usePublicSignupEnabled,
+} from '../../signup-settings'
 import { EmailCodeForm } from '../../components/email-code-form'
+
+/**
+ * ACCOUNT_PAUSED_UNUSED: the password was right, the unused-account sweep paused the account, and
+ * the API has emailed a fresh keep-account link and code.
+ */
+export const ACCOUNT_PAUSED_UNUSED_MESSAGE =
+  'We paused this unused account. Enter the code we just emailed, or click the link, to keep it.'
 
 /** EMAIL_NOT_VERIFIED: the password was right, and the API has sent a fresh link (at most once every 15 minutes). */
 export const EMAIL_NOT_VERIFIED_MESSAGE =
@@ -72,8 +83,8 @@ export default function LoginPage() {
   const notice = signInNotice(useLocation().state)
   const [searchParams, setSearchParams] = useSearchParams()
   const [formError, setFormError] = useState<string | null>(null)
-  // The sign-in refused with EMAIL_NOT_VERIFIED: entering the emailed code verifies the account,
-  // and the same sign-in is then sent again.
+  // The sign-in refused with EMAIL_NOT_VERIFIED or ACCOUNT_PAUSED_UNUSED: entering the emailed code
+  // verifies (and, for a paused account, reactivates) it, and the same sign-in is then sent again.
   const [unverifiedLogin, setUnverifiedLogin] = useState<LoginInput | null>(null)
   const publicSignupEnabled = usePublicSignupEnabled()
 
@@ -148,6 +159,11 @@ export default function LoginPage() {
         setFormError('Invalid login credentials')
       }
     } catch (error) {
+      if (isAccountPausedUnusedError(error)) {
+        setFormError(ACCOUNT_PAUSED_UNUSED_MESSAGE)
+        setUnverifiedLogin(input)
+        return
+      }
       if (isEmailNotVerifiedError(error)) {
         setFormError(EMAIL_NOT_VERIFIED_MESSAGE)
         setUnverifiedLogin(input)

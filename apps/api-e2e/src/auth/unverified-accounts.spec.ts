@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { TestHelpers } from '../support/test-helpers'
 import { UserFactory } from '../support/factories/user.factory'
 import { sql, testDatabaseUrl } from '../support/test-db'
-import { apiSecret, keepAccountToken } from '../support/verification'
+import { apiSecret, keepAccountToken, verificationCodeHash } from '../support/verification'
 
 // The grandfather backfill and the unused-account sweep, run as an operator runs them (the scripts
 // behind `pnpm accounts:backfill-verified` and `pnpm accounts:cleanup-unverified`), against accounts
@@ -301,4 +301,58 @@ describe('unused-account sweep', () => {
     expect(refused.data.errors?.[0]?.message).toMatch(/not valid/i)
     expect(userState(old)).toBe('deactivated')
   }, 300_000)
+})
+
+describe('signing in to an account the sweep paused', () => {
+  const LOGIN = `mutation Login($input: LoginInput!) { login(input: $input) { token } }`
+  const VERIFY_CODE = `mutation VerifyEmailCode($input: VerifyEmailCodeInput!) { verifyEmailCode(input: $input) }`
+
+  function login(email: string, password: string) {
+    return TestHelpers.graphql<{ login: { token: string } }>(LOGIN, { input: { email, password } })
+  }
+
+  it('says nothing on a wrong password; on the right one, asks for the emailed code, which keeps the account and signs in', async () => {
+    const user = UserFactory.create()
+    const id = await abandonedSignup(9, user.email)
+    noticedAccount(id, 2)
+    const email = primaryEmail(id)
+
+    // A wrong password gets exactly what an unknown address gets.
+    const wrong = await login(email, 'Not-The-Password-1!')
+    const unknown = await login(UserFactory.create().email, 'Not-The-Password-1!')
+    expect(wrong.data.errors?.[0]?.message).toBe(unknown.data.errors?.[0]?.message)
+    expect(JSON.stringify(wrong.data.errors)).not.toMatch(/ACCOUNT_PAUSED_UNUSED|paused|disabled/i)
+    expect(sweepState(id).nonce).toBe('')
+
+    // The right password: the distinct code, never "contact support", and a fresh keep email.
+    const paused = await login(email, user.password)
+    expect(paused.data.errors?.[0]?.extensions?.code).toBe('ACCOUNT_PAUSED_UNUSED')
+    expect(paused.data.errors?.[0]?.message).toMatch(/paused this unused account/)
+    expect(paused.data.errors?.[0]?.message).not.toMatch(/support/i)
+    const mailed = sweepState(id).nonce
+    expect(mailed).not.toBe('')
+    expect(userState(id)).toBe('deactivated')
+    // Throttled like the verification resend: a second try sends nothing new.
+    await login(email, user.password)
+    expect(sweepState(id).nonce).toBe(mailed)
+
+    // The code from that email (planted: the mock mailer sends nothing a spec can read).
+    sql(
+      `UPDATE "User" SET "emailVerificationCodeHash" = :'hash',
+         "emailVerificationCodeExpires" = now() + interval '15 minutes',
+         "emailVerificationCodeAttempts" = 0 WHERE id = :'id'`,
+      { id, hash: verificationCodeHash(id, email, '271828') },
+    )
+    const verified = await TestHelpers.graphql<{ verifyEmailCode: boolean }>(VERIFY_CODE, {
+      input: { email, code: '271828' },
+    })
+    expect(verified.data.errors).toBeUndefined()
+    expect(userState(id)).toBe('active')
+    expect(isVerified(id)).toBe(true)
+    expect(sweepState(id)).toEqual({ marker: '', nonce: '' })
+
+    const signedIn = await login(email, user.password)
+    expect(signedIn.data.errors).toBeUndefined()
+    expect(signedIn.data.data.login.token).toBeTruthy()
+  }, 120_000)
 })
