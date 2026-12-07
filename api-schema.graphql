@@ -2526,15 +2526,15 @@ input RegisterInput {
   firstName: String
   formToken: String
   lastName: String
-  organizationName: String
-  password: String!
-  phone: String
-  username: String
 
   """
   Leave empty. Present so automated form fillers can be told apart from people.
   """
-  website: String
+  leaveBlank: String
+  organizationName: String
+  password: String!
+  phone: String
+  username: String
 }
 
 input RegisterWithInvitationInput {

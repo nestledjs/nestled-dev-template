@@ -4,7 +4,7 @@ import { TestHelpers, type TestUser } from '../support/test-helpers'
 import { UserFactory } from '../support/factories/user.factory'
 import { sql } from '../support/test-db'
 
-// REQUIRE_EMAIL_VERIFICATION (on by default): a new password signup gets no session and no
+// REQUIRE_EMAIL_VERIFICATION (off by default; global-setup turns it on for this suite): a new password signup gets no session and no
 // organization until it verifies its email, and an unverified account can do nothing but verify.
 
 const REGISTER = `
@@ -198,6 +198,49 @@ describe('An unverified account can only verify', () => {
       user,
     )
     expect(resend.data.errors).toBeUndefined()
+  })
+
+  // Every field of one GraphQL document shares the request: an allowed field must not open the
+  // fields after it.
+  it('an allowed mutation does not open the next mutation in the same document', async () => {
+    const user = await verifiedUserThenUnverified()
+
+    const response = await TestHelpers.authenticatedGraphql<{
+      resendMyVerificationEmail: boolean | null
+      updateMyProfile: { id: string } | null
+    }>(
+      `mutation {
+        resendMyVerificationEmail
+        updateMyProfile(input: { firstName: "Bypassed" }) { id }
+      }`,
+      user,
+    )
+
+    const refused = (response.data.errors ?? []).filter(
+      error => error.path?.[0] === 'updateMyProfile',
+    )
+    expect(errorCodes(refused)).toContain('EMAIL_NOT_VERIFIED')
+    expect(
+      (response.data.errors ?? []).some(error => error.path?.[0] === 'resendMyVerificationEmail'),
+    ).toBe(false)
+    expect(sql(`SELECT "firstName" FROM "User" WHERE id = :'id'`, { id: user.id })).not.toBe(
+      'Bypassed',
+    )
+  })
+
+  it('an allowed query (me) does not open the next query in the same document', async () => {
+    const user = await verifiedUserThenUnverified()
+
+    const response = await TestHelpers.authenticatedGraphql<{
+      me: { id: string } | null
+      myOrganizations: Array<{ id: string }> | null
+    }>(`query { me { id } myOrganizations { id name } }`, user)
+
+    const refused = (response.data.errors ?? []).filter(
+      error => error.path?.[0] === 'myOrganizations',
+    )
+    expect(errorCodes(refused)).toContain('EMAIL_NOT_VERIFIED')
+    expect(response.data.data?.myOrganizations ?? null).toBeNull()
   })
 
   it('an API token whose owner is unverified is refused', async () => {

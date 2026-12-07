@@ -28,13 +28,14 @@ function HoneypotField({
 }: Readonly<{ value: string; onChange: (value: string) => void }>) {
   return (
     <div aria-hidden="true" style={{ position: 'absolute', left: '-10000px', top: 'auto' }}>
-      <label htmlFor="register-website">Website</label>
+      <label htmlFor="register-leave-blank">Leave this field blank</label>
       <input
-        id="register-website"
-        name="website"
+        id="register-leave-blank"
+        name="leaveBlank"
         type="text"
         tabIndex={-1}
         autoComplete="off"
+        aria-hidden="true"
         value={value}
         onChange={event => onChange(event.target.value)}
       />
@@ -88,7 +89,7 @@ function SignupClosed() {
 export default function RegisterPage() {
   const [formError, setFormError] = useState<string | null>(null)
   const [verificationSentTo, setVerificationSentTo] = useState<string | null>(null)
-  const [website, setWebsite] = useState('')
+  const [leaveBlank, setLeaveBlank] = useState('')
   // A fresh signed form timestamp for every visit: the API refuses a submission sooner than a
   // person could fill the form, or long after it was opened.
   const { data: settingsData, refetch: refetchSettings } = useQuery(SignupSettings, {
@@ -175,7 +176,7 @@ export default function RegisterPage() {
             organizationName, // Created when the account verifies its email
             captchaToken,
             formToken,
-            website: website || undefined,
+            leaveBlank: leaveBlank || undefined,
           },
         },
       })
@@ -246,7 +247,7 @@ export default function RegisterPage() {
           </div>
         )}
         <Form id="register-form" theme={formTheme} fields={fields} submit={processRegister} />
-        <HoneypotField value={website} onChange={setWebsite} />
+        <HoneypotField value={leaveBlank} onChange={setLeaveBlank} />
         <TurnstileWidget key={captchaKey} onToken={setCaptchaToken} />
         <p className="text-xs text-center text-zinc-500">
           By creating an account, you agree to our{' '}

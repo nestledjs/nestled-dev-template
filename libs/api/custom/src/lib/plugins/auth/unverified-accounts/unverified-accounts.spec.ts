@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common'
 import {
   UnverifiedAccountCleanupService,
   msUntilNextRun,
@@ -26,12 +27,13 @@ const settings = {
 }
 
 describe('unverifiedAccountWhere', () => {
-  it('selects only never-verified, never-signed-in, password accounts created before the cutoff', () => {
+  it('selects only never-verified, never-signed-in, session-less password accounts created before the cutoff', () => {
     const cutoff = new Date('2026-11-06T00:00:00Z')
     expect(unverifiedAccountWhere(cutoff, settings)).toEqual({
       accountVerifiedAt: null,
       emailValidated: false,
       lastSuccessfulLogin: null,
+      activeSessions: { none: {} },
       isSuperAdmin: false,
       createdAt: { lt: cutoff },
       oAuthAccounts: { none: {} },
@@ -93,6 +95,9 @@ describe('runUnverifiedAccountCleanup', () => {
       deleted: 0,
       deactivated: 0,
       kept: 0,
+      // Listed for the owner to review, as the backfill lists its candidates.
+      toDelete: [expect.objectContaining({ id: 'old', email: null })],
+      toDeactivate: [expect.objectContaining({ id: 'week' })],
     })
     expect(db.$transaction).not.toHaveBeenCalled()
     expect(db.user.updateMany).not.toHaveBeenCalled()
@@ -114,6 +119,37 @@ describe('runUnverifiedAccountCleanup', () => {
     expect(deactivate.where.id.in).toEqual(['week', 'old'])
     expect(deactivate.where).toMatchObject({ isActive: true, accountVerifiedAt: null })
     expect(deactivate.data).toEqual({ isActive: false, deactivatedAt: now })
+  })
+
+  it('neither deletes nor deactivates an account whose organization holds data', async () => {
+    const db: any = cleanupDb(rows)
+    db.organizationMember.findMany = jest.fn(async ({ where, select }: any) =>
+      select.organization
+        ? []
+        : where.userId.in.map((userId: string) => ({ userId, organizationId: `org-${userId}` })),
+    )
+    db.organizationMember.groupBy = jest.fn(async () => [])
+    db.$queryRaw = jest.fn(async (query: { sql: string }) =>
+      query.sql.includes('information_schema') ? [{ table_name: 'Project' }] : [{ found: true }],
+    )
+    db.user.updateMany = jest.fn(async ({ where }: any) =>
+      where.id?.in ? { count: where.id.in.length } : { count: 1 },
+    )
+    db.$transaction = jest.fn(async (work: any) => work(db))
+    resetOrganizationTableCache()
+
+    const dryRun = await runUnverifiedAccountCleanup(db, settings, { dryRun: true, now })
+    expect(dryRun).toMatchObject({ toDelete: [], toDeactivate: [], deleteCandidates: 0 })
+
+    const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: false, now })
+
+    expect(result).toMatchObject({ deleted: 0, kept: 0, deactivated: 0 })
+    expect(db.$transaction).not.toHaveBeenCalled()
+    const deactivations = db.user.updateMany.mock.calls.filter(
+      ([call]: any) => call.data?.isActive === false,
+    )
+    expect(deactivations).toEqual([])
+    resetOrganizationTableCache()
   })
 })
 
@@ -172,6 +208,17 @@ describe('applyGrandfather', () => {
   })
 })
 
+/** A ConfigService stand-in: the cleanup settings, and REQUIRE_EMAIL_VERIFICATION. */
+function cleanupConfig(cleanup: unknown, requireEmailVerification?: boolean) {
+  return {
+    get: jest.fn((key: string) => {
+      if (key === 'unverifiedAccountCleanup') return cleanup
+      if (key === 'signupProtection.requireEmailVerification') return requireEmailVerification
+      return undefined
+    }),
+  }
+}
+
 describe('UnverifiedAccountCleanupService', () => {
   it('does nothing unless UNVERIFIED_ACCOUNT_CLEANUP_ENABLED is on', async () => {
     const data = { user: { findMany: jest.fn() } }
@@ -197,7 +244,7 @@ describe('UnverifiedAccountCleanupService', () => {
     }
     const service = new UnverifiedAccountCleanupService(
       data as any,
-      { get: () => ({ ...settings, enabled: true }) } as any,
+      cleanupConfig({ ...settings, enabled: true }, true) as any,
     )
 
     const result = await service.runScheduled()
@@ -209,6 +256,28 @@ describe('UnverifiedAccountCleanupService', () => {
       }),
     )
   })
+
+  it.each([
+    ['turned off', false],
+    ['not set (the default)', undefined],
+  ])(
+    'refuses to run, with a warning, while REQUIRE_EMAIL_VERIFICATION is %s',
+    async (_case, required) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+      const data = { user: { findMany: jest.fn(), updateMany: jest.fn() } }
+      const service = new UnverifiedAccountCleanupService(
+        data as any,
+        cleanupConfig({ ...settings, enabled: true }, required) as any,
+      )
+
+      expect(await service.runScheduled()).toBeNull()
+
+      expect(data.user.findMany).not.toHaveBeenCalled()
+      expect(data.user.updateMany).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('REQUIRE_EMAIL_VERIFICATION'))
+      warn.mockRestore()
+    },
+  )
 })
 
 describe('cleanup schedule', () => {
@@ -228,12 +297,25 @@ describe('cleanup schedule', () => {
 
     const enabled = new UnverifiedAccountCleanupService(
       {} as any,
-      { get: () => ({ ...settings, enabled: true }) } as any,
+      cleanupConfig({ ...settings, enabled: true }, true) as any,
     )
     enabled.onApplicationBootstrap()
     expect(jest.getTimerCount()).toBe(1)
     enabled.onApplicationShutdown()
     expect(jest.getTimerCount()).toBe(0)
+  })
+
+  it('sets no timer when enabled without REQUIRE_EMAIL_VERIFICATION', () => {
+    jest.useFakeTimers()
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+    const service = new UnverifiedAccountCleanupService(
+      {} as any,
+      cleanupConfig({ ...settings, enabled: true }) as any,
+    )
+    service.onApplicationBootstrap()
+    expect(jest.getTimerCount()).toBe(0)
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })
 
