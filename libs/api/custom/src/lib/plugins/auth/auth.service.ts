@@ -156,9 +156,9 @@ export class AuthService {
     private readonly throttlerStorage: ThrottlerStorage = new ThrottlerStorageService(),
   ) {}
 
-  /** REQUIRE_EMAIL_VERIFICATION: on unless the installation turned it off. */
+  /** REQUIRE_EMAIL_VERIFICATION: off unless the installation turned it on. */
   isEmailVerificationRequired(): boolean {
-    return this.config.get<boolean>('signupProtection.requireEmailVerification') ?? true
+    return this.config.get<boolean>('signupProtection.requireEmailVerification') ?? false
   }
 
   /** PUBLIC_SIGNUP_ENABLED (or its older alias): on unless the installation turned it off. */
@@ -328,12 +328,13 @@ export class AuthService {
   }
 
   /**
-   * Public signup. With REQUIRE_EMAIL_VERIFICATION on (the default) it creates the account and mails
+   * Public signup. With REQUIRE_EMAIL_VERIFICATION on (off by default) it creates the account and mails
    * the verification link, and nothing else: no organization, no roles, no session. The account
    * works once the link is followed (verifyEmail creates its organization then), so a bot that gets
    * past the gate is left with an account it cannot use, which the cleanup job later removes.
    *
-   * With it off, the account is signed in at once and its organization created now, as before.
+   * With it off (the default), the account is signed in at once and its organization created now,
+   * as before; the verification email is still sent and can be followed later.
    */
   async register(payload: RegisterInput, sessionInfo?: SessionInfo): Promise<UserToken> {
     // Normalize once and reuse. ValidationPipe guarantees a non-empty email by the time we get

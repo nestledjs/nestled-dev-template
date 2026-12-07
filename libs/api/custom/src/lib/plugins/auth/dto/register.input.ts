@@ -80,7 +80,8 @@ export class RegisterInput {
   formToken?: string
 
   // Honeypot: the web form hides this field from people, so it is always empty for them. Bots that
-  // fill every field fill it in. Validated loosely on purpose: a bot must not get a validation
+  // fill every field fill it in. Named so no password manager or browser autofill heuristic
+  // matches it (a field called `website` or `url` gets autofilled, trapping real people). Validated loosely on purpose: a bot must not get a validation
   // error that tells it which field it tripped.
   @Field({
     nullable: true,
@@ -89,5 +90,5 @@ export class RegisterInput {
   @IsOptional()
   @IsString()
   @MaxLength(2048)
-  website?: string
+  leaveBlank?: string
 }

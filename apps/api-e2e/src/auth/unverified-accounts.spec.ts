@@ -14,7 +14,11 @@ import { sql, testDatabaseUrl } from '../support/test-db'
 const workspaceRoot = resolve(__dirname, '../../../..')
 const EXCLUDED_DOMAIN = 'agents.example.com'
 
-function runScript(script: string, args: string[] = []): string {
+function runScript(
+  script: string,
+  args: string[] = [],
+  env: Record<string, string> = { REQUIRE_EMAIL_VERIFICATION: 'true' },
+): string {
   return execFileSync(
     'pnpm',
     ['exec', 'tsx', '--tsconfig', 'scripts/tsconfig.json', `scripts/${script}`, ...args],
@@ -24,6 +28,7 @@ function runScript(script: string, args: string[] = []): string {
         ...process.env,
         DATABASE_URL: testDatabaseUrl,
         CLEANUP_EXCLUDED_EMAIL_DOMAINS: EXCLUDED_DOMAIN,
+        ...env,
       },
       encoding: 'utf8',
       timeout: 120_000,
@@ -174,13 +179,40 @@ describe('unverified-account cleanup', () => {
     sql(`UPDATE "User" SET "accountVerifiedAt" = now() - interval '40 days' WHERE id = :'id'`, {
       id: verified.id,
     })
-    // An old unverified account whose organization holds data: deactivated, never deleted.
+    // An old unverified account whose organization holds data: neither deleted nor deactivated.
     const holdsData = await legacyAccount(40)
     addInvite(organizationOf(holdsData.id), holdsData.id, `${randomUUID()}@example.org`, 'PENDING')
+    sql(`DELETE FROM "UserSession" WHERE "userId" = :'id'`, { id: holdsData.id })
+    // Signed in by register (a session, no lastSuccessfulLogin), never verified, no data: kept.
+    const sessionOnly = await legacyAccount(40)
 
-    const before = [old, week, fresh, agent, signedIn, provider, invited, verified.id, holdsData.id]
+    const before = [
+      old,
+      week,
+      fresh,
+      agent,
+      signedIn,
+      provider,
+      invited,
+      verified.id,
+      holdsData.id,
+      sessionOnly.id,
+    ]
     const dryRun = runScript('cleanup-unverified-accounts.ts')
     expect(dryRun).toContain('Dry run: nothing changed')
+    // The dry run lists the accounts, for the owner to review.
+    expect(dryRun).toContain(old)
+    expect(dryRun).toContain(week)
+    expect(dryRun).not.toContain(holdsData.id)
+    expect(dryRun).not.toContain(sessionOnly.id)
+    for (const id of before) expect(userState(id)).toBe('active')
+
+    // Refused while verification is optional: real users who never clicked the link would match.
+    expect(() =>
+      runScript('cleanup-unverified-accounts.ts', ['--apply'], {
+        REQUIRE_EMAIL_VERIFICATION: 'false',
+      }),
+    ).toThrow()
     for (const id of before) expect(userState(id)).toBe('active')
 
     const applied = runScript('cleanup-unverified-accounts.ts', ['--apply'])
@@ -188,8 +220,16 @@ describe('unverified-account cleanup', () => {
 
     expect(userState(old)).toBe('deleted')
     expect(userState(week)).toBe('deactivated')
-    expect(userState(holdsData.id)).toBe('deactivated')
-    for (const id of [fresh, agent, signedIn, provider, invited, verified.id]) {
+    for (const id of [
+      fresh,
+      agent,
+      signedIn,
+      provider,
+      invited,
+      verified.id,
+      holdsData.id,
+      sessionOnly.id,
+    ]) {
       expect(userState(id)).toBe('active')
     }
   }, 300_000)

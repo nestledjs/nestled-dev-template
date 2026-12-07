@@ -34,6 +34,8 @@ describe('signup hardening settings', () => {
     'CLEANUP_EXCLUDED_EMAIL_DOMAINS',
     'LOGIN_THROTTLE_LIMIT',
     'LOGIN_THROTTLE_TTL',
+    'LOGIN_THROTTLE_ENABLED',
+    'SIGNUP_FORM_TRAP_ENABLED',
   ]
 
   beforeEach(() => {
@@ -45,9 +47,9 @@ describe('signup hardening settings', () => {
     Object.assign(process.env, ENV)
   })
 
-  it('requires verification, keeps the cleanup off, and limits logins to 10 per 15 minutes by default', () => {
+  it('leaves verification optional, keeps the cleanup off, and limits logins to 10 per 15 minutes by default', () => {
     const config = configuration()
-    expect(config.signupProtection.requireEmailVerification).toBe(true)
+    expect(config.signupProtection.requireEmailVerification).toBe(false)
     expect(config.signupProtection.loginThrottle).toMatchObject({ ttlSeconds: 900, limit: 10 })
     expect(config.unverifiedAccountCleanup).toEqual({
       enabled: false,
@@ -55,6 +57,53 @@ describe('signup hardening settings', () => {
       deleteDays: 30,
       excludedEmailDomains: [],
     })
+  })
+
+  it('requires verification when REQUIRE_EMAIL_VERIFICATION=true', () => {
+    process.env['REQUIRE_EMAIL_VERIFICATION'] = 'true'
+    expect(configuration().signupProtection.requireEmailVerification).toBe(true)
+  })
+
+  it.each([
+    ['true', true],
+    ['TRUE', true],
+    ['1', true],
+    ['Yes', true],
+    [' yes ', true],
+    ['false', false],
+    ['0', false],
+    ['NO', false],
+  ])('reads %p as %p', (value, expected) => {
+    for (const key of [
+      'REQUIRE_EMAIL_VERIFICATION',
+      'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
+      'LOGIN_THROTTLE_ENABLED',
+      'SIGNUP_FORM_TRAP_ENABLED',
+    ]) {
+      process.env[key] = value
+    }
+    const config = configuration()
+    expect(config.signupProtection.requireEmailVerification).toBe(expected)
+    expect(config.unverifiedAccountCleanup.enabled).toBe(expected)
+    expect(config.signupProtection.loginThrottle.enabled).toBe(expected)
+    expect(config.signupProtection.formTrap.enabled).toBe(expected)
+  })
+
+  it.each([
+    'REQUIRE_EMAIL_VERIFICATION',
+    'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
+    'LOGIN_THROTTLE_ENABLED',
+    'SIGNUP_FORM_TRAP_ENABLED',
+  ])('refuses to start on an unrecognised %s', key => {
+    process.env[key] = 'ture'
+    expect(() => configuration()).toThrow(new RegExp(`${key} must be true/false, 1/0 or yes/no`))
+  })
+
+  it('refuses an unrecognised PUBLIC_SIGNUP_ENABLED', () => {
+    expect(() => publicSignupEnabled({ PUBLIC_SIGNUP_ENABLED: 'enabled' })).toThrow(
+      /PUBLIC_SIGNUP_ENABLED/,
+    )
+    expect(publicSignupEnabled({ PUBLIC_SIGNUP_ENABLED: 'no' })).toBe(false)
   })
 
   it('reads the excluded domains as a trimmed, lower-cased list', () => {

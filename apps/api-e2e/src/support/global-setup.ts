@@ -224,6 +224,10 @@ module.exports = async function globalSetup() {
   // one address) and the register form traps (the suite registers without a signed form token).
   process.env.LOGIN_THROTTLE_ENABLED = 'false'
   process.env.SIGNUP_FORM_TRAP_ENABLED = 'false'
+  // REQUIRE_EMAIL_VERIFICATION is off by default; the suite covers the enforced flow (no session
+  // before the link, the guard on sessions, API tokens and MCP), so it runs with it on. Forced, like
+  // the keys above, so a stray value in a dev shell cannot change what the suite tests.
+  process.env.REQUIRE_EMAIL_VERIFICATION = 'true'
 
   // Always use the test database (TEST_DATABASE_URL, or what scripts/test-db.sh resolves from .env)
   process.env.DATABASE_URL = testDatabaseUrl

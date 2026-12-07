@@ -1,30 +1,53 @@
 id: 2026-12-06-signup-hardening
 title: >-
-  Signup hardening: email verification before an account works, provider-signup checks, login rate
-  limit in Redis, public-signup switch, register bot traps, abandoned-signup cleanup
+  Signup hardening: optional email verification before an account works (off by default),
+  provider-signup checks, login rate limit in Redis, public-signup switch, register bot traps,
+  abandoned-signup cleanup
 priority: high
 area: auth
 type: security
 delivery: code-patch
 
 intent: >
-  ROLLOUT ORDER, per app. Do not deploy the new API before steps 1-4:
-    1. Apply the migration (`pnpm prisma:deploy` against the app's database) while the
-       current API keeps serving. It is additive (two nullable columns, an enum value, a trigger)
-       and the running code ignores it. The backfill reads the new column, so it cannot run before.
+  ROLLOUT, per app.
+
+  Deploying this release changes no login behaviour and needs no backfill first:
+  REQUIRE_EMAIL_VERIFICATION defaults to false. Registration still signs the new account in at
+  once and creates its organization; the verification email is still sent and can be followed
+  later; every existing account keeps working whether or not it ever verified. The migration
+  (`pnpm prisma:deploy`) is additive (two nullable columns, an enum value, a trigger) and safe to
+  apply before or with the deploy.
+
+  Active by default from this release, whatever the verification setting: the register honeypot and
+  minimum time-to-submit, the per-IP limit on login and forgot-password, the Redis-backed rate-limit
+  counters, the provider-signup email checks (disposable domains, MX) and per-IP throttle,
+  PUBLIC_SIGNUP_ENABLED, and the e2e/test-environment guards.
+
+  ONLY BEFORE an app sets REQUIRE_EMAIL_VERIFICATION=true, in this order:
+    1. Apply the migration if it is not already applied. The backfill reads the column it adds.
     2. Run the grandfather backfill as a DRY RUN against the app's database:
        `pnpm accounts:backfill-verified`. It lists every account it would mark verified (id,
        address, created, last sign-in, reason) and changes nothing.
     3. The owner reviews that list.
     4. Apply it: `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also
        record the primary address as verified).
-    5. Deploy. REQUIRE_EMAIL_VERIFICATION defaults to true; until step 4 has run, every existing
-       account that never verified an email is held at the "verify your email" screen.
-    6. Later, once the backfill has run and the app has been live for a while, preview the cleanup
-       (`pnpm accounts:cleanup-unverified`, counts only) and then turn on the daily job with
-       UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. It is off by default.
+    5. Set REQUIRE_EMAIL_VERIFICATION=true and deploy. Any existing account that never verified an
+       email and was not backfilled is then held at the "verify your email" screen.
   Set CLEANUP_EXCLUDED_EMAIL_DOMAINS before step 2 if the app has service or agent identities (see
   the agent hints).
+
+  THE CLEANUP JOB (UNVERIFIED_ACCOUNT_CLEANUP_ENABLED, still default off) belongs only alongside
+  required verification. With verification optional, a real user who signed up, used the app from
+  the session register gave them, and never clicked the link looks like an abandoned signup
+  (register does not set `lastSuccessfulLogin`). So the job refuses to run, with a logged warning,
+  unless REQUIRE_EMAIL_VERIFICATION is true as well, and the script refuses `--apply` the same way.
+  Once verification is required and has been live for a while, preview it
+  (`pnpm accounts:cleanup-unverified`, a dry run that lists the accounts) and then enable it.
+
+  Boolean switches added here (PUBLIC_SIGNUP_ENABLED / PUBLIC_REGISTRATION_ENABLED,
+  REQUIRE_EMAIL_VERIFICATION, LOGIN_THROTTLE_ENABLED, SIGNUP_FORM_TRAP_ENABLED,
+  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED) accept true/false, 1/0 or yes/no in any case; anything else
+  stops the API at startup rather than being read as false.
 
   1. Verification before the account works. New column `User.accountVerifiedAt` (migration
   20261206120000_account_verified_at; set once, never cleared). It is the gate, not
@@ -35,7 +58,8 @@ intent: >
   organization a password signup asked for. New FailureReason `EMAIL_NOT_VERIFIED`.
   - `AuthService.register`: public-signup switch, then the form traps, then `assertSignupAllowed`
     (unchanged, still first among the real checks), then create the user and send the verification
-    email. With REQUIRE_EMAIL_VERIFICATION it creates no organization, roles or membership and no
+    email. With REQUIRE_EMAIL_VERIFICATION off (the default) it then creates the organization and
+    signs the account in, as before, and returns `status: SIGNED_IN`. With it on, it creates no organization, roles or membership and no
     session, writes a `USER_SIGNUP_PENDING_VERIFICATION` audit row, and returns
     `{ status: VERIFICATION_REQUIRED, email, token: null, user: null }`. The resolver sets the cookie
     only when a token is returned. `UserToken` gained `status: AuthStatus` (SIGNED_IN,
@@ -53,8 +77,11 @@ intent: >
     (EMAIL_NOT_VERIFIED), resends the verification link (at most once per 15 minutes per account,
     through the throttler storage) and throws a 403 with `extensions.code = EMAIL_NOT_VERIFIED`. No
     session, no 2FA challenge.
-  - Existing sessions, API tokens and MCP: `JwtStrategy.authenticateAsync` wraps passport's
-    per-request `success`, so every guard built on `AuthGuard('jwt')` (GqlAuthGuard,
+  - Existing sessions, API tokens and MCP (all of this is a no-op while REQUIRE_EMAIL_VERIFICATION
+    is off): `JwtStrategy.authenticateAsync` reads the guard's allow flag into a local and wraps
+    passport's per-call `success`, so the check applies to that call only (never a flag stored on
+    the request: every field of one GraphQL document shares it, so a stored allowance would let
+    `mutation { resendMyVerificationEmail otherMutation }` run the second field), and every guard built on `AuthGuard('jwt')` (GqlAuthGuard,
     GqlAuthAdminGuard, the organization-scoped guard, REST controllers) refuses an unverified
     account with EMAIL_NOT_VERIFIED, on the session path and the API-token path alike, unless the
     operation is marked `@AllowUnverifiedEmail()` (libs/api/utils/src/lib/guards/email-verification.ts,
@@ -87,16 +114,19 @@ intent: >
   `email_not_accepted` or `too_many_attempts`.
 
   3. Abandoned-signup cleanup. libs/api/custom/src/lib/plugins/auth/unverified-accounts/ holds the
-  logic, shared by the daily job (`UnverifiedAccountCleanupService`, `@Cron` 03:00) and the two
-  scripts. Candidates: `accountVerifiedAt` and `emailValidated` unset, `lastSuccessfulLogin` null,
-  not a super admin, no OAuthAccount, no platform role, no ACCEPTED invite for their address, not a
+  logic, shared by the daily job (`UnverifiedAccountCleanupService`, a self-scheduling timer at
+  03:00 server time) and the two scripts. The job and `--apply` run only with
+  REQUIRE_EMAIL_VERIFICATION=true (see ROLLOUT). Candidates: `accountVerifiedAt` and
+  `emailValidated` unset, `lastSuccessfulLogin` null, no UserSession row ever, not a super admin, no OAuthAccount, no platform role, no ACCEPTED invite for their address, not a
   member of an organization with another member, not in CLEANUP_EXCLUDED_EMAIL_DOMAINS, not matched
   by `protectedAccountConditions()`. Deactivated (`isActive=false`, `deactivatedAt`) after
   UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7); deleted after UNVERIFIED_ACCOUNT_DELETE_DAYS (30), one
   transaction per account that re-checks the criteria under a row lock, deletes the account's auth
   records and any organization it alone belongs to that holds no rows beyond its roles, membership
   and audit rows (every table with an `organizationId` column is checked, product tables
-  included); an account that still holds data, or that some other table refers to, is kept. One
+  included); an account that still holds data, or that some other table refers to, is kept. An
+  account whose organization holds data is never deactivated either. The dry run lists the
+  accounts it would deactivate and delete (id, address, created) for the owner to review. One
   AuditLog row per run (`UNVERIFIED_ACCOUNTS_CLEANED`, attributed to the oldest active super admin,
   since AuditLog.userId is required). The service schedules itself with a timer (03:00 server
   time, only when enabled at startup); no scheduler module or dependency. The grandfather
@@ -118,7 +148,9 @@ intent: >
   shows an "invitation only" page at /register. Invitations always work.
 
   7. Register bot traps (signup-form-trap.service.ts). `signupSettings.formToken` is
-  `<ms>.<HMAC-SHA256(JWT_SECRET)>`; `register` takes it as `formToken` with the honeypot `website`.
+  `<ms>.<HMAC-SHA256(JWT_SECRET)>`; `register` takes it as `formToken` with the honeypot
+  `leaveBlank` (named so no browser or password-manager autofill heuristic fills it; the web field
+  is off-screen, `autocomplete="off"`, `tabindex=-1`, `aria-hidden`).
   A filled honeypot, a missing or forged token, one younger than SIGNUP_FORM_MIN_SECONDS (3) or
   older than SIGNUP_FORM_MAX_AGE_SECONDS (3600) gets exactly the VERIFICATION_REQUIRED answer and
   creates nothing. Off under NODE_ENV=test (SIGNUP_FORM_TRAP_ENABLED).
@@ -130,7 +162,7 @@ intent: >
   and
   "accounts:cleanup-unverified": "tsx --tsconfig scripts/tsconfig.json scripts/cleanup-unverified-accounts.ts".
   New env vars (all optional; documented in .env.example): PUBLIC_SIGNUP_ENABLED (true),
-  REQUIRE_EMAIL_VERIFICATION (true), LOGIN_THROTTLE_ENABLED (true outside tests),
+  REQUIRE_EMAIL_VERIFICATION (false), LOGIN_THROTTLE_ENABLED (true outside tests),
   LOGIN_THROTTLE_TTL (900), LOGIN_THROTTLE_LIMIT (10), SIGNUP_FORM_TRAP_ENABLED (true outside
   tests), SIGNUP_FORM_MIN_SECONDS (3), SIGNUP_FORM_MAX_AGE_SECONDS (3600),
   UNVERIFIED_ACCOUNT_CLEANUP_ENABLED (false), UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7),
@@ -171,8 +203,11 @@ affectedPaths:
   - apps/web/tests/**
   - apps/api-e2e/src/auth/**
   - apps/api-e2e/src/support/test-helpers.ts
+  - apps/api-e2e/src/support/global-setup.ts
   - libs/shared/sdk/src/graphql/auth/auth-fragments.graphql
   - libs/shared/sdk/src/graphql/auth/auth-queries.graphql
+  - libs/shared/sdk/src/generated/graphql.ts
+  - api-schema.graphql
   - libs/api/core/data-access/src/lib/database-ssl.ts
   - libs/api/core/data-access/src/lib/database-ssl.spec.ts
   - libs/api/core/data-access/src/lib/api-core-data-access.service.ts
@@ -205,21 +240,21 @@ verification:
 
 agentHints:
   - >-
-    Apply the migration first (it is additive and safe under the running API), then run the
-    backfill dry run against the app's real database and give the owner the list BEFORE the
-    release that carries this note is deployed. The scripts connect the way the API does
-    (DATABASE_URL, with DATABASE_SSL honored). Never pass --apply without the owner's review.
-    If the owner wants more time, the app can deploy with REQUIRE_EMAIL_VERIFICATION=false (no
-    behavior change for existing users; new signups still get their organization at once) and turn
-    it on after the backfill.
+    The release deploys with verification optional (REQUIRE_EMAIL_VERIFICATION unset): no
+    backfill is needed to ship it. Only when the owner wants verification required: apply the
+    migration, run the backfill dry run against the app's real database, give the owner the list,
+    apply it after their review, and only then set REQUIRE_EMAIL_VERIFICATION=true. The scripts
+    connect the way the API does (DATABASE_URL, with DATABASE_SSL honored). Never pass --apply
+    without the owner's review. Do not enable UNVERIFIED_ACCOUNT_CLEANUP_ENABLED unless
+    verification is required; the job refuses to run otherwise.
   - >-
     Service and agent identities: if the app has accounts that are not people (an agent or service
     domain, a flag such as `isAgent`), set CLEANUP_EXCLUDED_EMAIL_DOMAINS to their domains, and add a
     condition for any such flag to `protectedAccountConditions()` in
     unverified-accounts/unverified-accounts.ts, before running either script or enabling the job.
     Confirm with the dry runs that none of them is listed. If those identities authenticate with
-    API tokens and are not verified, mark them verified (or set REQUIRE_EMAIL_VERIFICATION=false)
-    before deploying, or their tokens stop working.
+    API tokens and are not verified, mark them verified before setting
+    REQUIRE_EMAIL_VERIFICATION=true, or their tokens stop working.
   - >-
     An app that already has its own public-signup switch: map it onto PUBLIC_SIGNUP_ENABLED and
     remove the local one. If the app's own switch defaulted to OFF and the deployment never set it,
@@ -251,7 +286,9 @@ agentHints:
     gets shared counts only when they share that Redis. Check TRUST_PROXY_HOPS is set for the
     app's proxy (1 on Railway), or every visitor shares one login bucket.
   - >-
-    The e2e helpers now register, read the verification token from the database, verify, and log in
+    The e2e suite runs with REQUIRE_EMAIL_VERIFICATION=true (forced in
+    apps/api-e2e/src/support/global-setup.ts) so it covers the enforced flow, and its helpers
+    register, read the verification token from the database, verify, and log in
     (apps/api-e2e/src/support/test-helpers.ts). Port that to any app-specific e2e helper that
     expected `register` to return a session.
   - >-
