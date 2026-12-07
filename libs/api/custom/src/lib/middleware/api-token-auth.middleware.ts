@@ -34,9 +34,9 @@ export class ApiTokenAuthMiddleware implements NestMiddleware {
     @Optional() private readonly config?: ConfigService,
   ) {}
 
-  /** REQUIRE_EMAIL_VERIFICATION, read the way AuthService reads it: on unless turned off. */
+  /** REQUIRE_EMAIL_VERIFICATION, read the way AuthService reads it: off unless turned on. */
   private emailVerificationRequired(): boolean {
-    return this.config?.get<boolean>('signupProtection.requireEmailVerification') ?? true
+    return this.config?.get<boolean>('signupProtection.requireEmailVerification') ?? false
   }
 
   async use(req: Request, res: Response, next: NextFunction) {

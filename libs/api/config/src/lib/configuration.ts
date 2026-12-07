@@ -20,6 +20,28 @@ const envBool = (value: string | undefined, fallback: boolean): boolean => {
   return trimmed === 'true' || trimmed === '1'
 }
 
+const FLAG_VALUES: Record<string, boolean> = {
+  true: true,
+  '1': true,
+  yes: true,
+  false: false,
+  '0': false,
+  no: false,
+}
+
+// Parse a signup-hardening switch strictly: true/false, 1/0 or yes/no, in any case. Unset or empty
+// falls back to the default. Anything else throws, so the API fails at startup instead of reading
+// a typo (`REQUIRE_EMAIL_VERIFICATION=ture`) as "off".
+export const envFlag = (name: string, value: string | undefined, fallback: boolean): boolean => {
+  const trimmed = value?.trim().toLowerCase() ?? ''
+  if (trimmed.length === 0) return fallback
+  const parsed = FLAG_VALUES[trimmed]
+  if (parsed === undefined) {
+    throw new Error(`${name} must be true/false, 1/0 or yes/no; got "${value}"`)
+  }
+  return parsed
+}
+
 // Parse a non-negative integer env var, falling back on anything unparseable. Plain
 // `Number.parseInt` yields NaN for a typo'd value, and NaN survives `??`, so a fat-fingered
 // TRUST_PROXY_HOPS would otherwise reach `app.set('trust proxy', NaN)` and silently misconfigure
@@ -40,8 +62,8 @@ const envList = (value: string | undefined): string[] =>
 // The new name wins when both are set; unset, public signup stays on, as it always was.
 export const publicSignupEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => {
   const current = env['PUBLIC_SIGNUP_ENABLED']?.trim() ?? ''
-  if (current.length > 0) return envBool(current, true)
-  return envBool(env['PUBLIC_REGISTRATION_ENABLED'], true)
+  if (current.length > 0) return envFlag('PUBLIC_SIGNUP_ENABLED', current, true)
+  return envFlag('PUBLIC_REGISTRATION_ENABLED', env['PUBLIC_REGISTRATION_ENABLED'], true)
 }
 
 // Origin-only, self-healing API URL (see api-url.ts). configuration() reads process.env directly
@@ -231,13 +253,23 @@ export const configuration = () => ({
     blockDisposable: envBool(process.env['SIGNUP_BLOCK_DISPOSABLE'], true),
     // Off: register answers a clear error and the web hides its signup link. Invitations still work.
     publicSignupEnabled: publicSignupEnabled(),
-    // A new account gets no session, no organization and no API access until it verifies its
-    // email. Existing unverified accounts are refused too, so run the grandfather backfill first.
-    requireEmailVerification: envBool(process.env['REQUIRE_EMAIL_VERIFICATION'], true),
+    // Off by default: a new account is signed in at once and its organization created; the
+    // verification email is still sent and can be followed later. On, a new account gets no
+    // session, no organization and no API access until it verifies its email, and existing
+    // unverified accounts are refused too, so run the grandfather backfill before turning it on.
+    requireEmailVerification: envFlag(
+      'REQUIRE_EMAIL_VERIFICATION',
+      process.env['REQUIRE_EMAIL_VERIFICATION'],
+      false,
+    ),
     // Per-IP limit on login and the password-reset request, separate from the per-account lockout.
     // Off under test, like the signup throttle, so e2e suites can sign in freely.
     loginThrottle: {
-      enabled: envBool(process.env['LOGIN_THROTTLE_ENABLED'], process.env['NODE_ENV'] !== 'test'),
+      enabled: envFlag(
+        'LOGIN_THROTTLE_ENABLED',
+        process.env['LOGIN_THROTTLE_ENABLED'],
+        process.env['NODE_ENV'] !== 'test',
+      ),
       ttlSeconds: envInt(process.env['LOGIN_THROTTLE_TTL'], 900),
       limit: envInt(process.env['LOGIN_THROTTLE_LIMIT'], 10),
     },
@@ -245,7 +277,11 @@ export const configuration = () => ({
     // fails either gets the normal "check your email" answer and creates nothing. Off under test,
     // where API suites register without the form.
     formTrap: {
-      enabled: envBool(process.env['SIGNUP_FORM_TRAP_ENABLED'], process.env['NODE_ENV'] !== 'test'),
+      enabled: envFlag(
+        'SIGNUP_FORM_TRAP_ENABLED',
+        process.env['SIGNUP_FORM_TRAP_ENABLED'],
+        process.env['NODE_ENV'] !== 'test',
+      ),
       minSeconds: envInt(process.env['SIGNUP_FORM_MIN_SECONDS'], 3),
       maxAgeSeconds: envInt(process.env['SIGNUP_FORM_MAX_AGE_SECONDS'], 3600),
     },
@@ -253,7 +289,11 @@ export const configuration = () => ({
   // Abandoned signups: accounts that never verified their email and never signed in. Off until an
   // installation has run the grandfather backfill and turns it on (see .env.example).
   unverifiedAccountCleanup: {
-    enabled: envBool(process.env['UNVERIFIED_ACCOUNT_CLEANUP_ENABLED'], false),
+    enabled: envFlag(
+      'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
+      process.env['UNVERIFIED_ACCOUNT_CLEANUP_ENABLED'],
+      false,
+    ),
     deactivateDays: envInt(process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'], 7),
     deleteDays: envInt(process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'], 30),
     // Service and agent identities the backfill and the cleanup must never touch.

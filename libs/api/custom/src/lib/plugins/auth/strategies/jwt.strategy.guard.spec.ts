@@ -277,6 +277,34 @@ describe('JwtStrategy refuses unverified accounts, through AuthGuard', () => {
     expect(user).toMatchObject({ id: 'user-1' })
   })
 
+  it.each([
+    ['a session', session],
+    ['an API token', () => `Bearer ${'c'.repeat(64)}`],
+  ])(
+    'with %s, an allowed operation does not open the next one on the same request',
+    async (_case, authorization) => {
+      apiTokensService.validateApiToken.mockResolvedValue({
+        userId: 'user-1',
+        tokenId: 'api-token-1',
+        organizationId: null,
+        resource: null,
+      })
+      // One request, two operations, as two fields of one GraphQL document share `req`.
+      const { req, context: allowed } = contextFor(Handlers.prototype.me, authorization())
+      const other = {
+        ...allowed,
+        getHandler: () => Handlers.prototype.myOrganizations,
+        switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({}) }),
+      } as unknown as ExecutionContext
+
+      await expect(new GqlAuthGuard().canActivate(allowed)).resolves.toBe(true)
+      const refusal = await new GqlAuthGuard().canActivate(other).catch(error => error)
+
+      expect(refusal?.getStatus?.()).toBe(403)
+      expect(refusal.getResponse()).toMatchObject({ code: 'EMAIL_NOT_VERIFIED' })
+    },
+  )
+
   it('refuses an API token whose owner is unverified', async () => {
     apiTokensService.validateApiToken.mockResolvedValue({
       userId: 'user-1',

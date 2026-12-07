@@ -56,12 +56,12 @@ export class SignupFormTrapService {
 
   /** Why this register call looks automated, or null when it passed (or the traps are off). */
   check(
-    input: { website?: string | null; formToken?: string | null },
+    input: { leaveBlank?: string | null; formToken?: string | null },
     now: number = Date.now(),
   ): SignupTrapReason | null {
     const settings = this.settings()
     if (!settings.enabled) return null
-    if ((input.website ?? '').trim().length > 0) return 'honeypot'
+    if ((input.leaveBlank ?? '').trim().length > 0) return 'honeypot'
     if (!input.formToken) return 'missing-token'
 
     const match = TOKEN_PATTERN.exec(input.formToken)
