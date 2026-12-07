@@ -34,7 +34,10 @@ const DEFAULT_CLEANUP: CleanupConfig = {
  * in are deactivated after UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS and deleted after
  * UNVERIFIED_ACCOUNT_DELETE_DAYS (see runUnverifiedAccountCleanup for who is never touched).
  *
- * Does nothing until UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. Turn it on only after the grandfather
+ * Does nothing until UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true, and refuses to run (with a logged
+ * warning) unless REQUIRE_EMAIL_VERIFICATION=true as well: with verification optional, a real user
+ * who signed up, used the app from the register session and never clicked the link matches the
+ * cleanup (register does not set lastSuccessfulLogin). Turn it on only after the grandfather
  * backfill has run, or it would also count real users who signed up before verification was
  * required. Each run writes one AuditLog row with its counts. It schedules itself (a timer, no
  * scheduler module): daily at 03:00 server time, only when enabled at startup. Every API instance
@@ -53,7 +56,7 @@ export class UnverifiedAccountCleanupService
   ) {}
 
   onApplicationBootstrap(): void {
-    if (this.settings().enabled) this.scheduleNext()
+    if (this.mayRun(this.settings())) this.scheduleNext()
   }
 
   onApplicationShutdown(): void {
@@ -71,7 +74,7 @@ export class UnverifiedAccountCleanupService
 
   async runScheduled(): Promise<CleanupResult | null> {
     const settings = this.settings()
-    if (!settings.enabled) return null
+    if (!this.mayRun(settings)) return null
     try {
       return await this.run(settings)
     } catch (error) {
@@ -89,6 +92,8 @@ export class UnverifiedAccountCleanupService
       `Unverified account cleanup: ${result.deactivated} deactivated, ${result.deleted} deleted, ` +
         `${result.kept} kept`,
     )
+    // The audit row records counts, not the accounts' addresses.
+    const { toDelete: _toDelete, toDeactivate: _toDeactivate, ...counts } = result
 
     const actorUserId = await systemAuditActorId(this.data)
     if (actorUserId) {
@@ -98,7 +103,7 @@ export class UnverifiedAccountCleanupService
         entityType: 'System',
         action: 'UNVERIFIED_ACCOUNTS_CLEANED',
         changes: {
-          ...result,
+          ...counts,
           deactivateDays: settings.deactivateDays,
           deleteDays: settings.deleteDays,
         },
@@ -108,6 +113,22 @@ export class UnverifiedAccountCleanupService
       this.logger.warn('No active super admin to attribute the cleanup audit row to; not recorded')
     }
     return result
+  }
+
+  /**
+   * Enabled, and REQUIRE_EMAIL_VERIFICATION on. Enabled without it, the job warns and does nothing:
+   * an account only stays unverified and never-signed-in by abandoning signup when it cannot sign in
+   * until it verifies.
+   */
+  private mayRun(settings: CleanupConfig): boolean {
+    if (!settings.enabled) return false
+    if (this.config.get<boolean>('signupProtection.requireEmailVerification') === true) return true
+    this.logger.warn(
+      'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED is set but REQUIRE_EMAIL_VERIFICATION is not: the ' +
+        'unverified account cleanup will not run. With verification optional, real users who never ' +
+        'followed the verification link would match it.',
+    )
+    return false
   }
 
   private settings(): CleanupConfig {

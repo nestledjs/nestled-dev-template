@@ -18,7 +18,7 @@ describe('SignupFormTrapService', () => {
   })
 
   it.each([
-    ['honeypot', { website: 'x', formToken: 'unused' }, issuedAt + 5000],
+    ['honeypot', { leaveBlank: 'x', formToken: 'unused' }, issuedAt + 5000],
     ['missing-token', {}, issuedAt + 5000],
     ['invalid-token', { formToken: 'not-a-token' }, issuedAt + 5000],
     ['invalid-token', { formToken: `${issuedAt}.${'A'.repeat(43)}` }, issuedAt + 5000],

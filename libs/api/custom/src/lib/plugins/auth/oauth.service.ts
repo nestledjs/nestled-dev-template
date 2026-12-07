@@ -423,7 +423,7 @@ export class OAuthService {
   }
 
   private emailVerificationRequired(): boolean {
-    return this.config.get<boolean>('signupProtection.requireEmailVerification') ?? true
+    return this.config.get<boolean>('signupProtection.requireEmailVerification') ?? false
   }
 
   /** See findOrCreateUserFromOAuth: when an address match may sign in to an existing account. */

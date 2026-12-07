@@ -60,6 +60,10 @@ export type CleanupResult = {
   deactivated: number
   /** Deletion candidates left in place: they hold data, or verified or signed in meanwhile. */
   kept: number
+  /** The accounts selected for deletion, for the owner to review (the dry run prints them). */
+  toDelete: AccountSummary[]
+  /** The accounts selected for deactivation (none whose organization holds data). */
+  toDeactivate: AccountSummary[]
 }
 
 /** A Prisma condition matching an address in one of `domains` or a subdomain of one. */
@@ -84,8 +88,10 @@ export function protectedAccountExclusions(settings: MaintenanceSettings): Prism
 }
 
 /**
- * The accounts the cleanup may consider: never verified, never signed in, not a super admin, no
- * login-provider account, no platform role, created before `cutoff`, and not protected.
+ * The accounts the cleanup may consider: never verified, never signed in, never held a session,
+ * not a super admin, no login-provider account, no platform role, created before `cutoff`, and not
+ * protected. A session row counts as having signed in: register with verification optional signs
+ * the account in without setting lastSuccessfulLogin.
  */
 export function unverifiedAccountWhere(
   cutoff: Date,
@@ -95,6 +101,7 @@ export function unverifiedAccountWhere(
     accountVerifiedAt: null,
     emailValidated: false,
     lastSuccessfulLogin: null,
+    activeSessions: { none: {} },
     isSuperAdmin: false,
     createdAt: { lt: cutoff },
     oAuthAccounts: { none: {} },
@@ -296,9 +303,10 @@ async function deleteAccountRecords(tx: Tx, userId: string): Promise<void> {
  * (`isActive = false`, `deactivatedAt`), which also retires any session or token they hold. A dry run
  * counts both and changes nothing.
  *
- * Never touched: verified accounts, anyone who has ever signed in, super admins, login-provider and
- * invited accounts, members of an organization with someone else in it, excluded email domains and
- * protectedAccountConditions().
+ * Never touched: verified accounts, anyone who has ever signed in or held a session, super admins,
+ * login-provider and invited accounts, members of an organization with someone else in it, excluded
+ * email domains and protectedAccountConditions(). An account whose organization holds data is
+ * neither deleted nor deactivated.
  */
 export async function runUnverifiedAccountCleanup(
   db: Db,
@@ -309,11 +317,19 @@ export async function runUnverifiedAccountCleanup(
   const deleteCutoff = new Date(now.getTime() - settings.deleteDays * DAY_MS)
   const deactivateCutoff = new Date(now.getTime() - settings.deactivateDays * DAY_MS)
 
-  const toDelete = await findUnverifiedAccounts(db, deleteCutoff, settings)
-  const deleteIds = new Set(toDelete.map(account => account.id))
-  const toDeactivate = (
+  const deletable = await findUnverifiedAccounts(db, deleteCutoff, settings)
+  const deleteIds = new Set(deletable.map(account => account.id))
+  const deactivatable = (
     await findUnverifiedAccounts(db, deactivateCutoff, settings, { isActive: true })
   ).filter(account => !deleteIds.has(account.id))
+  // Someone used an account whose organization holds data: it is not abandoned signup debris, so
+  // it is neither deleted nor deactivated, and the dry run does not list it.
+  const holdingData = await accountsHoldingData(db, [
+    ...deleteIds,
+    ...deactivatable.map(account => account.id),
+  ])
+  const toDelete = deletable.filter(account => !holdingData.has(account.id))
+  const toDeactivate = deactivatable.filter(account => !holdingData.has(account.id))
 
   const result: CleanupResult = {
     dryRun: options.dryRun,
@@ -322,10 +338,11 @@ export async function runUnverifiedAccountCleanup(
     deleted: 0,
     deactivated: 0,
     kept: 0,
+    toDelete,
+    toDeactivate,
   }
   if (options.dryRun) return result
 
-  // An account the delete kept (its organization holds data) is still abandoned: deactivate it.
   // One account at a time: each delete is its own transaction, and a nightly pass of a few rows
   // gains nothing from holding many connections at once.
   const keptIds: string[] = []
@@ -336,7 +353,13 @@ export async function runUnverifiedAccountCleanup(
   }
   result.kept = keptIds.length
 
-  const deactivateIds = [...toDeactivate.map(account => account.id), ...keptIds]
+  // A kept account is deactivated only when it was kept for another reason (a foreign key the
+  // delete did not know about, say), never because its organization holds data.
+  const keptHoldingData = await accountsHoldingData(db, keptIds)
+  const deactivateIds = [
+    ...toDeactivate.map(account => account.id),
+    ...keptIds.filter(id => !keptHoldingData.has(id)),
+  ]
   if (deactivateIds.length > 0) {
     // The criteria again in the write, so an account that verified or signed in meanwhile is left.
     const deactivated = await db.user.updateMany({
@@ -392,6 +415,28 @@ export async function findGrandfatherCandidates(
     if (reasons.length > 0) candidates.push({ ...summarize(row), reasons })
   }
   return candidates
+}
+
+/** Among `userIds`, the accounts that belong to an organization holding data. */
+async function accountsHoldingData(db: Db, userIds: string[]): Promise<Set<string>> {
+  if (userIds.length === 0) return new Set()
+  const memberships = await db.organizationMember.findMany({
+    where: { userId: { in: userIds } },
+    select: { userId: true, organizationId: true },
+  })
+  const byUser = new Map<string, string[]>()
+  for (const membership of memberships) {
+    byUser.set(membership.userId, [
+      ...(byUser.get(membership.userId) ?? []),
+      membership.organizationId,
+    ])
+  }
+  const holding = new Set<string>()
+  for (const [userId, organizationIds] of byUser) {
+    // Sequential on purpose (typescript:S9382): a nightly pass of a few rows, one connection.
+    if (await anyOrganizationHoldsData(db, organizationIds)) holding.add(userId) // NOSONAR
+  }
+  return holding
 }
 
 /**

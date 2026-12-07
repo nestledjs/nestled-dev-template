@@ -3040,8 +3040,8 @@ describe('AuthService', () => {
 })
 
 /**
- * Signup hardening, on the defaults a production install runs with: REQUIRE_EMAIL_VERIFICATION on,
- * the register form traps on.
+ * Signup hardening with REQUIRE_EMAIL_VERIFICATION turned on explicitly (it is off by default) and
+ * the register form traps on. 'with no REQUIRE_EMAIL_VERIFICATION set' covers the default.
  */
 describe('AuthService signup hardening', () => {
   let service: AuthService
@@ -3152,7 +3152,7 @@ describe('AuthService signup hardening', () => {
   it.each([
     [
       'a filled honeypot',
-      () => ({ website: 'https://spam.example', formToken: formTokenFrom(10) }),
+      () => ({ leaveBlank: 'https://spam.example', formToken: formTokenFrom(10) }),
     ],
     ['no form token', () => ({})],
     ['a forged form token', () => ({ formToken: `${Date.now() - 10_000}.${'A'.repeat(43)}` })],
@@ -3240,5 +3240,76 @@ describe('AuthService signup hardening', () => {
     expect(
       service.emailVerificationRefusal({ accountVerifiedAt: null, isEmulating: true }),
     ).toBeNull()
+  })
+
+  describe('with no REQUIRE_EMAIL_VERIFICATION set (the default)', () => {
+    beforeEach(() => {
+      delete settings['signupProtection.requireEmailVerification']
+    })
+
+    it('register signs in at once, creates exactly one organization, and still mails the link', async () => {
+      data.organization.create.mockResolvedValue({ id: 'org-1' })
+      data.organizationMember.findFirst.mockResolvedValue(null)
+      data.permission = {
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      }
+      data.role = {
+        create: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn().mockResolvedValue({ id: 'role-owner' }),
+      }
+
+      const result = await service.register({ ...input, formToken: formTokenFrom(10) }, {
+        ipAddress: '203.0.113.7',
+      } as any)
+
+      expect(result).toMatchObject({ token: 'jwt', status: AuthStatus.SIGNED_IN })
+      expect(data.user.create).toHaveBeenCalledTimes(1)
+      expect(data.organization.create).toHaveBeenCalledTimes(1)
+      expect(data.organization.create).toHaveBeenCalledWith({ data: { name: 'New Org' } })
+      expect(data.organizationMember.create).toHaveBeenCalledTimes(1)
+      expect(data.organizationMember.create).toHaveBeenCalledWith({
+        data: { userId: 'user-new', organizationId: 'org-1', roleId: 'role-owner' },
+      })
+      expect(sessions.createSession).toHaveBeenCalledTimes(1)
+      expect(email.sendTemplate).toHaveBeenCalledWith(
+        'new.person@example.com',
+        expect.objectContaining({ templateId: 'email-verification' }),
+      )
+      expect(service.signupSettings().requireEmailVerification).toBe(false)
+    })
+
+    it('login signs in an account that has not verified its email', async () => {
+      const unverified = {
+        id: 'user-u',
+        password: 'hashed-password',
+        isActive: true,
+        lockedUntil: null,
+        failedLoginCount: 0,
+        twoFactorEnabled: false,
+        accountVerifiedAt: null,
+        emails: [{ email: 'new.person@example.com', primary: true, verified: false }],
+      }
+      ;(validatePassword as jest.Mock).mockReturnValue(true)
+      data.user.findFirst.mockResolvedValue(unverified)
+      data.user.findUnique.mockResolvedValue(unverified)
+
+      const result = await service.login(
+        { email: 'new.person@example.com', password: 'TestPassword123!' },
+        { ipAddress: '203.0.113.7' } as any,
+      )
+
+      expect(result).toMatchObject({ token: 'jwt', status: AuthStatus.SIGNED_IN })
+      expect(sessions.createSession).toHaveBeenCalledTimes(1)
+      expect(email.sendTemplate).not.toHaveBeenCalled()
+      expect(data.loginAttempt.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ success: true }) }),
+      )
+    })
+
+    it('the verification guard lets an unverified account through', () => {
+      expect(service.isEmailVerificationRequired()).toBe(false)
+      expect(service.emailVerificationRefusal({ accountVerifiedAt: null })).toBeNull()
+    })
   })
 })

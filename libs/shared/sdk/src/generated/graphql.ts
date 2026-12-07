@@ -3437,12 +3437,12 @@ export type RegisterInput = {
   firstName?: InputMaybe<Scalars['String']['input']>
   formToken?: InputMaybe<Scalars['String']['input']>
   lastName?: InputMaybe<Scalars['String']['input']>
+  /** Leave empty. Present so automated form fillers can be told apart from people. */
+  leaveBlank?: InputMaybe<Scalars['String']['input']>
   organizationName?: InputMaybe<Scalars['String']['input']>
   password: Scalars['String']['input']
   phone?: InputMaybe<Scalars['String']['input']>
   username?: InputMaybe<Scalars['String']['input']>
-  /** Leave empty. Present so automated form fillers can be told apart from people. */
-  website?: InputMaybe<Scalars['String']['input']>
 }
 
 export type RegisterWithInvitationInput = {

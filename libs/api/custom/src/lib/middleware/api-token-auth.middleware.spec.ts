@@ -164,7 +164,7 @@ describe('ApiTokenAuthMiddleware', () => {
     }
 
     it("refuses an unverified owner's token (MCP included), attaching nothing", async () => {
-      withVerification(undefined)
+      withVerification(true)
       data.user.findUnique.mockResolvedValue({ ...user, accountVerifiedAt: null })
 
       const { req, next } = await run(`Bearer ${token}`)
@@ -184,15 +184,21 @@ describe('ApiTokenAuthMiddleware', () => {
       expect(req.user).toBe(verified)
     })
 
-    it('accepts an unverified owner when verification is turned off', async () => {
-      withVerification(false)
-      const unverified = { ...user, accountVerifiedAt: null }
-      data.user.findUnique.mockResolvedValue(unverified)
+    it.each([
+      ['turned off', false],
+      ['not set (the default)', undefined],
+    ])(
+      'accepts an unverified owner (MCP included) when verification is %s',
+      async (_case, required) => {
+        withVerification(required)
+        const unverified = { ...user, accountVerifiedAt: null }
+        data.user.findUnique.mockResolvedValue(unverified)
 
-      const { req } = await run(`Bearer ${token}`)
+        const { req } = await run(`Bearer ${token}`)
 
-      expect(req.user).toBe(unverified)
-    })
+        expect(req.user).toBe(unverified)
+      },
+    )
   })
 
   it('accepts an active user explicitly marked active', async () => {

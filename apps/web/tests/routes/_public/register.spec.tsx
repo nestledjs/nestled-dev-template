@@ -670,8 +670,11 @@ describe('Register Component', () => {
       })
 
       await renderRegister()
-      const honeypot = document.querySelector<HTMLInputElement>('input[name="website"]')!
+      const honeypot = document.querySelector<HTMLInputElement>('input[name="leaveBlank"]')!
       expect(honeypot).toHaveAttribute('tabindex', '-1')
+      // Nothing autofill keys on: not `website`/`url`, and autocomplete off.
+      expect(honeypot).toHaveAttribute('autocomplete', 'off')
+      expect(honeypot).toHaveAttribute('aria-hidden', 'true')
       expect(honeypot.closest('[aria-hidden="true"]')).not.toBeNull()
 
       await fill(user)
@@ -679,7 +682,7 @@ describe('Register Component', () => {
       await user.click(screen.getByRole('button', { name: /create account/i }))
 
       await waitFor(() => expect(mockRegisterMutation).toHaveBeenCalled())
-      expect(mockRegisterMutation.mock.calls[0][0].variables.input.website).toBe(
+      expect(mockRegisterMutation.mock.calls[0][0].variables.input.leaveBlank).toBe(
         'https://spam.example',
       )
     })
