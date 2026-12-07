@@ -21,6 +21,7 @@ import {
 import { useMutation, useReadQuery, type QueryRef } from '@apollo/client/react'
 import { requireSession } from '../../session/session-middleware.server'
 import { requireUser } from '../../session/session-context'
+import { EmailCodeForm } from '../../components/email-code-form'
 
 /**
  * Every page below this layout needs a user. `requireSession` acts on the session verdict before
@@ -68,7 +69,9 @@ function primaryEmailOf(user: ReturnType<typeof useGlobalCtx>['user']): string |
 /**
  * In place of the app for a signed-in account that has not verified its email: a session from
  * before verification was required, or one whose verification was never completed. Offers a new
- * link (`resendMyVerificationEmail`, one of the few operations the API allows it) and sign-out.
+ * link (`resendMyVerificationEmail`, one of the few operations the API allows it), entry for the
+ * 6-digit code in that email (`verifyMyEmailCode`, which reloads the page into the app) and
+ * sign-out.
  */
 export function VerifyEmailRequired({ email }: Readonly<{ email?: string }>) {
   const [message, setMessage] = useState<string | null>(null)
@@ -78,7 +81,7 @@ export function VerifyEmailRequired({ email }: Readonly<{ email?: string }>) {
     setMessage(null)
     try {
       await resend()
-      setMessage('A new verification link is on its way. Please check your inbox.')
+      setMessage('A new verification email is on its way, with a link and a code.')
     } catch (error) {
       setMessage((error as Error)?.message || 'Unable to send the email. Please try again.')
     }
@@ -95,8 +98,9 @@ export function VerifyEmailRequired({ email }: Readonly<{ email?: string }>) {
               to <span className="font-semibold">{email}</span>
             </>
           ) : null}{' '}
-          to start using your account.
+          to start using your account, or enter the code from that email.
         </p>
+        <EmailCodeForm mode="signed-in" onVerified={() => globalThis.location.reload()} />
         {message && (
           <output className="block text-sm text-zinc-700 dark:text-zinc-300">{message}</output>
         )}

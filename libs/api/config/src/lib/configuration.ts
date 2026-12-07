@@ -262,6 +262,15 @@ export const configuration = () => ({
       process.env['REQUIRE_EMAIL_VERIFICATION'],
       false,
     ),
+    // Off by default. On, an account that has not verified its email (it may still use the app
+    // when REQUIRE_EMAIL_VERIFICATION is off) is refused the operations marked
+    // @RequireVerifiedEmail(): inviting teammates and creating API, MCP and admin data tokens in
+    // the template, and whatever an app marks itself (checkout, sending email, exports).
+    verifyBeforeSensitiveActions: envFlag(
+      'VERIFY_BEFORE_SENSITIVE_ACTIONS',
+      process.env['VERIFY_BEFORE_SENSITIVE_ACTIONS'],
+      false,
+    ),
     // Per-IP limit on login and the password-reset request, separate from the per-account lockout.
     // Off under test, like the signup throttle, so e2e suites can sign in freely.
     loginThrottle: {
@@ -286,8 +295,9 @@ export const configuration = () => ({
       maxAgeSeconds: envInt(process.env['SIGNUP_FORM_MAX_AGE_SECONDS'], 3600),
     },
   },
-  // Abandoned signups: accounts that never verified their email and never signed in. Off until an
-  // installation has run the grandfather backfill and turns it on (see .env.example).
+  // The unused-account sweep: accounts that never verified their email, were not used after the
+  // day they signed up, and hold no data. Off until an installation has reviewed the dry run
+  // (`pnpm accounts:cleanup-unverified`) and turns it on (see .env.example).
   unverifiedAccountCleanup: {
     enabled: envFlag(
       'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',

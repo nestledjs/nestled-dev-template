@@ -503,6 +503,8 @@ describe('AdminService', () => {
         data: {
           isActive: false,
           deactivatedAt: expect.any(Date),
+          unusedAccountDeactivatedAt: null,
+          keepAccountTokenId: null,
           // Same transaction as the session revocation: retires every token the user holds.
           authGeneration: { increment: 1 },
         },
@@ -539,6 +541,7 @@ describe('AdminService', () => {
         data: {
           isActive: true,
           deactivatedAt: null,
+          unusedAccountDeactivatedAt: null,
         },
         include: { emails: true },
       })

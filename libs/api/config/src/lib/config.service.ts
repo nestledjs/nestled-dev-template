@@ -48,6 +48,7 @@ export class ConfigService {
     blockDisposable: boolean
     publicSignupEnabled: boolean
     requireEmailVerification: boolean
+    verifyBeforeSensitiveActions: boolean
     loginThrottle: { enabled: boolean; ttlSeconds: number; limit: number }
     formTrap: { enabled: boolean; minSeconds: number; maxAgeSeconds: number }
   } {
