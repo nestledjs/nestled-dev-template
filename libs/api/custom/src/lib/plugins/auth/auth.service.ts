@@ -66,7 +66,7 @@ import {
   completeAccountVerification,
   isAwaitingEmailVerification,
 } from '../../shared/account-verification'
-import { reactivateUnusedAccount } from './unverified-accounts/unverified-accounts'
+import { deletionDate, reactivateUnusedAccount } from './unverified-accounts/unverified-accounts'
 import {
   KEEP_ACCOUNT_AUDIENCE,
   mailUnusedAccountNotice,
@@ -141,6 +141,9 @@ const EMAIL_VERIFIED_FIELDS = {
 } satisfies Prisma.UserUpdateManyMutationInput
 
 type VerificationMethod = 'link' | 'code' | 'keep-link'
+
+const ACCOUNT_PAUSED_UNUSED_MESSAGE =
+  'We paused this unused account. Enter the code we just emailed, or click the link in that email, to keep it.'
 
 const EMAIL_NOT_VERIFIED_MESSAGE =
   'Please verify your email address first. We have sent a verification link to your inbox.'
@@ -591,8 +594,12 @@ export class AuthService {
       )
     }
 
+    // The unused-account sweep's deactivation is not an admin's: it is told apart only after the
+    // password is checked (below), so a guesser learns nothing about the account.
+    const pausedUnused = !user.isActive && user.unusedAccountDeactivatedAt != null
+
     // Check if account is disabled
-    if (!user.isActive) {
+    if (!user.isActive && !pausedUnused) {
       await this.data.loginAttempt.create({
         data: {
           userId: user.id,
@@ -680,6 +687,17 @@ export class AuthService {
       },
     })
 
+    // The password is right, but the sweep paused the account: no session. A fresh keep-account
+    // email (link and code) goes out, at most once per resend window; the code or the link
+    // verifies, reactivates, and the client signs in again.
+    if (pausedUnused) {
+      await this.data.loginAttempt.create({
+        data: { userId: user.id, email, success: false, reason: 'ACCOUNT_DISABLED' },
+      })
+      await this.resendKeepAccountForSignInAttempt(user)
+      throw forbiddenWithCode(API_ERROR_CODES.ACCOUNT_PAUSED_UNUSED, ACCOUNT_PAUSED_UNUSED_MESSAGE)
+    }
+
     // The password is right, but an account that never verified its email gets no session and no
     // 2FA hand-off. Checked only after the password, so it reveals nothing to a guesser. Not a
     // successful login: lastSuccessfulLogin stays unset, which is what the cleanup job keys on.
@@ -753,6 +771,37 @@ export class AuthService {
     await this.sendWithoutRevealing(async () => {
       await this.sendVerificationEmail(account, normalizeEmail(primaryEmail), { source: 'self' })
     }, `Verification email for sign-in attempt by user ${user.id}`)
+  }
+
+  /**
+   * A correct sign-in to an account the unused-account sweep paused: mail its keep-account notice
+   * again (a new link and code; the old ones stop working), throttled like the verification resend,
+   * with the deletion date the sweep already set.
+   */
+  async resendKeepAccountForSignInAttempt(user: {
+    id: string
+    createdAt: Date
+    unusedAccountDeactivatedAt: Date | null
+  }): Promise<void> {
+    if (!user.unusedAccountDeactivatedAt) return
+    const { isBlocked } = await this.throttlerStorage.increment(
+      `verification-resend:${user.id}`,
+      VERIFICATION_RESEND_WINDOW_MS,
+      1,
+      VERIFICATION_RESEND_WINDOW_MS,
+      'verification-resend',
+    )
+    if (isBlocked) return
+    const settings = this.config.get<{ deactivateDays: number; deleteDays: number }>(
+      'unverifiedAccountCleanup',
+    ) ?? { deactivateDays: 7, deleteDays: 30 }
+    const deleteOn = deletionDate(user, user.unusedAccountDeactivatedAt, {
+      ...settings,
+    } as Parameters<typeof deletionDate>[2])
+    await this.sendWithoutRevealing(
+      () => this.sendUnusedAccountNotice(user.id, deleteOn),
+      `Keep-account email for sign-in attempt by user ${user.id}`,
+    )
   }
 
   /**

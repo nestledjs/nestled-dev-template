@@ -3236,6 +3236,73 @@ describe('AuthService signup hardening', () => {
     )
   })
 
+  describe('an account the unused-account sweep paused', () => {
+    const pausedAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000)
+    const paused = {
+      id: 'user-p',
+      password: 'hashed-password',
+      isActive: false,
+      unusedAccountDeactivatedAt: pausedAt,
+      createdAt: new Date(Date.now() - 9 * 24 * 60 * 60 * 1000),
+      lockedUntil: null,
+      failedLoginCount: 0,
+      twoFactorEnabled: false,
+      accountVerifiedAt: null,
+      emails: [{ email: 'paused@example.com', primary: true, verified: false }],
+    }
+    let notice: jest.SpyInstance
+
+    beforeEach(() => {
+      data.user.findFirst.mockResolvedValue(paused)
+      data.user.findUnique.mockResolvedValue(paused)
+      notice = jest.spyOn(service, 'sendUnusedAccountNotice').mockResolvedValue(true)
+    })
+
+    it('a correct password is refused with ACCOUNT_PAUSED_UNUSED and re-sends the keep email, throttled', async () => {
+      ;(validatePassword as jest.Mock).mockReturnValue(true)
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const refusal = await service
+          .login({ email: 'paused@example.com', password: 'TestPassword123!' }, {} as any)
+          .catch(e => e)
+        expect(refusal.getStatus()).toBe(403)
+        expect(refusal.getResponse()).toMatchObject({ code: 'ACCOUNT_PAUSED_UNUSED' })
+        expect(refusal.message).toMatch(/paused this unused account/)
+        expect(refusal.message).not.toMatch(/support|disabled/i)
+      }
+
+      expect(sessions.createSession).not.toHaveBeenCalled()
+      expect(notice).toHaveBeenCalledTimes(1)
+      // The deletion date the sweep set: 30 days after signup, as the notice was 2 days ago.
+      const [, deleteOn] = notice.mock.calls[0]
+      expect(notice.mock.calls[0][0]).toBe('user-p')
+      expect((deleteOn as Date).getTime()).toBe(paused.createdAt.getTime() + 30 * 86_400_000)
+    })
+
+    it('a wrong password reveals nothing: the generic answer, and no email', async () => {
+      ;(validatePassword as jest.Mock).mockReturnValue(false)
+      data.user.update.mockResolvedValue({ failedLoginCount: 1 })
+
+      const refusal = await service
+        .login({ email: 'paused@example.com', password: 'wrong' }, {} as any)
+        .catch(e => e)
+
+      expect(refusal.message).not.toMatch(/paused|disabled/i)
+      expect(refusal.getResponse()).not.toMatchObject({ code: 'ACCOUNT_PAUSED_UNUSED' })
+      expect(notice).not.toHaveBeenCalled()
+      expect(sessions.createSession).not.toHaveBeenCalled()
+    })
+
+    it('an admin deactivation (no sweep marker) is still "disabled"', async () => {
+      data.user.findFirst.mockResolvedValue({ ...paused, unusedAccountDeactivatedAt: null })
+
+      await expect(
+        service.login({ email: 'paused@example.com', password: 'TestPassword123!' }, {} as any),
+      ).rejects.toThrow('Account has been disabled')
+      expect(notice).not.toHaveBeenCalled()
+    })
+  })
+
   it('signs in an unverified account when verification is not required', async () => {
     settings['signupProtection.requireEmailVerification'] = false
     expect(service.emailVerificationRefusal({ accountVerifiedAt: null })).toBeNull()

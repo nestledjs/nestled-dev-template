@@ -11,6 +11,17 @@ export function usePublicSignupEnabled(): boolean {
   return data?.signupSettings?.publicSignupEnabled !== false
 }
 
+/**
+ * The API refused a correct sign-in because the unused-account sweep paused the account
+ * (ACCOUNT_PAUSED_UNUSED). It has just emailed a keep-account link and code.
+ */
+export function isAccountPausedUnusedError(error: unknown): boolean {
+  return (
+    CombinedGraphQLErrors.is(error) &&
+    error.errors.some(({ extensions }) => extensions?.code === 'ACCOUNT_PAUSED_UNUSED')
+  )
+}
+
 /** The API refused a sign-in because the account has not verified its email (EMAIL_NOT_VERIFIED). */
 export function isEmailNotVerifiedError(error: unknown): boolean {
   return (
