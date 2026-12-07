@@ -30,17 +30,17 @@ export function VerifyEmailForAction({
   }
 
   function handleVerified() {
-    revalidator.revalidate()
+    void revalidator.revalidate()
     onClose()
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 px-6">
-      <section
-        role="dialog"
+      <dialog
+        open
         aria-modal="true"
         aria-labelledby="verify-email-for-action-title"
-        className="w-full max-w-md space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-900 shadow-xl dark:border-white/10 dark:bg-zinc-900 dark:text-white"
+        className="relative m-0 w-full max-w-md space-y-5 rounded-2xl border border-zinc-200 bg-white p-6 text-zinc-900 shadow-xl dark:border-white/10 dark:bg-zinc-900 dark:text-white"
       >
         <h2 id="verify-email-for-action-title" className="text-xl font-bold">
           Verify your email to do this
@@ -74,7 +74,7 @@ export function VerifyEmailForAction({
             Not now
           </button>
         </div>
-      </section>
+      </dialog>
     </div>
   )
 }

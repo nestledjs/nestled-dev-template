@@ -79,7 +79,9 @@ function applyConfigDefaults(): void {
     abortEarly: false,
   })
   for (const [key, setting] of Object.entries(value as Record<string, unknown>)) {
-    if (process.env[key] === undefined && setting !== undefined) process.env[key] = String(setting)
+    const primitive =
+      typeof setting === 'string' || typeof setting === 'number' || typeof setting === 'boolean'
+    if (process.env[key] === undefined && primitive) process.env[key] = String(setting)
   }
 }
 
