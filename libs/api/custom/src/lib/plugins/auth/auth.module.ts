@@ -19,7 +19,11 @@ import {
   SignupFormTrapService,
   TurnstileService,
 } from './signup-protection'
-import { hasLoginThrottle } from '@nestled-template/api/utils'
+import {
+  hasLoginThrottle,
+  loginIpThrottleTracker,
+  loginThrottleTracker,
+} from '@nestled-template/api/utils'
 import { UnverifiedAccountCleanupService } from './unverified-accounts'
 import { ThrottlerModule } from '@nestjs/throttler'
 import { ConfigModule, ConfigService } from '@nestjs/config'
@@ -37,10 +41,10 @@ import { PlatformAccessControlModule } from '../access-control'
     JwtModule.register({
       secret: process.env['JWT_SECRET'],
     }),
-    // Two named throttlers. `signup` applies wherever GqlThrottlerGuard (or the MCP OAuth routes'
+    // Three named throttlers. `signup` applies wherever GqlThrottlerGuard (or the MCP OAuth routes'
     // ThrottlerGuard) is declared: register, resendVerificationEmail, forgotPassword, and the MCP
-    // client registration and authorization. `login` applies only to operations marked
-    // @LoginThrottle() (login, forgotPassword). Note for downstream: a throttler added here applies
+    // client registration and authorization. `login` (per IP and account) and `loginIp` (per IP)
+    // apply only to operations marked @LoginThrottle() (login, forgotPassword, code entry). Note for downstream: a throttler added here applies
     // to every guarded operation unless it skips them, since the guard evaluates every throttler.
     //
     // Counts live in Redis when REDIS_URL is set, so a deploy does not reset them and every
@@ -52,9 +56,17 @@ import { PlatformAccessControlModule } from '../access-control'
         const throttle = config.getOrThrow<{ enabled: boolean; ttlSeconds: number; limit: number }>(
           'signupProtection.throttle',
         )
-        const login = config.get<{ enabled: boolean; ttlSeconds: number; limit: number }>(
-          'signupProtection.loginThrottle',
-        ) ?? { enabled: false, ttlSeconds: 900, limit: 10 }
+        const login = config.get<{
+          enabled: boolean
+          ttlSeconds: number
+          limit: number
+          ipLimit: number
+        }>('signupProtection.loginThrottle') ?? {
+          enabled: false,
+          ttlSeconds: 900,
+          limit: 10,
+          ipLimit: 100,
+        }
         return {
           throttlers: [
             {
@@ -64,10 +76,20 @@ import { PlatformAccessControlModule } from '../access-control'
               skipIf: () => !throttle.enabled,
             },
             {
+              // Per client IP and account: the strict one.
               name: 'login',
               ttl: login.ttlSeconds * 1000,
               limit: login.limit,
               skipIf: context => !login.enabled || !hasLoginThrottle(context),
+              getTracker: loginThrottleTracker,
+            },
+            {
+              // Per client IP alone: loose enough for a shared address, a ceiling for a spray.
+              name: 'loginIp',
+              ttl: login.ttlSeconds * 1000,
+              limit: login.ipLimit ?? 100,
+              skipIf: context => !login.enabled || !hasLoginThrottle(context),
+              getTracker: loginIpThrottleTracker,
             },
           ],
           storage: createThrottlerStorage(),

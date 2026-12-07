@@ -1,6 +1,7 @@
 import React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { stubLocation } from '../../helpers/location'
 import { createTestRouter } from '../../helpers/createTestRouter'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Register from '../../../app/routes/_public/register'
@@ -321,6 +322,32 @@ describe('Register Component', () => {
       await waitFor(() => {
         expect(screen.getByText('Unable to register. Please try again.')).toBeInTheDocument()
       })
+    })
+
+    it('treats SIGNED_IN without a token (a silently refused submission) like a signup', async () => {
+      const user = userEvent.setup()
+      const location = stubLocation()
+      try {
+        mockRegisterMutation.mockResolvedValue({
+          data: {
+            register: { status: 'SIGNED_IN', email: 'john@example.com', token: null, user: null },
+          },
+        })
+
+        await renderRegister()
+
+        await user.type(screen.getByLabelText('First Name'), 'John')
+        await user.type(screen.getByLabelText('Last Name'), 'Doe')
+        await user.type(screen.getByLabelText('Organization Name'), 'Acme Corp')
+        await user.type(screen.getByLabelText('Email'), 'john@example.com')
+        await user.type(screen.getByLabelText('Password'), 'password123')
+        await user.click(screen.getByRole('button', { name: /create account/i }))
+
+        await waitFor(() => expect(location.assign).toHaveBeenCalledTimes(1))
+        expect(screen.queryByText('Unable to register. Please try again.')).not.toBeInTheDocument()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('should display generic error when error has no message', async () => {

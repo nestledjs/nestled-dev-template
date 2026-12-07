@@ -3,6 +3,20 @@ import { createHmac, randomInt, timingSafeEqual } from 'node:crypto'
 /** How long a mailed verification code works. The link in the same email lives longer. */
 export const EMAIL_VERIFICATION_CODE_TTL_MINUTES = 15
 
+/**
+ * How long the code in the unused-account sweep's notice works. That email is sent by a job at
+ * night, not in answer to someone waiting for it, so 15 minutes would expire before it is read.
+ */
+export const UNUSED_ACCOUNT_NOTICE_CODE_TTL_HOURS = 72
+
+/**
+ * Wrong codes allowed per account per day, across codes and resends. Past it every code, even the
+ * right one, gets the same generic refusal until the day is over: with 5 tries per code and a new
+ * code per resend, this bounds a guesser at 20 of the million codes a day.
+ */
+export const EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT = 20
+export const DAY_MS = 24 * 60 * 60 * 1000
+
 /** Wrong codes allowed against one code before it is thrown away (a new email brings a new one). */
 export const EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS = 5
 
@@ -52,6 +66,9 @@ export function verificationCodeHashesMatch(expected: string, given: string): bo
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-export function verificationCodeExpiry(now: Date = new Date()): Date {
-  return new Date(now.getTime() + EMAIL_VERIFICATION_CODE_TTL_MINUTES * 60 * 1000)
+export function verificationCodeExpiry(
+  now: Date = new Date(),
+  ttlMinutes: number = EMAIL_VERIFICATION_CODE_TTL_MINUTES,
+): Date {
+  return new Date(now.getTime() + ttlMinutes * 60 * 1000)
 }

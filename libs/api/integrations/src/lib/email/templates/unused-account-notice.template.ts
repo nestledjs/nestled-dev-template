@@ -12,7 +12,7 @@ export const unusedAccountNoticeTemplate: TemplateDefinition = {
     'Sent when an unused, unverified account is deactivated: a link to keep it, and its deletion date',
   subject: 'We deactivate unused {{appName}} accounts: click to keep yours',
   requiredVariables: ['userName', 'appName', 'keepAccountUrl', 'deletionDate'],
-  optionalVariables: ['verificationCode', 'codeExpirationMinutes', 'supportEmail'],
+  optionalVariables: ['verificationCode', 'codeExpirationHours', 'supportEmail'],
 
   htmlTemplate: `
     <!DOCTYPE html>
@@ -46,7 +46,7 @@ export const unusedAccountNoticeTemplate: TemplateDefinition = {
           </p>
 
           {{#if verificationCode}}
-          <p>You can also enter this code on the {{appName}} sign-in page{{#if codeExpirationMinutes}} within {{codeExpirationMinutes}} minutes{{/if}}:</p>
+          <p>You can also enter this code on the {{appName}} sign-in page{{#if codeExpirationHours}} within {{codeExpirationHours}} hours{{/if}}:</p>
           <p style="text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 6px; font-family: ui-monospace, Menlo, monospace;">{{verificationCode}}</p>
           {{/if}}
 
@@ -76,7 +76,7 @@ If you want to keep it, open this link. That confirms your email address and tur
 {{keepAccountUrl}}
 
 {{#if verificationCode}}
-You can also enter this code on the {{appName}} sign-in page{{#if codeExpirationMinutes}} within {{codeExpirationMinutes}} minutes{{/if}}: {{verificationCode}}
+You can also enter this code on the {{appName}} sign-in page{{#if codeExpirationHours}} within {{codeExpirationHours}} hours{{/if}}: {{verificationCode}}
 {{/if}}
 
 If you do nothing, we will delete the account and anything in it on {{deletionDate}}.

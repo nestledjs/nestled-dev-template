@@ -6,7 +6,13 @@ import {
   ThrottlerModule,
   ThrottlerStorage,
 } from '@nestjs/throttler'
-import { GqlThrottlerGuard, LoginThrottle, hasLoginThrottle } from '@nestled-template/api/utils'
+import {
+  GqlThrottlerGuard,
+  LoginThrottle,
+  hasLoginThrottle,
+  loginIpThrottleTracker,
+  loginThrottleTracker,
+} from '@nestled-template/api/utils'
 import Redis from 'ioredis'
 import {
   ResilientThrottlerStorage,
@@ -15,7 +21,8 @@ import {
 } from './resilient-throttler-storage'
 
 /**
- * The per-IP login limit (LOGIN_THROTTLE_LIMIT per LOGIN_THROTTLE_TTL, default 10 per 15 minutes)
+ * The login limits (LOGIN_THROTTLE_LIMIT per client IP and account, LOGIN_THROTTLE_IP_LIMIT per
+ * client IP, per LOGIN_THROTTLE_TTL; defaults 10 and 100 per 15 minutes)
  * through the real guard and throttler module, with its counts in "Redis": an in-process stand-in
  * for the server that runs the storage's own script logic over a Map shared by every client, as
  * a real Redis is shared by every API instance and outlives a restart.
@@ -85,6 +92,8 @@ class AuthOperations {
 }
 
 const LOGIN_LIMIT = 10
+// Smaller than the default 100 so the spec stays quick; the same mechanism.
+const LOGIN_IP_LIMIT = 25
 const LOGIN_TTL_MS = 15 * 60 * 1000
 
 async function guardWith(storage: ThrottlerStorage) {
@@ -98,6 +107,14 @@ async function guardWith(storage: ThrottlerStorage) {
             ttl: LOGIN_TTL_MS,
             limit: LOGIN_LIMIT,
             skipIf: (context: ExecutionContext) => !hasLoginThrottle(context),
+            getTracker: loginThrottleTracker,
+          },
+          {
+            name: 'loginIp',
+            ttl: LOGIN_TTL_MS,
+            limit: LOGIN_IP_LIMIT,
+            skipIf: (context: ExecutionContext) => !hasLoginThrottle(context),
+            getTracker: loginIpThrottleTracker,
           },
         ],
         storage,
@@ -109,10 +126,10 @@ async function guardWith(storage: ThrottlerStorage) {
   return { guard: moduleRef.get(GqlThrottlerGuard), close: () => moduleRef.close() }
 }
 
-function gqlContext(handler: () => unknown, ip: string): ExecutionContext {
+function gqlContext(handler: () => unknown, ip: string, email: string): ExecutionContext {
   const req = { ip, headers: {} }
   const res = { header: jest.fn(), setHeader: jest.fn() }
-  const args = [{}, {}, { req, res }, {}]
+  const args = [{}, { input: { email } }, { req, res }, {}]
   return {
     getType: () => 'graphql',
     getHandler: () => handler,
@@ -123,8 +140,13 @@ function gqlContext(handler: () => unknown, ip: string): ExecutionContext {
   } as unknown as ExecutionContext
 }
 
-async function attempt(guard: GqlThrottlerGuard, handler: () => unknown, ip = '198.51.100.7') {
-  return guard.canActivate(gqlContext(handler, ip)).then(
+async function attempt(
+  guard: GqlThrottlerGuard,
+  handler: () => unknown,
+  ip = '198.51.100.7',
+  email = 'ada@example.com',
+) {
+  return guard.canActivate(gqlContext(handler, ip, email)).then(
     () => 'allowed',
     (error: unknown) => (error instanceof ThrottlerException ? 'throttled' : Promise.reject(error)),
   )
@@ -136,7 +158,7 @@ describe('login rate limit', () => {
   const login = AuthOperations.prototype.login
   const me = AuthOperations.prototype.me
 
-  it('throttles the 11th login from one IP within 15 minutes', async () => {
+  it('throttles the 11th login for one account from one IP within 15 minutes, and no one else', async () => {
     const { guard, close } = await guardWith(
       createThrottlerStorage(redisEnv, () => server.client()),
     )
@@ -149,8 +171,28 @@ describe('login rate limit', () => {
       expect(results[LOGIN_LIMIT]).toBe('throttled')
       // Another address has its own count.
       expect(await attempt(guard, login, '198.51.100.8')).toBe('allowed')
+      // So does another account from the same address (an office NAT): one person's mistakes do
+      // not lock out the people behind it. The address is matched case-insensitively.
+      expect(await attempt(guard, login, '198.51.100.7', 'grace@example.com')).toBe('allowed')
+      expect(await attempt(guard, login, '198.51.100.7', ' ADA@example.com ')).toBe('throttled')
       // The login limit applies only where @LoginThrottle() is.
       expect(await attempt(guard, me)).toBe('allowed')
+    } finally {
+      await close()
+    }
+  })
+
+  it('caps one IP across accounts at the looser LOGIN_THROTTLE_IP_LIMIT', async () => {
+    const { guard, close } = await guardWith(createThrottlerStorage({}))
+    try {
+      const ip = '192.0.2.44'
+      const results: string[] = []
+      for (let index = 0; index < LOGIN_IP_LIMIT + 1; index++) {
+        results.push(await attempt(guard, login, ip, `user${index}@example.com`))
+      }
+      expect(results.slice(0, LOGIN_IP_LIMIT).every(result => result === 'allowed')).toBe(true)
+      expect(results[LOGIN_IP_LIMIT]).toBe('throttled')
+      expect(await attempt(guard, login, '192.0.2.45', 'user0@example.com')).toBe('allowed')
     } finally {
       await close()
     }

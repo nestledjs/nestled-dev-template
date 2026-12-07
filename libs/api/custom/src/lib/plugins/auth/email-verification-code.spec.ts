@@ -293,6 +293,27 @@ describe('AuthService email verification code and keep link', () => {
       )
     })
 
+    it('stops taking codes, even the right one, after 20 wrong ones in a day, for that account only', async () => {
+      // The 15-minute window would stop this sooner; this is the cap behind it, across codes.
+      jest.spyOn(service as any, 'codeAttemptsExhausted').mockResolvedValue(false)
+      for (let code = 0; code < 4; code++) {
+        storeCode(users[0], '123456')
+        for (let i = 0; i < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS; i++) {
+          await expect(service.verifyEmailCode('ada@example.com', '000000')).rejects.toThrow(
+            'not valid or has expired',
+          )
+        }
+      }
+      storeCode(users[0], '123456')
+      await expect(service.verifyEmailCode('ada@example.com', '123456')).rejects.toThrow(
+        'not valid or has expired',
+      )
+      expect(users[0].emailValidated).toBe(false)
+      // Another account is untouched.
+      storeCode(users[1], '654321', 'bob@example.com')
+      await expect(service.verifyEmailCode('bob@example.com', '654321')).resolves.toBe(true)
+    })
+
     it('limits attempts per address, whether or not it has an account', async () => {
       for (let i = 0; i < 10; i++) {
         await expect(service.verifyEmailCode('nobody@example.com', '000000')).rejects.toThrow()
@@ -371,6 +392,11 @@ describe('AuthService email verification code and keep link', () => {
         }),
       )
       expect(users[0].keepAccountTokenId).toEqual(expect.any(String))
+      // Sent by a nightly job, so its code lasts 72 hours, not the interactive 15 minutes.
+      expect(mailer.sendTemplate.mock.calls[0][1].variables.codeExpirationHours).toBe(72)
+      const expires = users[0].emailVerificationCodeExpires as Date
+      expect(expires.getTime() - Date.now()).toBeGreaterThan(71 * 60 * MINUTE)
+      expect(expires.getTime() - Date.now()).toBeLessThanOrEqual(72 * 60 * MINUTE)
       // The code in the notice works too.
       const code = mailer.sendTemplate.mock.calls[0][1].variables.verificationCode
       await service.verifyEmailCode('ada@example.com', code)

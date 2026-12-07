@@ -187,8 +187,9 @@ API token, an MCP client) is then refused everything except `me`, the verify and
 and `logout`, and the web app shows it a "verify your email" screen.
 
 Every verification email carries a link and a 6-digit code; either verifies the account. The code
-expires after 15 minutes, is stored hashed, works once, is bound to the account and its primary
-address, and is thrown away after 5 wrong tries; attempts are also limited per IP and per account.
+expires after 15 minutes (72 hours in the sweep's notice), is stored hashed, works once, is bound
+to the account and its primary address, and is thrown away after 5 wrong tries; attempts are also
+limited per IP and per account, with at most 20 wrong codes per account a day.
 It is entered with `verifyEmailCode(email, code)` signed out (register's "check your email", a
 refused login, resend, a failed link) or `verifyMyEmailCode(code)` signed in. Refusals are generic
 and never say whether an address has an account.
@@ -212,18 +213,36 @@ link and code again, and the login page takes the code and signs them in. At
 that is still unused with an empty organization is deleted; any other stays deactivated. The sweep
 never deactivates an account that is not unused, and never touches super admins, invited or
 login-provider accounts, accounts with a platform role or an API token, shared organizations, or
-`CLEANUP_EXCLUDED_EMAIL_DOMAINS`.
+`CLEANUP_EXCLUDED_EMAIL_DOMAINS`. The API refuses to start unless `UNVERIFIED_ACCOUNT_DELETE_DAYS` is
+at least `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` + 7.
 
-Active by default whatever the verification setting: the register honeypot and minimum
-time-to-submit, the per-IP limit on login and forgot-password, the Redis-backed counters, the
-provider-signup email checks and throttle, and `PUBLIC_SIGNUP_ENABLED`. The switches below take
-`true`/`false`, `1`/`0` or `yes`/`no`; anything else stops the API at startup.
+Invited accounts start unverified and are sent the verification email, like any other: the
+invitation token is returned to the inviter, so it does not prove the invitee controls the address.
+With verification required, an invitee joins the organization but signs in only after verifying.
+
+**On by default, whatever the verification setting**, so check them before deploying:
+
+- **Login limits.** `login`, `forgotPassword` and code entry are limited to `LOGIN_THROTTLE_LIMIT`
+  (10) per 15 minutes per client IP and account, and `LOGIN_THROTTLE_IP_LIMIT` (100) per client IP.
+  Successful sign-ins count. Behind a proxy set `TRUST_PROXY_HOPS` correctly, or every visitor
+  shares the proxy's address and the IP-wide limit.
+- **Register bot traps.** `register` needs the `formToken` from `signupSettings` and a blank
+  honeypot, no sooner than 3 seconds after the token was fetched. A client other than the web form
+  that calls `register` without them gets a normal-looking answer and no account.
+- **Provider sign-in** no longer links to an existing account when the provider has not verified
+  the address, and new provider accounts get the signup checks (disposable domains, MX, a per-IP
+  limit, `PUBLIC_SIGNUP_ENABLED`).
+- Redis-backed rate-limit counters when `REDIS_URL` is set, and `PUBLIC_SIGNUP_ENABLED`.
+
+The switches below take `true`/`false`, `1`/`0` or `yes`/`no`; anything else stops the API at
+startup.
 
 | Variable                                                                               | Default       | What it does                                                                           |
 | -------------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------- |
 | `PUBLIC_SIGNUP_ENABLED` (legacy alias `PUBLIC_REGISTRATION_ENABLED`)                   | `true`        | `false`: invitations only. The new name wins when both are set.                        |
 | `REQUIRE_EMAIL_VERIFICATION`                                                           | `false`       | `true`: no session or organization before the email is verified.                       |
-| `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per-IP limit on `login` and `forgotPassword`.                                          |
+| `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per IP and account limit on `login`, `forgotPassword` and code entry.                  |
+| `LOGIN_THROTTLE_IP_LIMIT`                                                              | 100           | Per-IP limit on the same operations, across accounts (same window).                    |
 | `SIGNUP_FORM_TRAP_ENABLED` / `SIGNUP_FORM_MIN_SECONDS` / `SIGNUP_FORM_MAX_AGE_SECONDS` | on / 3 / 3600 | Honeypot and signed form timestamp on register.                                        |
 | `REDIS_URL`                                                                            | unset         | Where rate-limit counts are kept; memory when unset or unreachable.                    |
 | `VERIFY_BEFORE_SENSITIVE_ACTIONS`                                                      | `false`       | `true`: unverified accounts may not invite or create tokens (`@RequireVerifiedEmail`). |
@@ -232,8 +251,7 @@ provider-signup email checks and throttle, and `PUBLIC_SIGNUP_ENABLED`. The swit
 | `CLEANUP_EXCLUDED_EMAIL_DOMAINS`                                                       | empty         | Domains (and subdomains) the backfill and cleanup never touch, e.g. agent identities.  |
 | `E2E_ALLOWED_DB_HOSTS`                                                                 | empty         | Extra database hosts the e2e suite may use (a CI service), besides this machine.       |
 
-Deploying this release changes no login behaviour and needs no backfill: verification stays
-optional. Turning verification on (`REQUIRE_EMAIL_VERIFICATION=true`) for an existing database, in
+Deploying this release needs no backfill: verification stays optional. Turning verification on (`REQUIRE_EMAIL_VERIFICATION=true`) for an existing database, in
 this order:
 
 1. Apply the migration (`pnpm prisma:deploy`) while the current API keeps serving. It is
