@@ -44,8 +44,8 @@ export function EmailCodeForm({ mode, email, onVerified }: EmailCodeFormProps) {
         await verifyByAddress({ variables: { input: { email: address.trim(), code } } })
       }
       onVerified()
-    } catch (caught) {
-      setError((caught as Error)?.message || 'That code did not work. Please try again.')
+    } catch (error_) {
+      setError((error_ as Error)?.message || 'That code did not work. Please try again.')
     }
   }
 
