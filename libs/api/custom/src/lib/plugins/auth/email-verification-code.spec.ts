@@ -393,7 +393,7 @@ describe('AuthService email verification code and keep link', () => {
       const audits = db.auditLog.create.mock.calls.length
 
       await expect(service.keepAccount(token)).resolves.toBe(true)
-      expect(db.auditLog.create.mock.calls.length).toBe(audits)
+      expect(db.auditLog.create.mock.calls).toHaveLength(audits)
     })
 
     it('is a no-op success once the account was verified another way', async () => {
