@@ -158,6 +158,15 @@ intent: >
     is single use, and is idempotent: a second click on a kept account answers true. Any
     verification (link, code, keep link) reactivates an account the sweep deactivated, and only
     those: an admin deactivation (which clears the marker) is never undone by it.
+  - Signing in to a paused account: `login` tells a sweep deactivation (`unusedAccountDeactivatedAt`
+    set) from an admin's only after the password is checked. A wrong password gets the generic
+    answer, exactly as for any account. A correct one is refused with a 403,
+    `extensions.code = ACCOUNT_PAUSED_UNUSED` ("We paused this unused account. Enter the code we
+    just emailed, or click the link in that email, to keep it."; never "disabled, contact
+    support"), and the keep-account email is sent again (new link and code, same deletion date),
+    at most once per verification-resend window. The web login shows that message with the code
+    input; a correct code verifies and reactivates through `verifyEmailCode`, and the same sign-in
+    is then sent again. Admin deactivations keep "Account has been disabled".
   - At UNVERIFIED_ACCOUNT_DELETE_DAYS (30), and no sooner than DELETE - DEACTIVATE days after the
     account's own notice: deleted, in one transaction that re-checks the rule under a row lock,
     with its auth records and any organization it alone belongs to that holds no data; an account
