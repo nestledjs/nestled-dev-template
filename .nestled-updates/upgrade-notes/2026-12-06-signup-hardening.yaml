@@ -1,8 +1,10 @@
 id: 2026-12-06-signup-hardening
 title: >-
-  Signup hardening: optional email verification before an account works (off by default),
-  provider-signup checks, login rate limit in Redis, public-signup switch, register bot traps,
-  abandoned-signup cleanup
+  Signup hardening: optional email verification before an account works (off by default), a 6-digit
+  code in every verification email, an optional verify-before-sensitive-actions gate with a reusable
+  @RequireVerifiedEmail() decorator, provider-signup checks, login rate limit in Redis,
+  public-signup switch, register bot traps, an optional unused-account sweep (deactivate and email
+  at day 7, delete at day 30)
 priority: high
 area: auth
 type: security
@@ -14,9 +16,13 @@ intent: >
   Deploying this release changes no login behaviour and needs no backfill first:
   REQUIRE_EMAIL_VERIFICATION defaults to false. Registration still signs the new account in at
   once and creates its organization; the verification email is still sent and can be followed
-  later; every existing account keeps working whether or not it ever verified. The migration
-  (`pnpm prisma:deploy`) is additive (two nullable columns, an enum value, a trigger) and safe to
-  apply before or with the deploy.
+  later; every existing account keeps working whether or not it ever verified. Everything optional
+  here ships OFF: REQUIRE_EMAIL_VERIFICATION, VERIFY_BEFORE_SENSITIVE_ACTIONS and
+  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED all default to false. The migrations (`pnpm prisma:deploy`:
+  20261206120000_account_verified_at and 20261207120000_email_verification_code_and_unused_accounts)
+  are additive (nullable columns, one column with a default, an enum value, a trigger) and safe to
+  apply before or with the deploy. The only change users see by default is the 6-digit code in the
+  verification email and the code entry next to the link in the web app.
 
   Active by default from this release, whatever the verification setting: the register honeypot and
   minimum time-to-submit, the per-IP limit on login and forgot-password, the Redis-backed rate-limit
@@ -36,17 +42,26 @@ intent: >
   Set CLEANUP_EXCLUDED_EMAIL_DOMAINS before step 2 if the app has service or agent identities (see
   the agent hints).
 
-  THE CLEANUP JOB (UNVERIFIED_ACCOUNT_CLEANUP_ENABLED, still default off) belongs only alongside
-  required verification. With verification optional, a real user who signed up, used the app from
-  the session register gave them, and never clicked the link looks like an abandoned signup
-  (register does not set `lastSuccessfulLogin`). So the job refuses to run, with a logged warning,
-  unless REQUIRE_EMAIL_VERIFICATION is true as well, and the script refuses `--apply` the same way.
-  Once verification is required and has been live for a while, preview it
-  (`pnpm accounts:cleanup-unverified`, a dry run that lists the accounts) and then enable it.
+  THE UNUSED-ACCOUNT SWEEP (UNVERIFIED_ACCOUNT_CLEANUP_ENABLED, default off) is independent of
+  REQUIRE_EMAIL_VERIFICATION: its own "unused" rule keeps real users out (see part 3). Per app, in
+  this order:
+    1. Apply the migrations.
+    2. DRY RUN against the app's database: `pnpm accounts:cleanup-unverified`. It lists every
+       account the sweep would act on (id, address, created, and "deactivate + email" or
+       "delete") and changes nothing.
+    3. The owner reviews that list.
+    4. Set UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true and deploy. The daily job does the rest.
+       (`--apply` runs the same pass by hand; it mails through the API's mail settings.)
+  Enabled on a database with old unused accounts, the first run deactivates and emails them; none
+  is deleted until UNVERIFIED_ACCOUNT_DELETE_DAYS - UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (23) days
+  after its own notice, so everyone gets the full notice period.
+
+  VERIFY_BEFORE_SENSITIVE_ACTIONS (default off) can be turned on alone: it changes nothing for
+  verified accounts.
 
   Boolean switches added here (PUBLIC_SIGNUP_ENABLED / PUBLIC_REGISTRATION_ENABLED,
   REQUIRE_EMAIL_VERIFICATION, LOGIN_THROTTLE_ENABLED, SIGNUP_FORM_TRAP_ENABLED,
-  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED) accept true/false, 1/0 or yes/no in any case; anything else
+  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED, VERIFY_BEFORE_SENSITIVE_ACTIONS) accept true/false, 1/0 or yes/no in any case; anything else
   stops the API at startup rather than being read as false.
 
   1. Verification before the account works. New column `User.accountVerifiedAt` (migration
@@ -113,26 +128,44 @@ intent: >
   redirect with `email_not_verified`, `account_not_verified`, `signup_disabled`,
   `email_not_accepted` or `too_many_attempts`.
 
-  3. Abandoned-signup cleanup. libs/api/custom/src/lib/plugins/auth/unverified-accounts/ holds the
+  3. Unused-account sweep. libs/api/custom/src/lib/plugins/auth/unverified-accounts/ holds the
   logic, shared by the daily job (`UnverifiedAccountCleanupService`, a self-scheduling timer at
-  03:00 server time) and the two scripts. The job and `--apply` run only with
-  REQUIRE_EMAIL_VERIFICATION=true (see ROLLOUT). Candidates: `accountVerifiedAt` and
-  `emailValidated` unset, `lastSuccessfulLogin` null, no UserSession row ever, not a super admin, no OAuthAccount, no platform role, no ACCEPTED invite for their address, not a
-  member of an organization with another member, not in CLEANUP_EXCLUDED_EMAIL_DOMAINS, not matched
-  by `protectedAccountConditions()`. Deactivated (`isActive=false`, `deactivatedAt`) after
-  UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7); deleted after UNVERIFIED_ACCOUNT_DELETE_DAYS (30), one
-  transaction per account that re-checks the criteria under a row lock, deletes the account's auth
-  records and any organization it alone belongs to that holds no rows beyond its roles, membership
-  and audit rows (every table with an `organizationId` column is checked, product tables
-  included); an account that still holds data, or that some other table refers to, is kept. An
-  account whose organization holds data is never deactivated either. The dry run lists the
-  accounts it would deactivate and delete (id, address, created) for the owner to review. One
-  AuditLog row per run (`UNVERIFIED_ACCOUNTS_CLEANED`, attributed to the oldest active super admin,
-  since AuditLog.userId is required). The service schedules itself with a timer (03:00 server
-  time, only when enabled at startup); no scheduler module or dependency. The grandfather
-  backfill (`findGrandfatherCandidates`) marks
-  unverified accounts that signed in and belong to an organization holding data, that have a
-  login-provider account, or that were invited; it never touches excluded or protected accounts.
+  03:00 server time, only when enabled at startup; no scheduler module) and the script. It no
+  longer requires REQUIRE_EMAIL_VERIFICATION. An account is UNUSED when all of these hold:
+  `accountVerifiedAt` and `emailValidated` unset; no `lastSuccessfulLogin` after the end of the
+  UTC day it was created, and no UserSession created or used (`lastActiveAt`) after it; and its
+  organization holds nothing beyond what signup created (every table with an `organizationId`
+  column is checked, product tables included). Excluded as before: super admins, OAuthAccount
+  holders, platform roles, API token holders, ACCEPTED invites for the address, members of an
+  organization with another member, CLEANUP_EXCLUDED_EMAIL_DOMAINS and
+  `protectedAccountConditions()`. `UserSession.lastActiveAt` is now kept current:
+  `JwtStrategy` touches it at most once an hour per session (`AuthService.recordSessionActivity`),
+  so a user who keeps using the session register gave them is in use.
+  - At UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7): one transaction per account re-checks the rule
+    under a row lock, sets `isActive=false`, `deactivatedAt` and the new
+    `unusedAccountDeactivatedAt`; then `AuthService.sendUnusedAccountNotice` mails the
+    `unused-account-notice` template once ("We deactivate unused <app> accounts: click to keep
+    yours", the deletion date, a "keep my account" link and a code). If the email cannot be sent,
+    the deactivation is undone and retried next run. An account already marked is never emailed
+    again.
+  - The keep link is `/verify-email?type=keep&token=<JWT>`, signed with JWT_SECRET for the
+    audience `nestled-keep-account` (JwtStrategy refuses any token with an audience, so it is never
+    a session), carrying `{ userId, email, nonce }`; the nonce is stored in the new
+    `User.keepAccountTokenId`. Public mutation `keepAccount(token)` verifies the email exactly as
+    `verifyEmail` does (same transaction, `completeAccountVerification`, so a pending signup
+    organization is bootstrapped once) and reactivates the account; the web page then sends the
+    person to sign in (no session from an email link). It works while the account is deactivated,
+    is single use, and is idempotent: a second click on a kept account answers true. Any
+    verification (link, code, keep link) reactivates an account the sweep deactivated, and only
+    those: an admin deactivation (which clears the marker) is never undone by it.
+  - At UNVERIFIED_ACCOUNT_DELETE_DAYS (30), and no sooner than DELETE - DEACTIVATE days after the
+    account's own notice: deleted, in one transaction that re-checks the rule under a row lock,
+    with its auth records and any organization it alone belongs to that holds no data; an account
+    that is no longer unused, or that something refers to, stays deactivated. The sweep never
+    deactivates an account that is not unused.
+  - One AuditLog row per run (`UNVERIFIED_ACCOUNTS_CLEANED`, attributed to the oldest active super
+    admin). `pnpm accounts:cleanup-unverified` is a dry run by default (id, address, created,
+    action). The grandfather backfill (`findGrandfatherCandidates`) is unchanged.
 
   4-5. Login rate limit, kept in Redis. ThrottlerModule now has a `login` throttler
   (LOGIN_THROTTLE_LIMIT per LOGIN_THROTTLE_TTL, default 10 per 900 s, per IP through the same
@@ -155,6 +188,35 @@ intent: >
   older than SIGNUP_FORM_MAX_AGE_SECONDS (3600) gets exactly the VERIFICATION_REQUIRED answer and
   creates nothing. Off under NODE_ENV=test (SIGNUP_FORM_TRAP_ENABLED).
 
+  8. A 6-digit code in every verification email (email-verification-code.ts). The initial,
+  resend and sweep emails carry the link and a code (`verificationCode`, `codeExpirationMinutes`
+  in the `email-verification` and `unused-account-notice` templates). New User columns
+  `emailVerificationCodeHash`, `emailVerificationCodeExpires`, `emailVerificationCodeAttempts`
+  (never exposed through GraphQL). The code expires after 15 minutes; it is stored as
+  HMAC-SHA256(JWT_SECRET, purpose:userId:primaryEmail:code), so it is bound to the account and the
+  primary address (an email change voids it); it works once; the 5th wrong attempt voids it. Public
+  `verifyEmailCode(input: { email, code })` (signed out) and `verifyMyEmailCode(code)`
+  (`@AllowUnverifiedEmail`, signed in) have exactly the effect of the link, through the same
+  transaction. Both are throttled per IP (the `login` throttler) and per account and address (10
+  attempts per 15 minutes through the throttler storage, across codes), and answer every refusal
+  with one generic message, whether or not the address has an account. Web: a code input on
+  register's "check your email", on a login refused with EMAIL_NOT_VERIFIED (which then signs in
+  again), on /resend-verification after a resend, on /verify-email when a link fails, and on the
+  signed-in verify screen.
+
+  9. Verify later: VERIFY_BEFORE_SENSITIVE_ACTIONS (default false) and `@RequireVerifiedEmail()`
+  (libs/api/utils/src/lib/guards/require-verified-email.ts). The decorator attaches an interceptor
+  (interceptors run after every guard, so the user is known) that refuses an account awaiting
+  verification with a 403, `extensions.code = EMAIL_VERIFICATION_REQUIRED_FOR_ACTION`, when the
+  switch is on; emulated sessions pass. Applied to `createOrganizationInvitation`,
+  `resendOrganizationInvitation`, `addOrganizationMember`, `generateApiToken`, `rotateApiToken`
+  and `mintAdminDataToken`; the MCP OAuth token endpoint refuses such an account (invalid_grant)
+  through `isUserActive`. `verifiedEmailRefusal(enabled, user)` applies the same rule outside a
+  resolver. It is independent of REQUIRE_EMAIL_VERIFICATION, which still gates everything when on.
+  Web: libs/shared/apollo dispatches `APOLLO_EMAIL_VERIFICATION_REQUIRED_EVENT` for any operation
+  refused with that code (never access denied), and the app shows a "verify your email to do this"
+  prompt over the page with resend and code entry.
+
   package.json is not mirrored by promotion; apply these by hand: add dependencies
   "@nest-lab/throttler-storage-redis": "^1.2.0" (it needs ioredis and @nestjs/throttler 6, which
   the template already has), and scripts
@@ -166,7 +228,8 @@ intent: >
   LOGIN_THROTTLE_TTL (900), LOGIN_THROTTLE_LIMIT (10), SIGNUP_FORM_TRAP_ENABLED (true outside
   tests), SIGNUP_FORM_MIN_SECONDS (3), SIGNUP_FORM_MAX_AGE_SECONDS (3600),
   UNVERIFIED_ACCOUNT_CLEANUP_ENABLED (false), UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7),
-  UNVERIFIED_ACCOUNT_DELETE_DAYS (30), CLEANUP_EXCLUDED_EMAIL_DOMAINS (empty).
+  UNVERIFIED_ACCOUNT_DELETE_DAYS (30), CLEANUP_EXCLUDED_EMAIL_DOMAINS (empty),
+  VERIFY_BEFORE_SENSITIVE_ACTIONS (false).
 
 why: >
   Bot signups got working accounts before verification: register created an organization and
@@ -174,11 +237,14 @@ why: >
   provider sign-in path created accounts with none of the signup checks. Login had no per-IP limit,
   the signup limit lived in memory (reset on every deploy, not shared between instances), apps
   added their own public-signup switches under different names, and abandoned bot accounts were
-  never removed.
+  never removed. Removing them only once verification was required left apps that keep it optional
+  with no cleanup, and a link alone is hard to complete on another device than the one that reads
+  the email.
 
 affectedPaths:
   - libs/api/prisma/src/lib/schemas/schema.prisma
   - libs/api/prisma/src/lib/migrations/20261206120000_account_verified_at/migration.sql
+  - libs/api/prisma/src/lib/migrations/20261207120000_email_verification_code_and_unused_accounts/migration.sql
   - libs/api/prisma/src/lib/seed/seed.ts
   - libs/api/config/src/lib/configuration.ts
   - libs/api/config/src/lib/config.service.ts
@@ -186,6 +252,8 @@ affectedPaths:
   - libs/api/utils/src/index.ts
   - libs/api/utils/src/lib/errors/api-error-code.ts
   - libs/api/utils/src/lib/guards/email-verification.ts
+  - libs/api/utils/src/lib/guards/require-verified-email.ts
+  - libs/api/utils/src/lib/guards/require-verified-email.spec.ts
   - libs/api/utils/src/lib/guards/gql-auth.guard.ts
   - libs/api/utils/src/lib/guards/gql-throttler.guard.ts
   - libs/api/custom/src/lib/shared/account-verification.ts
@@ -194,6 +262,19 @@ affectedPaths:
   - libs/api/custom/src/lib/middleware/api-token-auth.middleware.spec.ts
   - libs/api/custom/src/lib/plugins/admin/admin.service.ts
   - libs/api/custom/src/lib/plugins/auth/**
+  - libs/api/custom/src/lib/plugins/api-tokens/api-tokens.resolver.ts
+  - libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.resolver.ts
+  - libs/api/custom/src/lib/plugins/mcp/mcp-host.ts
+  - libs/api/custom/src/lib/default/organization/organization.resolver.ts
+  - libs/api/integrations/src/lib/email/templates/email-verification.template.ts
+  - libs/api/integrations/src/lib/email/templates/unused-account-notice.template.ts
+  - libs/api/integrations/src/lib/email/templates/index.ts
+  - libs/shared/apollo/src/lib/apollo.ts
+  - apps/web/app/app.tsx
+  - apps/web/app/verify-email-for-action.tsx
+  - apps/web/app/components/email-code-form.tsx
+  - apps/web/app/routes/_public/verify-email.tsx
+  - apps/web/app/routes/_public/resend-verification.tsx
   - apps/web/app/signup-settings.ts
   - apps/web/app/routes/_public/register.tsx
   - apps/web/app/routes/_public/login.tsx
@@ -204,8 +285,11 @@ affectedPaths:
   - apps/api-e2e/src/auth/**
   - apps/api-e2e/src/support/test-helpers.ts
   - apps/api-e2e/src/support/global-setup.ts
+  - apps/api-e2e/src/support/extra-api.ts
+  - apps/api-e2e/src/support/verification.ts
   - libs/shared/sdk/src/graphql/auth/auth-fragments.graphql
   - libs/shared/sdk/src/graphql/auth/auth-queries.graphql
+  - libs/shared/sdk/src/graphql/auth/auth-mutations.graphql
   - libs/shared/sdk/src/generated/graphql.ts
   - api-schema.graphql
   - libs/api/core/data-access/src/lib/database-ssl.ts
@@ -223,7 +307,7 @@ skipIf:
   - >-
     The project has no public password signup and no provider sign-in (accounts are only created by
     invitation or by an operator). Then only parts 4-5 (login limit, Redis storage) and the
-    cleanup job apply; record the rest as not-applicable.
+    unused-account sweep apply; record the rest as not-applicable.
 
 verification:
   - pnpm install
@@ -232,11 +316,15 @@ verification:
   - pnpm exec nx test api-custom --skip-nx-cache
   - pnpm exec nx test api-utils --skip-nx-cache
   - pnpm exec nx test web --skip-nx-cache
+  - pnpm exec nx test apollo --skip-nx-cache
   - pnpm test:e2e
   - pnpm nestled-doctor
   - >-
     pnpm accounts:backfill-verified (dry run) against a local copy of the data lists the expected
     accounts and changes nothing.
+  - >-
+    pnpm accounts:cleanup-unverified (dry run) against a local copy of the data lists only accounts
+    nobody has used, with their action, and changes nothing.
 
 agentHints:
   - >-
@@ -245,8 +333,30 @@ agentHints:
     migration, run the backfill dry run against the app's real database, give the owner the list,
     apply it after their review, and only then set REQUIRE_EMAIL_VERIFICATION=true. The scripts
     connect the way the API does (DATABASE_URL, with DATABASE_SSL honored). Never pass --apply
-    without the owner's review. Do not enable UNVERIFIED_ACCOUNT_CLEANUP_ENABLED unless
-    verification is required; the job refuses to run otherwise.
+    without the owner's review.
+  - >-
+    Ship everything off. To enable the unused-account sweep for an app: apply the migrations, run
+    `pnpm accounts:cleanup-unverified` (dry run) against the app's real database, give the owner
+    the list (id, address, created, action), and only after their review set
+    UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true. It does not need REQUIRE_EMAIL_VERIFICATION. The
+    notice is sent through the app's mailer, so check the app's mail provider works first: a notice
+    that fails to send undoes that account's deactivation, and the next run tries again. An app
+    with product tables that do not carry an `organizationId` column should add their check to
+    the "org holds data" query in unverified-accounts.ts, or the sweep may treat a user of them as
+    unused.
+  - >-
+    `@RequireVerifiedEmail()` (from @nestled-template/api/utils) gates an app's own operations with
+    VERIFY_BEFORE_SENSITIVE_ACTIONS: put it on the resolver or controller method, below its auth
+    guard (`@UseGuards(GqlAuthGuard)` or the organization permission decorator), on operations that
+    spend money or reach outside the app: checkout, sending email or messages, exports, webhooks.
+    Code that is not a resolver (a queue job, a REST handler without the decorator) calls
+    `verifiedEmailRefusal(config.get(VERIFY_BEFORE_SENSITIVE_ACTIONS_SETTING), user)` and throws
+    what it returns. The web app's prompt handles the refusal for any operation, so no page needs
+    its own handling.
+  - >-
+    The code is keyed with JWT_SECRET. Rotating JWT_SECRET voids every outstanding code and keep
+    link (and every session), so an email sent before a rotation only works through
+    /resend-verification afterwards.
   - >-
     Service and agent identities: if the app has accounts that are not people (an agent or service
     domain, a flag such as `isAgent`), set CLEANUP_EXCLUDED_EMAIL_DOMAINS to their domains, and add a

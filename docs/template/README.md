@@ -183,26 +183,52 @@ signup is signed in at once and its organization created, and the verification e
 sent and can be followed later. With `REQUIRE_EMAIL_VERIFICATION=true`, new signups must verify
 their email before they get a session or an organization; the organization they asked for is
 created when the verify link is opened. An account that has not verified (an older session, an
-API token, an MCP client) is then refused everything except `me`, `verifyEmail`,
-`resendVerificationEmail`, `resendMyVerificationEmail` and `logout`, and the web app shows it a
-"verify your email" screen.
+API token, an MCP client) is then refused everything except `me`, the verify and resend operations
+and `logout`, and the web app shows it a "verify your email" screen.
+
+Every verification email carries a link and a 6-digit code; either verifies the account. The code
+expires after 15 minutes, is stored hashed, works once, is bound to the account and its primary
+address, and is thrown away after 5 wrong tries; attempts are also limited per IP and per account.
+It is entered with `verifyEmailCode(email, code)` signed out (register's "check your email", a
+refused login, resend, a failed link) or `verifyMyEmailCode(code)` signed in. Refusals are generic
+and never say whether an address has an account.
+
+**Verify later.** With verification optional, `VERIFY_BEFORE_SENSITIVE_ACTIONS=true` still refuses
+an unverified account, with `EMAIL_VERIFICATION_REQUIRED_FOR_ACTION`, when it invites teammates or
+creates API, MCP or admin data tokens; the web app answers with a "verify your email to do this"
+prompt (resend and code entry). Gate an app's own operations with the same switch by adding
+`@RequireVerifiedEmail()` (from `@nestled-template/api/utils`) to the resolver or controller method,
+after its auth guard; `verifiedEmailRefusal(enabled, user)` applies the rule outside a resolver.
+
+**Unused-account sweep.** With `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true`, a daily job finds unused
+accounts: never verified, not signed in to and no session created or used after the signup day, and
+nothing in their organization beyond what signup created. At `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` it
+deactivates each and sends one email, "we deactivate unused accounts, click to keep yours", with a
+signed single-use "keep my account" link, a code and the deletion date. The link (or code) verifies
+the email, reactivates the account and sends the person to sign in. At
+`UNVERIFIED_ACCOUNT_DELETE_DAYS`, and no sooner than the difference after that email, an account
+that is still unused with an empty organization is deleted; any other stays deactivated. The sweep
+never deactivates an account that is not unused, and never touches super admins, invited or
+login-provider accounts, accounts with a platform role or an API token, shared organizations, or
+`CLEANUP_EXCLUDED_EMAIL_DOMAINS`.
 
 Active by default whatever the verification setting: the register honeypot and minimum
 time-to-submit, the per-IP limit on login and forgot-password, the Redis-backed counters, the
 provider-signup email checks and throttle, and `PUBLIC_SIGNUP_ENABLED`. The switches below take
 `true`/`false`, `1`/`0` or `yes`/`no`; anything else stops the API at startup.
 
-| Variable                                                                               | Default       | What it does                                                                          |
-| -------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
-| `PUBLIC_SIGNUP_ENABLED` (legacy alias `PUBLIC_REGISTRATION_ENABLED`)                   | `true`        | `false`: invitations only. The new name wins when both are set.                       |
-| `REQUIRE_EMAIL_VERIFICATION`                                                           | `false`       | `true`: no session or organization before the email is verified.                      |
-| `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per-IP limit on `login` and `forgotPassword`.                                         |
-| `SIGNUP_FORM_TRAP_ENABLED` / `SIGNUP_FORM_MIN_SECONDS` / `SIGNUP_FORM_MAX_AGE_SECONDS` | on / 3 / 3600 | Honeypot and signed form timestamp on register.                                       |
-| `REDIS_URL`                                                                            | unset         | Where rate-limit counts are kept; memory when unset or unreachable.                   |
-| `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED`                                                   | `false`       | The daily cleanup of abandoned signups; runs only with verification required.         |
-| `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` / `UNVERIFIED_ACCOUNT_DELETE_DAYS`                | 7 / 30        | When the cleanup deactivates, then deletes.                                           |
-| `CLEANUP_EXCLUDED_EMAIL_DOMAINS`                                                       | empty         | Domains (and subdomains) the backfill and cleanup never touch, e.g. agent identities. |
-| `E2E_ALLOWED_DB_HOSTS`                                                                 | empty         | Extra database hosts the e2e suite may use (a CI service), besides this machine.      |
+| Variable                                                                               | Default       | What it does                                                                           |
+| -------------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------------------- |
+| `PUBLIC_SIGNUP_ENABLED` (legacy alias `PUBLIC_REGISTRATION_ENABLED`)                   | `true`        | `false`: invitations only. The new name wins when both are set.                        |
+| `REQUIRE_EMAIL_VERIFICATION`                                                           | `false`       | `true`: no session or organization before the email is verified.                       |
+| `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per-IP limit on `login` and `forgotPassword`.                                          |
+| `SIGNUP_FORM_TRAP_ENABLED` / `SIGNUP_FORM_MIN_SECONDS` / `SIGNUP_FORM_MAX_AGE_SECONDS` | on / 3 / 3600 | Honeypot and signed form timestamp on register.                                        |
+| `REDIS_URL`                                                                            | unset         | Where rate-limit counts are kept; memory when unset or unreachable.                    |
+| `VERIFY_BEFORE_SENSITIVE_ACTIONS`                                                      | `false`       | `true`: unverified accounts may not invite or create tokens (`@RequireVerifiedEmail`). |
+| `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED`                                                   | `false`       | The daily unused-account sweep (deactivate and email, later delete).                   |
+| `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` / `UNVERIFIED_ACCOUNT_DELETE_DAYS`                | 7 / 30        | When the sweep deactivates and emails, then deletes.                                   |
+| `CLEANUP_EXCLUDED_EMAIL_DOMAINS`                                                       | empty         | Domains (and subdomains) the backfill and cleanup never touch, e.g. agent identities.  |
+| `E2E_ALLOWED_DB_HOSTS`                                                                 | empty         | Extra database hosts the e2e suite may use (a CI service), besides this machine.       |
 
 Deploying this release changes no login behaviour and needs no backfill: verification stays
 optional. Turning verification on (`REQUIRE_EMAIL_VERIFICATION=true`) for an existing database, in
@@ -216,9 +242,15 @@ this order:
 1. `pnpm accounts:backfill-verified --apply` (add `--mark-email-verified` to also record their
    primary address as verified).
 1. Set `REQUIRE_EMAIL_VERIFICATION=true` and deploy.
-1. Later, if wanted, preview the cleanup with `pnpm accounts:cleanup-unverified` (a dry run that
-   lists the accounts), then set `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true`. The cleanup refuses to
-   run while verification is optional.
+
+Enabling the unused-account sweep, per app and independent of the above:
+
+1. Apply the migrations (`pnpm prisma:deploy`).
+1. `pnpm accounts:cleanup-unverified`: a dry run that lists each account the sweep would act on
+   (id, address, created, and "deactivate + email" or "delete").
+1. The owner reviews the list.
+1. Set `UNVERIFIED_ACCOUNT_CLEANUP_ENABLED=true` and deploy; the daily job does the rest
+   (`--apply` runs the same pass by hand, mailing through the API's settings).
 
 ## Deployment
 

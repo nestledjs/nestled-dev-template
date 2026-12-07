@@ -152,6 +152,8 @@ describe('AuthService', () => {
           'app.name': 'Test App',
           'twoFactor.encryptionKey': 'test-encryption-key-32-bytes-',
           'twoFactor.issuer': 'Test App',
+          // Keys the verification code's HMAC.
+          JWT_SECRET: 'test-jwt-secret',
           // The older specs below describe signup without required verification and without the
           // form traps; 'signup hardening' turns them on through configOverrides.
           'signupProtection.requireEmailVerification': false,
@@ -901,6 +903,10 @@ describe('AuthService', () => {
         data: {
           validateEmailToken: expect.any(String),
           validateEmailTokenExpires: expect.any(Date),
+          // The 6-digit code goes out with the link, stored as a hash only.
+          emailVerificationCodeHash: expect.any(String),
+          emailVerificationCodeExpires: expect.any(Date),
+          emailVerificationCodeAttempts: 0,
         },
       })
       expect(mockEmailService.sendTemplate).not.toHaveBeenCalledWith(

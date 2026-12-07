@@ -452,6 +452,10 @@ export class AdminService {
         data: {
           isActive: false,
           deactivatedAt: new Date(),
+          // An admin's deactivation: verifying the email must never undo it (the unused-account
+          // sweep reactivates only accounts it deactivated itself).
+          unusedAccountDeactivatedAt: null,
+          keepAccountTokenId: null,
           // Retire every token issued to the account, not only those tied to a session
           authGeneration: { increment: 1 },
         },
@@ -489,6 +493,7 @@ export class AdminService {
         data: {
           isActive: true,
           deactivatedAt: null,
+          unusedAccountDeactivatedAt: null,
         },
         include: {
           emails: true,

@@ -5,20 +5,17 @@ import { describe, expect, it } from 'vitest'
 import { TestHelpers } from '../support/test-helpers'
 import { UserFactory } from '../support/factories/user.factory'
 import { sql, testDatabaseUrl } from '../support/test-db'
+import { apiSecret, keepAccountToken } from '../support/verification'
 
-// The grandfather backfill and the unverified-account cleanup, run as an operator runs them (the
-// scripts behind `pnpm accounts:backfill-verified` and `pnpm accounts:cleanup-unverified`), against
-// accounts this spec creates and backdates. Spec files run one at a time, so no other spec writes
-// while these run.
+// The grandfather backfill and the unused-account sweep, run as an operator runs them (the scripts
+// behind `pnpm accounts:backfill-verified` and `pnpm accounts:cleanup-unverified`), against accounts
+// this spec creates and backdates, and the "keep my account" link the sweep's notice carries. Spec
+// files run one at a time, so no other spec writes while these run.
 
 const workspaceRoot = resolve(__dirname, '../../../..')
 const EXCLUDED_DOMAIN = 'agents.example.com'
 
-function runScript(
-  script: string,
-  args: string[] = [],
-  env: Record<string, string> = { REQUIRE_EMAIL_VERIFICATION: 'true' },
-): string {
+function runScript(script: string, args: string[] = [], env: Record<string, string> = {}): string {
   return execFileSync(
     'pnpm',
     ['exec', 'tsx', '--tsconfig', 'scripts/tsconfig.json', `scripts/${script}`, ...args],
@@ -28,6 +25,11 @@ function runScript(
         ...process.env,
         DATABASE_URL: testDatabaseUrl,
         CLEANUP_EXCLUDED_EMAIL_DOMAINS: EXCLUDED_DOMAIN,
+        // The sweep no longer depends on it: run with it off, as every app ships.
+        REQUIRE_EMAIL_VERIFICATION: 'false',
+        // --apply mails the notice: never through a real provider, signed with the API's key.
+        EMAIL_PROVIDER: 'mock',
+        JWT_SECRET: apiSecret(),
         ...env,
       },
       encoding: 'utf8',
@@ -151,17 +153,54 @@ describe('grandfather backfill', () => {
   }, 300_000)
 })
 
-describe('unverified-account cleanup', () => {
-  it('deactivates after 7 days, deletes after 30, and never touches protected accounts', async () => {
-    const old = await abandonedSignup(40)
+function sweepState(id: string): { marker: string; nonce: string } {
+  const [marker, nonce] = sql(
+    `SELECT coalesce("unusedAccountDeactivatedAt"::text, ''), coalesce("keepAccountTokenId", '')
+       FROM "User" WHERE id = :'id'`,
+    { id },
+  ).split('|')
+  return { marker, nonce }
+}
+
+function primaryEmail(id: string): string {
+  return sql(`SELECT lower(email) FROM "Email" WHERE "userId" = :'id' AND "primary"`, { id })
+}
+
+/** What the sweep leaves after deactivating an account, backdated `daysAgo` days. */
+function noticedAccount(id: string, daysAgo: number): void {
+  sql(
+    `UPDATE "User" SET "isActive" = false, "deactivatedAt" = now() - (:'days' || ' days')::interval,
+       "unusedAccountDeactivatedAt" = now() - (:'days' || ' days')::interval WHERE id = :'id'`,
+    { id, days: String(daysAgo) },
+  )
+}
+
+const KEEP_ACCOUNT = `mutation KeepAccount($token: String!) { keepAccount(token: $token) }`
+
+describe('unused-account sweep', () => {
+  it('deactivates and emails unused accounts once, deletes them later, and never touches one in use', async () => {
     const week = await abandonedSignup(10)
+    const old = await abandonedSignup(40)
     const fresh = await abandonedSignup(2)
     const agent = await abandonedSignup(40, `svc-${randomUUID()}@${EXCLUDED_DOMAIN}`)
-    // Signed in once (from before verification was required): never touched.
+    // Signed in after the day it signed up: in use.
     const signedIn = await abandonedSignup(40)
     sql(`UPDATE "User" SET "lastSuccessfulLogin" = now() - interval '39 days' WHERE id = :'id'`, {
       id: signedIn,
     })
+    // Signed in only on the day it signed up: that alone is not use.
+    const signupDayOnly = await abandonedSignup(10)
+    sql(
+      `UPDATE "User" SET "lastSuccessfulLogin" = "createdAt" + interval '1 minute' WHERE id = :'id'`,
+      { id: signupDayOnly },
+    )
+    // Kept using the session it got at signup (lastActiveAt days later): in use.
+    const sessionUser = await legacyAccount(40)
+    sql(
+      `UPDATE "UserSession" SET "createdAt" = now() - interval '40 days',
+         "lastActiveAt" = now() - interval '20 days' WHERE "userId" = :'id'`,
+      { id: sessionUser.id },
+    )
     // A login-provider account.
     const provider = await abandonedSignup(40)
     sql(
@@ -179,58 +218,87 @@ describe('unverified-account cleanup', () => {
     sql(`UPDATE "User" SET "accountVerifiedAt" = now() - interval '40 days' WHERE id = :'id'`, {
       id: verified.id,
     })
-    // An old unverified account whose organization holds data: neither deleted nor deactivated.
+    // Created something in its organization: in use, though never verified or signed in again.
     const holdsData = await legacyAccount(40)
     addInvite(organizationOf(holdsData.id), holdsData.id, `${randomUUID()}@example.org`, 'PENDING')
     sql(`DELETE FROM "UserSession" WHERE "userId" = :'id'`, { id: holdsData.id })
-    // Signed in by register (a session, no lastSuccessfulLogin), never verified, no data: kept.
-    const sessionOnly = await legacyAccount(40)
+    // Noticed 24 days ago and still unused: deleted.
+    const noticed = await abandonedSignup(40)
+    noticedAccount(noticed, 24)
+    // Noticed 24 days ago, but its organization has data since: kept, deactivated.
+    const noticedWithData = await legacyAccount(40)
+    sql(`DELETE FROM "UserSession" WHERE "userId" = :'id'`, { id: noticedWithData.id })
+    noticedAccount(noticedWithData.id, 24)
+    addInvite(
+      organizationOf(noticedWithData.id),
+      noticedWithData.id,
+      `${randomUUID()}@example.org`,
+      'PENDING',
+    )
 
-    const before = [
-      old,
-      week,
+    const untouched = [
       fresh,
       agent,
       signedIn,
+      sessionUser.id,
       provider,
       invited,
       verified.id,
       holdsData.id,
-      sessionOnly.id,
     ]
     const dryRun = runScript('cleanup-unverified-accounts.ts')
     expect(dryRun).toContain('Dry run: nothing changed')
-    // The dry run lists the accounts, for the owner to review.
-    expect(dryRun).toContain(old)
-    expect(dryRun).toContain(week)
-    expect(dryRun).not.toContain(holdsData.id)
-    expect(dryRun).not.toContain(sessionOnly.id)
-    for (const id of before) expect(userState(id)).toBe('active')
+    // The list, for the owner to review: id, address, created and the action.
+    expect(dryRun).toMatch(
+      new RegExp(
+        `${week}\\s+${primaryEmail(week)}\\s+created \\d{4}-\\d{2}-\\d{2}\\s+deactivate \\+ email`,
+      ),
+    )
+    expect(dryRun).toMatch(new RegExp(`${old}.*deactivate \\+ email`))
+    expect(dryRun).toMatch(new RegExp(`${signupDayOnly}.*deactivate \\+ email`))
+    expect(dryRun).toMatch(new RegExp(`${noticed}.*delete`))
+    for (const id of [...untouched, noticedWithData.id]) expect(dryRun).not.toContain(id)
+    for (const id of [week, old, signupDayOnly, ...untouched]) expect(userState(id)).toBe('active')
+    expect(userState(noticed)).toBe('deactivated')
 
-    // Refused while verification is optional: real users who never clicked the link would match.
-    expect(() =>
-      runScript('cleanup-unverified-accounts.ts', ['--apply'], {
-        REQUIRE_EMAIL_VERIFICATION: 'false',
-      }),
-    ).toThrow()
-    for (const id of before) expect(userState(id)).toBe('active')
-
+    // On by default: the sweep runs without REQUIRE_EMAIL_VERIFICATION.
     const applied = runScript('cleanup-unverified-accounts.ts', ['--apply'])
-    expect(applied).toMatch(/Deleted \d+, deactivated \d+, kept \d+/)
+    expect(applied).toMatch(/Deactivated and emailed \d+, deleted \d+, kept \d+/)
 
-    expect(userState(old)).toBe('deleted')
-    expect(userState(week)).toBe('deactivated')
-    for (const id of [
-      fresh,
-      agent,
-      signedIn,
-      provider,
-      invited,
-      verified.id,
-      holdsData.id,
-      sessionOnly.id,
-    ]) {
-      expect(userState(id)).toBe('active')
+    expect(userState(noticed)).toBe('deleted')
+    expect(userState(noticedWithData.id)).toBe('deactivated')
+    // Old but never noticed: deactivated with the full notice, not deleted on the spot.
+    for (const id of [week, old, signupDayOnly]) {
+      expect(userState(id)).toBe('deactivated')
+      expect(sweepState(id).marker).not.toBe('')
+      expect(sweepState(id).nonce).not.toBe('')
     }
+    for (const id of untouched) expect(userState(id)).toBe('active')
+
+    // One notice: a second run sends none (the link it stored stays the one in the inbox).
+    const first = sweepState(week)
+    runScript('cleanup-unverified-accounts.ts', ['--apply'])
+    expect(sweepState(week)).toEqual(first)
+
+    // The link verifies the address and reactivates the account; a second click changes nothing.
+    const token = keepAccountToken(week, primaryEmail(week), first.nonce)
+    const kept = await TestHelpers.graphql<{ keepAccount: boolean }>(KEEP_ACCOUNT, { token })
+    expect(kept.data.errors).toBeUndefined()
+    expect(kept.data.data.keepAccount).toBe(true)
+    expect(userState(week)).toBe('active')
+    expect(isVerified(week)).toBe(true)
+    expect(sweepState(week)).toEqual({ marker: '', nonce: '' })
+    const again = await TestHelpers.graphql<{ keepAccount: boolean }>(KEEP_ACCOUNT, { token })
+    expect(again.data.errors).toBeUndefined()
+    expect(again.data.data.keepAccount).toBe(true)
+    // Verified, and signed in to with its password (the link sends them to sign in).
+    const user = await TestHelpers.loginUser(primaryEmail(week))
+    expect(user.id).toBe(week)
+
+    // A link for another account's notice is refused, generically.
+    const forged = keepAccountToken(old, primaryEmail(old), 'not-the-stored-id')
+    const refused = await TestHelpers.graphql(KEEP_ACCOUNT, { token: forged })
+    expect(refused.data.errors?.[0]?.message).toMatch(/not valid/i)
+    expect(userState(old)).toBe('deactivated')
   }, 300_000)
 })

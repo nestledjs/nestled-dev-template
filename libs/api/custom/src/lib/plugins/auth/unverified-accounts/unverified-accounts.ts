@@ -2,9 +2,10 @@ import { Logger } from '@nestjs/common'
 import { Prisma, type PrismaClient } from '@nestled-template/api/prisma'
 
 /**
- * Account maintenance around email verification, shared by the daily cleanup job and the two
- * operator scripts (scripts/backfill-verified-accounts.ts, scripts/cleanup-unverified-accounts.ts).
- * Every function takes the database client, so the scripts run it without the Nest app.
+ * Account maintenance around email verification, shared by the daily unused-account sweep and the
+ * two operator scripts (scripts/backfill-verified-accounts.ts, scripts/cleanup-unverified-accounts.ts).
+ * Every function takes the database client, so the scripts run it without the Nest app; the one
+ * step that needs the app (mailing the "keep my account" notice) is passed in as a callback.
  */
 
 type Db = PrismaClient
@@ -50,21 +51,34 @@ export type GrandfatherCandidate = AccountSummary & {
   reasons: Array<'signed-in-with-data' | 'login-provider' | 'invited'>
 }
 
+/** What the sweep does to an account: deactivate it and mail the notice, or delete it. */
+export type SweepAction = 'deactivate-and-email' | 'delete'
+
 export type CleanupResult = {
   dryRun: boolean
-  /** Accounts past UNVERIFIED_ACCOUNT_DELETE_DAYS. */
+  /** Deactivated unused accounts whose notice is old enough for deletion. */
   deleteCandidates: number
-  /** Active accounts past UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (and not yet due for deletion). */
+  /** Active unused accounts past UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS. */
   deactivateCandidates: number
   deleted: number
+  /** Deactivated, and their notice mailed. */
   deactivated: number
-  /** Deletion candidates left in place: they hold data, or verified or signed in meanwhile. */
+  /** Deletion candidates left deactivated: no longer unused, or holding data, or still referred to. */
   kept: number
+  /** Deactivation candidates left active because their notice could not be sent (retried next run). */
+  noticeFailed: number
   /** The accounts selected for deletion, for the owner to review (the dry run prints them). */
   toDelete: AccountSummary[]
-  /** The accounts selected for deactivation (none whose organization holds data). */
+  /** The accounts selected for deactivation and the notice. */
   toDeactivate: AccountSummary[]
 }
+
+/**
+ * Mails the "we deactivate unused accounts, click to keep yours" notice, with the date the account
+ * will be deleted. Resolves true once it is sent, false (or a throw) when it was not: the sweep then
+ * puts the account back as it was, so no account is ever deactivated without its notice.
+ */
+export type UnusedAccountNotifier = (account: AccountSummary, deleteOn: Date) => Promise<boolean>
 
 /** A Prisma condition matching an address in one of `domains` or a subdomain of one. */
 function inDomains(domains: string[]): Prisma.EmailWhereInput {
@@ -88,26 +102,64 @@ export function protectedAccountExclusions(settings: MaintenanceSettings): Prism
 }
 
 /**
- * The accounts the cleanup may consider: never verified, never signed in, never held a session,
- * not a super admin, no login-provider account, no platform role, created before `cutoff`, and not
- * protected. A session row counts as having signed in: register with verification optional signs
- * the account in without setting lastSuccessfulLogin.
+ * The part of "unused" a query can say: never verified, not a super admin, no login-provider
+ * account, no platform role, no API token, created before `cutoff`, and not protected. The rest
+ * (no activity after the signup day, not invited, no shared organization, no data) is checked on
+ * the rows; see findUnusedAccounts.
  */
-export function unverifiedAccountWhere(
+export function unusedAccountWhere(
   cutoff: Date,
   settings: MaintenanceSettings,
 ): Prisma.UserWhereInput {
   return {
     accountVerifiedAt: null,
     emailValidated: false,
-    lastSuccessfulLogin: null,
-    activeSessions: { none: {} },
     isSuperAdmin: false,
     createdAt: { lt: cutoff },
     oAuthAccounts: { none: {} },
     platformRoleAssignments: { none: {} },
+    apiTokens: { none: {} },
     AND: protectedAccountExclusions(settings),
   }
+}
+
+/** The first instant after the (UTC) day the account was created. */
+export function endOfSignupDay(createdAt: Date): Date {
+  return new Date(
+    Date.UTC(createdAt.getUTCFullYear(), createdAt.getUTCMonth(), createdAt.getUTCDate() + 1),
+  )
+}
+
+/** The activity "unused" looks at: sign-ins and the most recently used session. */
+const activitySelect = {
+  createdAt: true,
+  lastSuccessfulLogin: true,
+  // lastActiveAt starts at the session's creation and only moves forward, so the session used
+  // last also carries the latest creation time that matters.
+  activeSessions: {
+    select: { createdAt: true, lastActiveAt: true },
+    orderBy: { lastActiveAt: 'desc' },
+    take: 1,
+  },
+} as const
+
+type ActivityRow = {
+  createdAt: Date
+  lastSuccessfulLogin: Date | null
+  activeSessions: Array<{ createdAt: Date; lastActiveAt: Date }>
+}
+
+/**
+ * Whether the account was used after the day it signed up: a sign-in, or a session created or
+ * used, on a later day. Activity on the signup day itself does not count (register signs the new
+ * account in), so a bot that signed up and left looks unused, and a person who came back does not.
+ */
+export function usedAfterSignupDay(row: ActivityRow): boolean {
+  const dayEnd = endOfSignupDay(row.createdAt).getTime()
+  if (row.lastSuccessfulLogin && row.lastSuccessfulLogin.getTime() >= dayEnd) return true
+  return row.activeSessions.some(
+    session => session.createdAt.getTime() >= dayEnd || session.lastActiveAt.getTime() >= dayEnd,
+  )
 }
 
 const summarySelect = {
@@ -161,25 +213,30 @@ async function usersSharingAnOrganization(db: Db | Tx, userIds: string[]): Promi
   )
 }
 
-/** Cleanup candidates created before `cutoff`, minus invited accounts and shared organizations. */
-export async function findUnverifiedAccounts(
+/**
+ * The unused accounts among those matching unusedAccountWhere(cutoff) and `extra`: not used after
+ * their signup day, no accepted invitation for their address, and no organization shared with
+ * anyone. Whether their organization holds data is checked separately (accountsHoldingData).
+ */
+export async function findUnusedAccounts(
   db: Db,
   cutoff: Date,
   settings: MaintenanceSettings,
   extra: Prisma.UserWhereInput = {},
 ): Promise<AccountSummary[]> {
   const rows = await db.user.findMany({
-    where: { ...unverifiedAccountWhere(cutoff, settings), ...extra },
-    select: summarySelect,
+    where: { ...unusedAccountWhere(cutoff, settings), ...extra },
+    select: { ...summarySelect, ...activitySelect },
     orderBy: { createdAt: 'asc' },
   })
-  const allEmails = rows.flatMap(row => row.emails.flatMap(entry => entry.email ?? []))
+  const unused = rows.filter(row => !usedAfterSignupDay(row))
+  const allEmails = unused.flatMap(row => row.emails.flatMap(entry => entry.email ?? []))
   const invited = await acceptedInvitationEmails(db, allEmails)
   const sharing = await usersSharingAnOrganization(
     db,
-    rows.map(row => row.id),
+    unused.map(row => row.id),
   )
-  return rows
+  return unused
     .filter(row => !sharing.has(row.id))
     .filter(row => !row.emails.some(entry => entry.email && invited.has(entry.email.toLowerCase())))
     .map(summarize)
@@ -232,13 +289,72 @@ export async function organizationHoldsData(db: Db | Tx, organizationId: string)
   return false
 }
 
+/** Locks the User row for the rest of the transaction: a sign-in or a verify racing this waits. */
+async function lockUser(tx: Tx, userId: string): Promise<void> {
+  await tx.$queryRaw(Prisma.sql`SELECT 1 FROM "User" WHERE "id" = ${userId} FOR UPDATE`)
+}
+
 /**
- * Deletes one abandoned account, with any organization it is the only member of, in a transaction.
- * Returns 'kept' (and changes nothing) when the account no longer qualifies (it verified or signed in
- * since it was selected), when an organization it belongs to has another member or holds data, or
- * when some other table still refers to it.
+ * Whether the account, read again under its row lock, is still unused: matches
+ * unusedAccountWhere(cutoff) and `extra`, not used after its signup day, and no organization it
+ * belongs to holds data or has another member.
  */
-export async function deleteUnverifiedAccount(
+async function stillUnused(
+  tx: Tx,
+  userId: string,
+  cutoff: Date,
+  settings: MaintenanceSettings,
+  extra: Prisma.UserWhereInput,
+): Promise<{ organizationIds: string[] } | null> {
+  const row = await tx.user.findFirst({
+    where: { id: userId, ...unusedAccountWhere(cutoff, settings), ...extra },
+    select: { ...activitySelect, organizations: { select: { organizationId: true } } },
+  })
+  if (!row || usedAfterSignupDay(row)) return null
+  const organizationIds = row.organizations.map(membership => membership.organizationId)
+  if (await anyOrganizationHoldsData(tx, organizationIds)) return null
+  return { organizationIds }
+}
+
+/** The days between the notice and the deletion: never less than one. */
+function noticeDays(settings: CleanupSettings): number {
+  return Math.max(1, settings.deleteDays - settings.deactivateDays)
+}
+
+/**
+ * When an account deactivated at `deactivatedAt` will be deleted: UNVERIFIED_ACCOUNT_DELETE_DAYS
+ * after signup, but never sooner than the notice period after the notice (so turning the sweep on
+ * for an old database still gives every account its full notice).
+ */
+export function deletionDate(
+  account: { createdAt: Date },
+  deactivatedAt: Date,
+  settings: CleanupSettings,
+): Date {
+  const bySignup = account.createdAt.getTime() + settings.deleteDays * DAY_MS
+  const byNotice = deactivatedAt.getTime() + noticeDays(settings) * DAY_MS
+  return new Date(Math.max(bySignup, byNotice))
+}
+
+/** Which deactivated accounts are due for deletion at `now`. */
+function deletionWhere(now: Date, settings: CleanupSettings): Prisma.UserWhereInput {
+  return {
+    isActive: false,
+    unusedAccountDeactivatedAt: {
+      not: null,
+      lte: new Date(now.getTime() - noticeDays(settings) * DAY_MS),
+    },
+  }
+}
+
+/**
+ * Deletes one unused account the sweep deactivated (and mailed) at least the notice period ago,
+ * with any organization it is the only member of, in a transaction. Returns 'kept' (and changes
+ * nothing) when the account is no longer unused, when an organization it belongs to has another
+ * member or holds data, or when some other table still refers to it. A kept account stays
+ * deactivated.
+ */
+export async function deleteUnusedAccount(
   db: Db,
   userId: string,
   settings: CleanupSettings,
@@ -247,21 +363,13 @@ export async function deleteUnverifiedAccount(
   const cutoff = new Date(now.getTime() - settings.deleteDays * DAY_MS)
   try {
     return await db.$transaction(async (tx): Promise<'deleted'> => {
-      // Locks the row and re-checks the criteria: a verify racing this waits, then finds no user.
       // Every way out short of the delete throws KeepAccount, so nothing written here survives.
-      const locked = await tx.user.updateMany({
-        where: { id: userId, ...unverifiedAccountWhere(cutoff, settings) },
-        data: { activeOrganizationId: null },
-      })
-      if (locked.count === 0) throw new KeepAccount()
+      await lockUser(tx, userId)
+      const unused = await stillUnused(tx, userId, cutoff, settings, deletionWhere(now, settings))
+      if (!unused) throw new KeepAccount()
 
-      const memberships = await tx.organizationMember.findMany({
-        where: { userId },
-        select: { organizationId: true },
-      })
-      const organizationIds = memberships.map(membership => membership.organizationId)
-      if (await anyOrganizationHoldsData(tx, organizationIds)) throw new KeepAccount()
-
+      const { organizationIds } = unused
+      await tx.user.update({ where: { id: userId }, data: { activeOrganizationId: null } })
       if (organizationIds.length > 0) {
         const inOrganizations = { organizationId: { in: organizationIds } }
         await tx.auditLog.deleteMany({ where: inOrganizations })
@@ -275,13 +383,65 @@ export async function deleteUnverifiedAccount(
     })
   } catch (error) {
     if (error instanceof KeepAccount) return 'kept'
-    // A table the cleanup does not know about still refers to the account (a foreign key), or the
+    // A table the sweep does not know about still refers to the account (a foreign key), or the
     // delete failed some other way. The account stays, deactivated; the next run tries again.
     logger.warn(
-      `Kept unverified account ${userId}: ${error instanceof Error ? error.message : 'unknown error'}`,
+      `Kept unused account ${userId}: ${error instanceof Error ? error.message : 'unknown error'}`,
     )
     return 'kept'
   }
+}
+
+/**
+ * Deactivates one unused account (`isActive=false`, `deactivatedAt`, `unusedAccountDeactivatedAt`)
+ * after re-checking, under its row lock, that it is still unused. Deactivation also retires any
+ * session or token it holds. Returns whether it was deactivated.
+ */
+export async function deactivateUnusedAccount(
+  db: Db,
+  userId: string,
+  settings: CleanupSettings,
+  now: Date,
+): Promise<boolean> {
+  const cutoff = new Date(now.getTime() - settings.deactivateDays * DAY_MS)
+  return db.$transaction(async tx => {
+    await lockUser(tx, userId)
+    const unused = await stillUnused(tx, userId, cutoff, settings, {
+      isActive: true,
+      unusedAccountDeactivatedAt: null,
+    })
+    if (!unused) return false
+    await tx.user.update({
+      where: { id: userId },
+      data: { isActive: false, deactivatedAt: now, unusedAccountDeactivatedAt: now },
+    })
+    return true
+  })
+}
+
+/**
+ * Puts back an account deactivated at `deactivatedAt` whose notice could not be sent: no account is
+ * deactivated without its notice. Only an account still in exactly that state is touched.
+ */
+async function undoDeactivation(db: Db, userId: string, deactivatedAt: Date): Promise<void> {
+  await db.user.updateMany({
+    where: { id: userId, isActive: false, unusedAccountDeactivatedAt: deactivatedAt },
+    data: { isActive: true, deactivatedAt: null, unusedAccountDeactivatedAt: null },
+  })
+}
+
+/**
+ * Reactivates an account the sweep deactivated, inside the transaction that verified its email
+ * (the keep link, the verification link or the code). An account deactivated any other way (an
+ * admin, the owner's own deletion request) has no `unusedAccountDeactivatedAt` and is left alone.
+ * Returns whether it was reactivated.
+ */
+export async function reactivateUnusedAccount(tx: Tx, userId: string): Promise<boolean> {
+  const reactivated = await tx.user.updateMany({
+    where: { id: userId, isActive: false, unusedAccountDeactivatedAt: { not: null } },
+    data: { isActive: true, deactivatedAt: null, unusedAccountDeactivatedAt: null },
+  })
+  return reactivated.count > 0
 }
 
 /** The account's own auth records: everything that refers to a user who never signed in. */
@@ -298,34 +458,47 @@ async function deleteAccountRecords(tx: Tx, userId: string): Promise<void> {
 }
 
 /**
- * One cleanup pass. Accounts past UNVERIFIED_ACCOUNT_DELETE_DAYS are deleted (see
- * deleteUnverifiedAccount); active accounts past UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS are deactivated
- * (`isActive = false`, `deactivatedAt`), which also retires any session or token they hold. A dry run
- * counts both and changes nothing.
+ * One pass of the unused-account sweep.
  *
- * Never touched: verified accounts, anyone who has ever signed in or held a session, super admins,
- * login-provider and invited accounts, members of an organization with someone else in it, excluded
- * email domains and protectedAccountConditions(). An account whose organization holds data is
- * neither deleted nor deactivated.
+ * An account is unused when it never verified its email, was not signed in to and had no session
+ * created or used after the day it signed up, and nothing was created in its organization beyond
+ * what signup made (see organizationHoldsData). Never touched: super admins, login-provider and
+ * invited accounts, accounts with a platform role or an API token, members of an organization with
+ * someone else in it, excluded email domains and protectedAccountConditions().
+ *
+ * - Active unused accounts older than UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS are deactivated, one at a
+ *   time, and `notify` mails each one its "keep my account" notice. When the notice is not sent the
+ *   deactivation is undone, and the next run tries again.
+ * - Accounts this sweep deactivated are deleted once they are older than
+ *   UNVERIFIED_ACCOUNT_DELETE_DAYS and their notice is at least the notice period old (see
+ *   deletionDate), and only while they are still unused with no data; otherwise they stay
+ *   deactivated.
+ *
+ * A dry run lists both and changes nothing (it needs no `notify`).
  */
 export async function runUnverifiedAccountCleanup(
   db: Db,
   settings: CleanupSettings,
-  options: { dryRun: boolean; now?: Date },
+  options: { dryRun: boolean; now?: Date; notify?: UnusedAccountNotifier },
 ): Promise<CleanupResult> {
   const now = options.now ?? new Date()
   const deleteCutoff = new Date(now.getTime() - settings.deleteDays * DAY_MS)
   const deactivateCutoff = new Date(now.getTime() - settings.deactivateDays * DAY_MS)
 
-  const deletable = await findUnverifiedAccounts(db, deleteCutoff, settings)
-  const deleteIds = new Set(deletable.map(account => account.id))
-  const deactivatable = (
-    await findUnverifiedAccounts(db, deactivateCutoff, settings, { isActive: true })
-  ).filter(account => !deleteIds.has(account.id))
-  // Someone used an account whose organization holds data: it is not abandoned signup debris, so
-  // it is neither deleted nor deactivated, and the dry run does not list it.
+  const deletable = await findUnusedAccounts(
+    db,
+    deleteCutoff,
+    settings,
+    deletionWhere(now, settings),
+  )
+  const deactivatable = await findUnusedAccounts(db, deactivateCutoff, settings, {
+    isActive: true,
+    unusedAccountDeactivatedAt: null,
+  })
+  // An account whose organization holds data is not unused: neither deleted nor deactivated, and
+  // the dry run does not list it.
   const holdingData = await accountsHoldingData(db, [
-    ...deleteIds,
+    ...deletable.map(account => account.id),
     ...deactivatable.map(account => account.id),
   ])
   const toDelete = deletable.filter(account => !holdingData.has(account.id))
@@ -338,41 +511,51 @@ export async function runUnverifiedAccountCleanup(
     deleted: 0,
     deactivated: 0,
     kept: 0,
+    noticeFailed: 0,
     toDelete,
     toDeactivate,
   }
   if (options.dryRun) return result
-
-  // One account at a time: each delete is its own transaction, and a nightly pass of a few rows
-  // gains nothing from holding many connections at once.
-  const keptIds: string[] = []
-  for (const account of toDelete) {
-    const outcome = await deleteUnverifiedAccount(db, account.id, settings, now) // NOSONAR typescript:S9382
-    if (outcome === 'deleted') result.deleted++
-    else keptIds.push(account.id)
+  if (toDeactivate.length > 0 && !options.notify) {
+    throw new Error('The unused-account sweep needs a notifier to deactivate accounts')
   }
-  result.kept = keptIds.length
 
-  // A kept account is deactivated only when it was kept for another reason (a foreign key the
-  // delete did not know about, say), never because its organization holds data.
-  const keptHoldingData = await accountsHoldingData(db, keptIds)
-  const deactivateIds = [
-    ...toDeactivate.map(account => account.id),
-    ...keptIds.filter(id => !keptHoldingData.has(id)),
-  ]
-  if (deactivateIds.length > 0) {
-    // The criteria again in the write, so an account that verified or signed in meanwhile is left.
-    const deactivated = await db.user.updateMany({
-      where: {
-        id: { in: deactivateIds },
-        isActive: true,
-        ...unverifiedAccountWhere(deactivateCutoff, settings),
-      },
-      data: { isActive: false, deactivatedAt: now },
-    })
-    result.deactivated = deactivated.count
+  // One account at a time: each is its own transaction, and a nightly pass of a few rows gains
+  // nothing from holding many connections at once.
+  for (const account of toDelete) {
+    const outcome = await deleteUnusedAccount(db, account.id, settings, now) // NOSONAR typescript:S9382
+    if (outcome === 'deleted') result.deleted++
+    else result.kept++
+  }
+
+  for (const account of toDeactivate) {
+    const deactivated = await deactivateUnusedAccount(db, account.id, settings, now) // NOSONAR typescript:S9382
+    if (!deactivated) continue
+    const sent = await sendNotice(options.notify, account, deletionDate(account, now, settings)) // NOSONAR typescript:S9382
+    if (sent) {
+      result.deactivated++
+    } else {
+      await undoDeactivation(db, account.id, now) // NOSONAR typescript:S9382
+      result.noticeFailed++
+    }
   }
   return result
+}
+
+/** Runs the notifier, turning a throw into "not sent" (logged). */
+async function sendNotice(
+  notify: UnusedAccountNotifier | undefined,
+  account: AccountSummary,
+  deleteOn: Date,
+): Promise<boolean> {
+  try {
+    return (await notify?.(account, deleteOn)) === true
+  } catch (error) {
+    logger.warn(
+      `Unused-account notice to ${account.id} not sent: ${error instanceof Error ? error.message : 'unknown error'}`,
+    )
+    return false
+  }
 }
 
 /**

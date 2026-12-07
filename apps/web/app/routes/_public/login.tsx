@@ -22,10 +22,11 @@ import {
 } from '@nestled-template/shared/apollo'
 import { useMutation } from '@apollo/client/react'
 import { isEmailNotVerifiedError, usePublicSignupEnabled } from '../../signup-settings'
+import { EmailCodeForm } from '../../components/email-code-form'
 
 /** EMAIL_NOT_VERIFIED: the password was right, and the API has sent a fresh link (at most once every 15 minutes). */
 export const EMAIL_NOT_VERIFIED_MESSAGE =
-  'Please verify your email address before signing in. We have sent a new verification link to your inbox.'
+  'Please verify your email address before signing in. We have sent a new verification link and code to your inbox.'
 
 // A request the session middleware judged signed in goes straight on; any other verdict (signed
 // out, or unknown during an outage) renders the form. The verdict is the API's own answer, so this
@@ -71,6 +72,9 @@ export default function LoginPage() {
   const notice = signInNotice(useLocation().state)
   const [searchParams, setSearchParams] = useSearchParams()
   const [formError, setFormError] = useState<string | null>(null)
+  // The sign-in refused with EMAIL_NOT_VERIFIED: entering the emailed code verifies the account,
+  // and the same sign-in is then sent again.
+  const [unverifiedLogin, setUnverifiedLogin] = useState<LoginInput | null>(null)
   const publicSignupEnabled = usePublicSignupEnabled()
 
   // OAuth hand-off: a 2FA-enabled user who authenticated with Google/GitHub is redirected here
@@ -123,6 +127,7 @@ export default function LoginPage() {
   async function processLogin(input: LoginInput) {
     console.log('Login Clicked')
     setFormError(null)
+    setUnverifiedLogin(null)
     try {
       const { data } = await loginMutation({ variables: { input } })
       const loginInfo = data?.login
@@ -145,6 +150,7 @@ export default function LoginPage() {
     } catch (error) {
       if (isEmailNotVerifiedError(error)) {
         setFormError(EMAIL_NOT_VERIFIED_MESSAGE)
+        setUnverifiedLogin(input)
         return
       }
       setFormError((error as Error)?.message || 'Something went wrong')
@@ -272,6 +278,13 @@ export default function LoginPage() {
           <div className="text-center text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 rounded-lg p-3 text-sm">
             {formError}
           </div>
+        )}
+        {unverifiedLogin && (
+          <EmailCodeForm
+            mode="signed-out"
+            email={unverifiedLogin.email}
+            onVerified={() => processLogin(unverifiedLogin)}
+          />
         )}
         <Form id="login-form" theme={formTheme} fields={fields} submit={processLogin} />
 

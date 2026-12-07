@@ -5,15 +5,20 @@ import {
 } from './unverified-account-cleanup.service'
 import {
   applyGrandfather,
-  deleteUnverifiedAccount,
+  deactivateUnusedAccount,
+  deleteUnusedAccount,
+  deletionDate,
+  endOfSignupDay,
   findGrandfatherCandidates,
-  findUnverifiedAccounts,
+  findUnusedAccounts,
   organizationHoldsData,
-  resetOrganizationTableCache,
-  systemAuditActorId,
   protectedAccountExclusions,
+  reactivateUnusedAccount,
+  resetOrganizationTableCache,
   runUnverifiedAccountCleanup,
-  unverifiedAccountWhere,
+  systemAuditActorId,
+  unusedAccountWhere,
+  usedAfterSignupDay,
 } from './unverified-accounts'
 
 // The queries themselves run against Postgres in apps/api-e2e/src/auth/unverified-accounts.spec.ts.
@@ -26,18 +31,17 @@ const settings = {
   excludedEmailDomains: ['agents.example.com'],
 }
 
-describe('unverifiedAccountWhere', () => {
-  it('selects only never-verified, never-signed-in, session-less password accounts created before the cutoff', () => {
+describe('unusedAccountWhere', () => {
+  it('selects never-verified password accounts with no provider, platform role or API token, created before the cutoff', () => {
     const cutoff = new Date('2026-11-06T00:00:00Z')
-    expect(unverifiedAccountWhere(cutoff, settings)).toEqual({
+    expect(unusedAccountWhere(cutoff, settings)).toEqual({
       accountVerifiedAt: null,
       emailValidated: false,
-      lastSuccessfulLogin: null,
-      activeSessions: { none: {} },
       isSuperAdmin: false,
       createdAt: { lt: cutoff },
       oAuthAccounts: { none: {} },
       platformRoleAssignments: { none: {} },
+      apiTokens: { none: {} },
       AND: protectedAccountExclusions(settings),
     })
   })
@@ -59,34 +63,199 @@ describe('unverifiedAccountWhere', () => {
   })
 })
 
-function cleanupDb(rows: Array<{ id: string; createdAt: Date }>) {
-  return {
+describe('usedAfterSignupDay', () => {
+  const createdAt = new Date('2026-11-01T18:30:00Z')
+  const sameDay = new Date('2026-11-01T23:59:00Z')
+  const nextDay = new Date('2026-11-02T00:00:00Z')
+
+  it('ends the signup day at the next UTC midnight', () => {
+    expect(endOfSignupDay(createdAt)).toEqual(nextDay)
+  })
+
+  it('ignores activity on the signup day itself: register signs the new account in', () => {
+    expect(
+      usedAfterSignupDay({
+        createdAt,
+        lastSuccessfulLogin: sameDay,
+        activeSessions: [{ createdAt, lastActiveAt: sameDay }],
+      }),
+    ).toBe(false)
+    expect(usedAfterSignupDay({ createdAt, lastSuccessfulLogin: null, activeSessions: [] })).toBe(
+      false,
+    )
+  })
+
+  it('counts a real user who kept using the signup session on a later day', () => {
+    expect(
+      usedAfterSignupDay({
+        createdAt,
+        lastSuccessfulLogin: null,
+        activeSessions: [{ createdAt, lastActiveAt: nextDay }],
+      }),
+    ).toBe(true)
+  })
+
+  it('counts a sign-in, or a new session, on a later day', () => {
+    expect(
+      usedAfterSignupDay({ createdAt, lastSuccessfulLogin: nextDay, activeSessions: [] }),
+    ).toBe(true)
+    expect(
+      usedAfterSignupDay({
+        createdAt,
+        lastSuccessfulLogin: null,
+        activeSessions: [{ createdAt: nextDay, lastActiveAt: nextDay }],
+      }),
+    ).toBe(true)
+  })
+})
+
+describe('deletionDate', () => {
+  const created = new Date('2026-11-01T03:00:00Z')
+
+  it('is UNVERIFIED_ACCOUNT_DELETE_DAYS after signup for an account noticed on day 7', () => {
+    const noticed = new Date(created.getTime() + 7 * DAY)
+    expect(deletionDate({ createdAt: created }, noticed, settings)).toEqual(
+      new Date(created.getTime() + 30 * DAY),
+    )
+  })
+
+  it('never gives an old account less than the full notice period', () => {
+    const noticed = new Date(created.getTime() + 90 * DAY)
+    expect(deletionDate({ createdAt: created }, noticed, settings)).toEqual(
+      new Date(noticed.getTime() + 23 * DAY),
+    )
+  })
+})
+
+type Row = {
+  id: string
+  createdAt: Date
+  isActive?: boolean
+  unusedAccountDeactivatedAt?: Date | null
+  lastSuccessfulLogin?: Date | null
+  sessions?: Array<{ createdAt: Date; lastActiveAt: Date }>
+}
+
+/** A Prisma stand-in for the sweep's listing: filters `rows` the way the where clauses would. */
+function sweepDb(rows: Row[]) {
+  const matches = (row: Row, where: any) => {
+    if (where.createdAt?.lt && !(row.createdAt < where.createdAt.lt)) return false
+    if (where.isActive !== undefined && (row.isActive ?? true) !== where.isActive) return false
+    const marker = where.unusedAccountDeactivatedAt
+    if (marker === null && row.unusedAccountDeactivatedAt) return false
+    if (
+      marker?.lte &&
+      !(row.unusedAccountDeactivatedAt && row.unusedAccountDeactivatedAt <= marker.lte)
+    )
+      return false
+    return true
+  }
+  const db: any = {
     user: {
       findMany: jest.fn(async ({ where }: any) =>
         rows
-          .filter(row => row.createdAt < where.createdAt.lt)
-          .map(row => ({ ...row, lastSuccessfulLogin: null, emails: [] })),
+          .filter(row => matches(row, where))
+          .map(row => ({
+            id: row.id,
+            createdAt: row.createdAt,
+            lastSuccessfulLogin: row.lastSuccessfulLogin ?? null,
+            activeSessions: row.sessions ?? [],
+            emails: [{ email: `${row.id}@x.com`, primary: true }],
+          })),
       ),
-      updateMany: jest.fn(async ({ where }: any) => ({ count: where.id.in.length })),
+      findFirst: jest.fn(async ({ where }: any) => {
+        const row = rows.find(candidate => candidate.id === where.id && matches(candidate, where))
+        return row
+          ? {
+              createdAt: row.createdAt,
+              lastSuccessfulLogin: row.lastSuccessfulLogin ?? null,
+              activeSessions: row.sessions ?? [],
+              organizations: [],
+            }
+          : null
+      }),
+      update: jest.fn(async ({ where, data }: any) => {
+        const row = rows.find(candidate => candidate.id === where.id)
+        if (row && 'isActive' in data) {
+          row.isActive = data.isActive
+          row.unusedAccountDeactivatedAt = data.unusedAccountDeactivatedAt
+        }
+        return row
+      }),
+      updateMany: jest.fn(async ({ where, data }: any) => {
+        const row = rows.find(
+          candidate =>
+            candidate.id === where.id &&
+            candidate.unusedAccountDeactivatedAt === where.unusedAccountDeactivatedAt,
+        )
+        if (!row) return { count: 0 }
+        row.isActive = data.isActive
+        row.unusedAccountDeactivatedAt = data.unusedAccountDeactivatedAt
+        return { count: 1 }
+      }),
+      delete: jest.fn(),
     },
     invite: { findMany: jest.fn().mockResolvedValue([]) },
-    organizationMember: { findMany: jest.fn().mockResolvedValue([]) },
-    $transaction: jest.fn().mockRejectedValue(new Error('should not delete in a dry run')),
+    organizationMember: {
+      findMany: jest.fn().mockResolvedValue([]),
+      groupBy: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn(),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
   }
+  for (const table of [
+    'userSession',
+    'loginAttempt',
+    'securityEvent',
+    'passwordHistory',
+    'userPreference',
+    'apiToken',
+    'phoneNumber',
+    'email',
+    'auditLog',
+    'role',
+    'organization',
+  ]) {
+    db[table] = { deleteMany: jest.fn() }
+  }
+  db.$transaction = jest.fn(async (work: any) => work(db))
+  return db
 }
 
 describe('runUnverifiedAccountCleanup', () => {
   const now = new Date('2026-12-06T03:00:00Z')
-  const rows = [
-    { id: 'old', createdAt: new Date(now.getTime() - 40 * DAY) },
-    { id: 'week', createdAt: new Date(now.getTime() - 10 * DAY) },
-    { id: 'new', createdAt: new Date(now.getTime() - 2 * DAY) },
+  const daysAgo = (days: number) => new Date(now.getTime() - days * DAY)
+  const rows = (): Row[] => [
+    // Deactivated and mailed 25 days ago: due for deletion.
+    {
+      id: 'noticed',
+      createdAt: daysAgo(32),
+      isActive: false,
+      unusedAccountDeactivatedAt: daysAgo(25),
+    },
+    // Deactivated (by the sweep) only 5 days ago: not yet.
+    {
+      id: 'recent-notice',
+      createdAt: daysAgo(40),
+      isActive: false,
+      unusedAccountDeactivatedAt: daysAgo(5),
+    },
+    // Deactivated by an admin: never the sweep's to delete.
+    { id: 'admin-off', createdAt: daysAgo(60), isActive: false, unusedAccountDeactivatedAt: null },
+    { id: 'week', createdAt: daysAgo(10) },
+    { id: 'new', createdAt: daysAgo(2) },
+    // A real user, still on the session register gave them, a week after signing up.
+    {
+      id: 'real',
+      createdAt: daysAgo(10),
+      sessions: [{ createdAt: daysAgo(10), lastActiveAt: daysAgo(1) }],
+    },
   ]
 
-  it('a dry run counts and changes nothing', async () => {
-    const db = cleanupDb(rows)
+  it('a dry run lists what it would do and changes nothing', async () => {
+    const db = sweepDb(rows())
 
-    const result = await runUnverifiedAccountCleanup(db as any, settings, { dryRun: true, now })
+    const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: true, now })
 
     expect(result).toEqual({
       dryRun: true,
@@ -95,61 +264,102 @@ describe('runUnverifiedAccountCleanup', () => {
       deleted: 0,
       deactivated: 0,
       kept: 0,
-      // Listed for the owner to review, as the backfill lists its candidates.
-      toDelete: [expect.objectContaining({ id: 'old', email: null })],
+      noticeFailed: 0,
+      toDelete: [expect.objectContaining({ id: 'noticed', email: 'noticed@x.com' })],
       toDeactivate: [expect.objectContaining({ id: 'week' })],
     })
     expect(db.$transaction).not.toHaveBeenCalled()
-    expect(db.user.updateMany).not.toHaveBeenCalled()
   })
 
-  it('deactivates what it could not delete, re-checking the criteria in the write', async () => {
-    const db = cleanupDb(rows)
-    // The delete transaction finds the account no longer qualifies (it holds data, say).
-    db.user.updateMany.mockImplementation(async ({ where }: any) =>
-      where.id?.in ? { count: where.id.in.length } : { count: 0 },
+  it('deactivates an unused account, mails it once with its deletion date, and deletes a noticed one', async () => {
+    const data = rows()
+    const db = sweepDb(data)
+    const notify = jest.fn().mockResolvedValue(true)
+
+    const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: false, now, notify })
+
+    expect(result).toMatchObject({ deleted: 1, deactivated: 1, kept: 0, noticeFailed: 0 })
+    expect(db.user.delete).toHaveBeenCalledWith({ where: { id: 'noticed' } })
+    expect(notify).toHaveBeenCalledTimes(1)
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'week' }),
+      // Noticed on day 10, so the full 23-day notice runs past day 30.
+      new Date(now.getTime() + 23 * DAY),
     )
-    db.$transaction = jest.fn(async (work: any) => work(db)) as any
+    expect(data.find(row => row.id === 'week')).toMatchObject({
+      isActive: false,
+      unusedAccountDeactivatedAt: now,
+    })
+    // The real user, the admin's deactivation and the new account are left alone.
+    expect(data.find(row => row.id === 'real')?.isActive ?? true).toBe(true)
 
-    const result = await runUnverifiedAccountCleanup(db as any, settings, { dryRun: false, now })
+    // The next run finds the account deactivated, and mails nothing again.
+    notify.mockClear()
+    const again = await runUnverifiedAccountCleanup(db, settings, { dryRun: false, now, notify })
+    expect(again).toMatchObject({ deactivated: 0 })
+    expect(notify).not.toHaveBeenCalled()
+  })
 
-    expect(result).toMatchObject({ deleted: 0, kept: 1, deactivated: 2 })
-    const calls = db.user.updateMany.mock.calls
-    const deactivate = calls[calls.length - 1][0]
-    expect(deactivate.where.id.in).toEqual(['week', 'old'])
-    expect(deactivate.where).toMatchObject({ isActive: true, accountVerifiedAt: null })
-    expect(deactivate.data).toEqual({ isActive: false, deactivatedAt: now })
+  it('puts the account back when its notice cannot be sent', async () => {
+    const data = rows()
+    const db = sweepDb(data)
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+
+    const result = await runUnverifiedAccountCleanup(db, settings, {
+      dryRun: false,
+      now,
+      notify: jest.fn().mockRejectedValue(new Error('mail provider down')),
+    })
+
+    expect(result).toMatchObject({ deactivated: 0, noticeFailed: 1 })
+    expect(data.find(row => row.id === 'week')).toMatchObject({
+      isActive: true,
+      unusedAccountDeactivatedAt: null,
+    })
+    warn.mockRestore()
+  })
+
+  it('refuses to deactivate without a notifier', async () => {
+    await expect(
+      runUnverifiedAccountCleanup(sweepDb(rows()), settings, { dryRun: false, now }),
+    ).rejects.toThrow('notifier')
   })
 
   it('neither deletes nor deactivates an account whose organization holds data', async () => {
-    const db: any = cleanupDb(rows)
+    const db = sweepDb(rows())
     db.organizationMember.findMany = jest.fn(async ({ where, select }: any) =>
       select.organization
         ? []
         : where.userId.in.map((userId: string) => ({ userId, organizationId: `org-${userId}` })),
     )
-    db.organizationMember.groupBy = jest.fn(async () => [])
     db.$queryRaw = jest.fn(async (query: { sql: string }) =>
       query.sql.includes('information_schema') ? [{ table_name: 'Project' }] : [{ found: true }],
     )
-    db.user.updateMany = jest.fn(async ({ where }: any) =>
-      where.id?.in ? { count: where.id.in.length } : { count: 1 },
-    )
-    db.$transaction = jest.fn(async (work: any) => work(db))
     resetOrganizationTableCache()
+    const notify = jest.fn().mockResolvedValue(true)
 
     const dryRun = await runUnverifiedAccountCleanup(db, settings, { dryRun: true, now })
     expect(dryRun).toMatchObject({ toDelete: [], toDeactivate: [], deleteCandidates: 0 })
 
-    const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: false, now })
+    const result = await runUnverifiedAccountCleanup(db, settings, { dryRun: false, now, notify })
 
     expect(result).toMatchObject({ deleted: 0, kept: 0, deactivated: 0 })
     expect(db.$transaction).not.toHaveBeenCalled()
-    const deactivations = db.user.updateMany.mock.calls.filter(
-      ([call]: any) => call.data?.isActive === false,
-    )
-    expect(deactivations).toEqual([])
+    expect(notify).not.toHaveBeenCalled()
     resetOrganizationTableCache()
+  })
+})
+
+describe('reactivateUnusedAccount', () => {
+  it('reactivates only an account the sweep deactivated', async () => {
+    const tx = { user: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) } }
+    expect(await reactivateUnusedAccount(tx as any, 'user-1')).toBe(true)
+    expect(tx.user.updateMany).toHaveBeenCalledWith({
+      where: { id: 'user-1', isActive: false, unusedAccountDeactivatedAt: { not: null } },
+      data: { isActive: true, deactivatedAt: null, unusedAccountDeactivatedAt: null },
+    })
+    tx.user.updateMany.mockResolvedValue({ count: 0 })
+    expect(await reactivateUnusedAccount(tx as any, 'user-1')).toBe(false)
   })
 })
 
@@ -220,62 +430,59 @@ function cleanupConfig(cleanup: unknown, requireEmailVerification?: boolean) {
 }
 
 describe('UnverifiedAccountCleanupService', () => {
+  const auth = () => ({ sendUnusedAccountNotice: jest.fn().mockResolvedValue(true) })
+
   it('does nothing unless UNVERIFIED_ACCOUNT_CLEANUP_ENABLED is on', async () => {
     const data = { user: { findMany: jest.fn() } }
     for (const configured of [undefined, { ...settings, enabled: false }]) {
       const service = new UnverifiedAccountCleanupService(
         data as any,
         { get: () => configured } as any,
+        auth() as any,
       )
       expect(await service.runScheduled()).toBeNull()
     }
     expect(data.user.findMany).not.toHaveBeenCalled()
   })
 
-  it('runs and records an audit row when enabled', async () => {
-    const data = {
-      user: {
-        findMany: jest.fn().mockResolvedValue([]),
-        findFirst: jest.fn().mockResolvedValue({ id: 'admin-1' }),
-      },
-      invite: { findMany: jest.fn() },
-      organizationMember: { findMany: jest.fn() },
-      auditLog: { create: jest.fn() },
-    }
-    const service = new UnverifiedAccountCleanupService(
-      data as any,
-      cleanupConfig({ ...settings, enabled: true }, true) as any,
-    )
-
-    const result = await service.runScheduled()
-
-    expect(result).toMatchObject({ dryRun: false, deleted: 0, deactivated: 0 })
-    expect(data.auditLog.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ action: 'UNVERIFIED_ACCOUNTS_CLEANED', userId: 'admin-1' }),
-      }),
-    )
-  })
-
   it.each([
-    ['turned off', false],
-    ['not set (the default)', undefined],
+    ['optional (the default)', undefined],
+    ['required', true],
   ])(
-    'refuses to run, with a warning, while REQUIRE_EMAIL_VERIFICATION is %s',
+    'runs, mails through AuthService and records an audit row whether verification is %s',
     async (_case, required) => {
-      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
-      const data = { user: { findMany: jest.fn(), updateMany: jest.fn() } }
+      const now = Date.now()
+      const data = sweepDb([{ id: 'week', createdAt: new Date(now - 10 * DAY) }])
+      data.user.findFirst = jest.fn(async ({ where }: any) =>
+        where.isSuperAdmin
+          ? { id: 'admin-1' }
+          : {
+              createdAt: new Date(now - 10 * DAY),
+              lastSuccessfulLogin: null,
+              activeSessions: [],
+              organizations: [],
+            },
+      )
+      data.auditLog.create = jest.fn()
+      const authService = auth()
       const service = new UnverifiedAccountCleanupService(
-        data as any,
+        data,
         cleanupConfig({ ...settings, enabled: true }, required) as any,
+        authService as any,
       )
 
-      expect(await service.runScheduled()).toBeNull()
+      const result = await service.runScheduled()
 
-      expect(data.user.findMany).not.toHaveBeenCalled()
-      expect(data.user.updateMany).not.toHaveBeenCalled()
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('REQUIRE_EMAIL_VERIFICATION'))
-      warn.mockRestore()
+      expect(result).toMatchObject({ dryRun: false, deactivated: 1 })
+      expect(authService.sendUnusedAccountNotice).toHaveBeenCalledWith('week', expect.any(Date))
+      expect(data.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'UNVERIFIED_ACCOUNTS_CLEANED',
+            userId: 'admin-1',
+          }),
+        }),
+      )
     },
   )
 })
@@ -291,31 +498,24 @@ describe('cleanup schedule', () => {
 
   it('sets no timer unless enabled, and clears it on shutdown', () => {
     jest.useFakeTimers()
-    const disabled = new UnverifiedAccountCleanupService({} as any, { get: () => undefined } as any)
+    const disabled = new UnverifiedAccountCleanupService(
+      {} as any,
+      { get: () => undefined } as any,
+      {} as any,
+    )
     disabled.onApplicationBootstrap()
     expect(jest.getTimerCount()).toBe(0)
 
+    // Enabled on its own: it no longer waits for REQUIRE_EMAIL_VERIFICATION.
     const enabled = new UnverifiedAccountCleanupService(
       {} as any,
-      cleanupConfig({ ...settings, enabled: true }, true) as any,
+      cleanupConfig({ ...settings, enabled: true }) as any,
+      {} as any,
     )
     enabled.onApplicationBootstrap()
     expect(jest.getTimerCount()).toBe(1)
     enabled.onApplicationShutdown()
     expect(jest.getTimerCount()).toBe(0)
-  })
-
-  it('sets no timer when enabled without REQUIRE_EMAIL_VERIFICATION', () => {
-    jest.useFakeTimers()
-    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
-    const service = new UnverifiedAccountCleanupService(
-      {} as any,
-      cleanupConfig({ ...settings, enabled: true }) as any,
-    )
-    service.onApplicationBootstrap()
-    expect(jest.getTimerCount()).toBe(0)
-    expect(warn).toHaveBeenCalledTimes(1)
-    warn.mockRestore()
   })
 })
 
@@ -324,22 +524,41 @@ describe('cleanup schedule', () => {
  * column, `rowsIn` the ones holding a row for the organization asked about.
  */
 function accountDb(options: {
-  locked?: number
+  /** Whether the account still matches the criteria when read under its lock. */
+  found?: boolean
+  lastSuccessfulLogin?: Date
+  lastActiveAt?: Date
   members?: Record<string, number>
   memberships?: string[]
   rowsIn?: string[]
   failDelete?: Error
 }) {
   const tables = ['Role', 'OrganizationMember', 'AuditLog', 'Project', 'Invite']
+  const createdAt = new Date('2026-10-01T10:00:00Z')
   const db: any = {
     $queryRaw: jest.fn(async (query: { sql: string }) => {
       if (query.sql.includes('information_schema'))
         return tables.map(table_name => ({ table_name }))
+      if (query.sql.includes('FOR UPDATE')) return []
       const table = tables.find(name => query.sql.includes(`"${name}"`))
       return [{ found: (options.rowsIn ?? []).includes(table ?? '') }]
     }),
     user: {
-      updateMany: jest.fn().mockResolvedValue({ count: options.locked ?? 1 }),
+      findFirst: jest.fn(async () =>
+        options.found === false
+          ? null
+          : {
+              createdAt,
+              lastSuccessfulLogin: options.lastSuccessfulLogin ?? null,
+              activeSessions: options.lastActiveAt
+                ? [{ createdAt, lastActiveAt: options.lastActiveAt }]
+                : [],
+              organizations: (options.memberships ?? []).map(organizationId => ({
+                organizationId,
+              })),
+            },
+      ),
+      update: jest.fn(),
       delete: jest.fn(async () => {
         if (options.failDelete) throw options.failDelete
       }),
@@ -372,47 +591,89 @@ function accountDb(options: {
   return db
 }
 
-describe('deleteUnverifiedAccount', () => {
+describe('deleteUnusedAccount', () => {
   const now = new Date('2026-12-06T03:00:00Z')
   beforeEach(() => resetOrganizationTableCache())
 
   it('deletes the account and the organization only it belongs to', async () => {
     const db = accountDb({ memberships: ['org-1'] })
 
-    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('deleted')
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('deleted')
 
     expect(db.organization.deleteMany).toHaveBeenCalledWith({ where: { id: { in: ['org-1'] } } })
     expect(db.email.deleteMany).toHaveBeenCalledWith({ where: { userId: 'user-1' } })
     expect(db.user.delete).toHaveBeenCalledWith({ where: { id: 'user-1' } })
-    // Locked and re-checked against the criteria, at the delete cutoff.
-    expect(db.user.updateMany.mock.calls[0][0].where).toMatchObject({
+    // Locked, then re-checked against the criteria at the delete cutoff, for an account the sweep
+    // deactivated at least the notice period ago.
+    expect(db.$queryRaw.mock.calls[0][0].sql).toContain('FOR UPDATE')
+    expect(db.user.findFirst.mock.calls[0][0].where).toMatchObject({
       id: 'user-1',
       accountVerifiedAt: null,
+      isActive: false,
       createdAt: { lt: new Date(now.getTime() - 30 * DAY) },
+      unusedAccountDeactivatedAt: { not: null, lte: new Date(now.getTime() - 23 * DAY) },
     })
   })
 
-  it('keeps an account that no longer qualifies', async () => {
-    const db = accountDb({ locked: 0 })
-    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+  it('keeps an account that no longer matches', async () => {
+    const db = accountDb({ found: false })
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(db.user.delete).not.toHaveBeenCalled()
+  })
+
+  it('keeps a deactivated account whose owner was active after the signup day', async () => {
+    const db = accountDb({ lastSuccessfulLogin: new Date('2026-11-20T10:00:00Z') })
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('kept')
     expect(db.user.delete).not.toHaveBeenCalled()
   })
 
   it('keeps an account whose organization has another member', async () => {
     const db = accountDb({ memberships: ['org-1'], members: { 'org-1': 2 } })
-    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('kept')
     expect(db.organization.deleteMany).not.toHaveBeenCalled()
   })
 
   it('keeps an account whose organization holds data in any table', async () => {
     const db = accountDb({ memberships: ['org-1'], rowsIn: ['Project'] })
-    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('kept')
     expect(db.user.delete).not.toHaveBeenCalled()
   })
 
   it('keeps an account another table still refers to', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
     const db = accountDb({ failDelete: new Error('foreign key violation') })
-    expect(await deleteUnverifiedAccount(db, 'user-1', settings, now)).toBe('kept')
+    expect(await deleteUnusedAccount(db, 'user-1', settings, now)).toBe('kept')
+    warn.mockRestore()
+  })
+})
+
+describe('deactivateUnusedAccount', () => {
+  const now = new Date('2026-12-06T03:00:00Z')
+  beforeEach(() => resetOrganizationTableCache())
+
+  it('deactivates and marks an account still unused under its row lock', async () => {
+    const db = accountDb({})
+    expect(await deactivateUnusedAccount(db, 'user-1', settings, now)).toBe(true)
+    expect(db.user.findFirst.mock.calls[0][0].where).toMatchObject({
+      id: 'user-1',
+      isActive: true,
+      unusedAccountDeactivatedAt: null,
+      createdAt: { lt: new Date(now.getTime() - 7 * DAY) },
+    })
+    expect(db.user.update).toHaveBeenCalledWith({
+      where: { id: 'user-1' },
+      data: { isActive: false, deactivatedAt: now, unusedAccountDeactivatedAt: now },
+    })
+  })
+
+  it('never deactivates an account used after its signup day, or holding data', async () => {
+    const used = accountDb({ lastActiveAt: new Date('2026-11-30T09:00:00Z') })
+    expect(await deactivateUnusedAccount(used, 'user-1', settings, now)).toBe(false)
+    expect(used.user.update).not.toHaveBeenCalled()
+
+    const holding = accountDb({ memberships: ['org-1'], rowsIn: ['Project'] })
+    expect(await deactivateUnusedAccount(holding, 'user-1', settings, now)).toBe(false)
+    expect(holding.user.update).not.toHaveBeenCalled()
   })
 })
 
@@ -441,8 +702,8 @@ describe('organizationHoldsData', () => {
   })
 })
 
-describe('findUnverifiedAccounts', () => {
-  it('leaves out invited accounts and members of shared organizations', async () => {
+describe('findUnusedAccounts', () => {
+  it('leaves out invited accounts, members of shared organizations and accounts used after signup', async () => {
     const created = new Date('2026-10-01T00:00:00Z')
     const db = {
       user: {
@@ -451,19 +712,29 @@ describe('findUnverifiedAccounts', () => {
             id: 'a',
             createdAt: created,
             lastSuccessfulLogin: null,
+            activeSessions: [],
             emails: [{ email: 'a@x.com', primary: true }],
           },
           {
             id: 'b',
             createdAt: created,
             lastSuccessfulLogin: null,
+            activeSessions: [],
             emails: [{ email: 'B@x.com', primary: true }],
           },
           {
             id: 'c',
             createdAt: created,
             lastSuccessfulLogin: null,
+            activeSessions: [],
             emails: [{ email: 'c@x.com', primary: false }],
+          },
+          {
+            id: 'd',
+            createdAt: created,
+            lastSuccessfulLogin: new Date('2026-10-05T00:00:00Z'),
+            activeSessions: [],
+            emails: [{ email: 'd@x.com', primary: true }],
           },
         ]),
       },
@@ -476,7 +747,7 @@ describe('findUnverifiedAccounts', () => {
       },
     }
 
-    const accounts = await findUnverifiedAccounts(db as any, new Date(), settings)
+    const accounts = await findUnusedAccounts(db as any, new Date(), settings)
 
     expect(accounts).toEqual([
       { id: 'a', email: 'a@x.com', createdAt: created, lastSuccessfulLogin: null },

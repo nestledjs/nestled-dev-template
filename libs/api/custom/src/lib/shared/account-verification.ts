@@ -2,24 +2,11 @@ import { defaultPermissions, defaultRoles, type Prisma } from '@nestled-template
 
 type Tx = Prisma.TransactionClient
 
-/** Accounts verification may refuse: what JwtStrategy, the MCP middleware and login read. */
-export type VerifiableUser = {
-  accountVerifiedAt?: Date | string | null
-  isEmulating?: boolean | null
-}
-
 /**
- * Whether REQUIRE_EMAIL_VERIFICATION holds this account back: it has never verified an email.
- * Only an explicit null counts. A row read before the column existed (a cached user, a mock)
- * carries no field at all and is not treated as unverified. An admin emulating the account is
- * acting as themselves, so emulation passes.
+ * Whether the account has never verified an email (JwtStrategy, the MCP middleware, login and
+ * `@RequireVerifiedEmail()` all ask). Lives in api-utils with the decorator; re-exported here.
  */
-export function isAwaitingEmailVerification(user: object | null | undefined): boolean {
-  if (!user) return false
-  const { accountVerifiedAt, isEmulating } = user as VerifiableUser
-  if (isEmulating) return false
-  return accountVerifiedAt === null
-}
+export { isAwaitingEmailVerification } from '@nestled-template/api/utils'
 
 export type AccountVerificationOutcome = {
   /** The account had never been verified before this call. */
