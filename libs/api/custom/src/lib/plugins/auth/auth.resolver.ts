@@ -237,11 +237,16 @@ export class AuthResolver {
     const sessionInfo = this.sessionService.extractSessionInfo(context.req)
 
     const userToken = await this.service.register(input, sessionInfo)
-    // REQUIRE_EMAIL_VERIFICATION: no session until the email is verified, so no cookie.
-    if (userToken.status === AuthStatus.VERIFICATION_REQUIRED) {
+    // REQUIRE_EMAIL_VERIFICATION: no session until the email is verified, so no cookie. A trapped
+    // submission answers SIGNED_IN without a token (see AuthService.register): no cookie either, and
+    // no error, which would tell the bot it was caught.
+    if (
+      userToken.status === AuthStatus.VERIFICATION_REQUIRED ||
+      (!userToken.token && !userToken.user)
+    ) {
       return userToken
     }
-    if (!userToken?.token) {
+    if (!userToken.token) {
       throw new Error('Unable to register')
     }
     this.service.setCookie(context.res, userToken.token)
@@ -266,10 +271,11 @@ export class AuthResolver {
     const sessionInfo = this.sessionService.extractSessionInfo(context.req)
 
     const userToken = await this.service.registerWithInvitation(input, sessionInfo)
-    if (!userToken?.token) {
+    if (!userToken) {
       throw new Error('Unable to register with invitation')
     }
-    this.service.setCookie(context.res, userToken.token)
+    // VERIFICATION_REQUIRED (REQUIRE_EMAIL_VERIFICATION): no token, so no cookie.
+    if (userToken.token) this.service.setCookie(context.res, userToken.token)
     return userToken
   }
 

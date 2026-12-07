@@ -46,6 +46,29 @@ export const envFlag = (name: string, value: string | undefined, fallback: boole
 // `Number.parseInt` yields NaN for a typo'd value, and NaN survives `??`, so a fat-fingered
 // TRUST_PROXY_HOPS would otherwise reach `app.set('trust proxy', NaN)` and silently misconfigure
 // the client-IP derivation the signup rate limit depends on.
+/** The shortest notice the unused-account sweep may give between its email and deletion. */
+export const MIN_SWEEP_NOTICE_DAYS = 7
+
+/**
+ * The sweep's day settings, checked: UNVERIFIED_ACCOUNT_DELETE_DAYS must leave at least
+ * MIN_SWEEP_NOTICE_DAYS after UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS, or the "keep my account" email
+ * would give its reader no time. Refused at startup, whether or not the sweep is on.
+ */
+export function sweepDays(
+  deactivateDays: number,
+  deleteDays: number,
+): { deactivateDays: number; deleteDays: number } {
+  if (!(deactivateDays >= 1) || !(deleteDays >= deactivateDays + MIN_SWEEP_NOTICE_DAYS)) {
+    throw new Error(
+      `UNVERIFIED_ACCOUNT_DELETE_DAYS (${deleteDays}) must be at least ` +
+        `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (${deactivateDays}) + ${MIN_SWEEP_NOTICE_DAYS}, and ` +
+        'UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS at least 1: the unused-account sweep emails a ' +
+        `"keep my account" notice at the first and deletes at the second.`,
+    )
+  }
+  return { deactivateDays, deleteDays }
+}
+
 const envInt = (value: string | undefined, fallback: number): number => {
   const parsed = Number.parseInt(value?.trim() ?? '', 10)
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
@@ -271,8 +294,10 @@ export const configuration = () => ({
       process.env['VERIFY_BEFORE_SENSITIVE_ACTIONS'],
       false,
     ),
-    // Per-IP limit on login and the password-reset request, separate from the per-account lockout.
-    // Off under test, like the signup throttle, so e2e suites can sign in freely.
+    // Limits on login, the password-reset request and code entry, separate from the per-account
+    // lockout: LOGIN_THROTTLE_LIMIT per client IP and account (the address tried), and the looser
+    // LOGIN_THROTTLE_IP_LIMIT per client IP, both per LOGIN_THROTTLE_TTL seconds. Off under test,
+    // like the signup throttle, so e2e suites can sign in freely.
     loginThrottle: {
       enabled: envFlag(
         'LOGIN_THROTTLE_ENABLED',
@@ -281,6 +306,7 @@ export const configuration = () => ({
       ),
       ttlSeconds: envInt(process.env['LOGIN_THROTTLE_TTL'], 900),
       limit: envInt(process.env['LOGIN_THROTTLE_LIMIT'], 10),
+      ipLimit: envInt(process.env['LOGIN_THROTTLE_IP_LIMIT'], 100),
     },
     // The register form's hidden field and signed minimum time-to-submit. A register call that
     // fails either gets the normal "check your email" answer and creates nothing. Off under test,
@@ -304,8 +330,10 @@ export const configuration = () => ({
       process.env['UNVERIFIED_ACCOUNT_CLEANUP_ENABLED'],
       false,
     ),
-    deactivateDays: envInt(process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'], 7),
-    deleteDays: envInt(process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'], 30),
+    ...sweepDays(
+      envInt(process.env['UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS'], 7),
+      envInt(process.env['UNVERIFIED_ACCOUNT_DELETE_DAYS'], 30),
+    ),
     // Service and agent identities the backfill and the cleanup must never touch.
     excludedEmailDomains: envList(process.env['CLEANUP_EXCLUDED_EMAIL_DOMAINS']),
   },

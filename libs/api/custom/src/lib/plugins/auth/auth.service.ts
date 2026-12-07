@@ -77,6 +77,7 @@ import {
 import {
   EMAIL_VERIFICATION_CODE_ACCOUNT_LIMIT,
   EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS,
+  EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT,
   EMAIL_VERIFICATION_CODE_TTL_MINUTES,
   EMAIL_VERIFICATION_CODE_WINDOW_MS,
   generateVerificationCode,
@@ -387,15 +388,21 @@ export class AuthService {
 
     this.assertPublicSignupEnabled()
 
-    // The form traps answer exactly like a real signup and create nothing, so a bot cannot tell
-    // which check it failed, or that it failed one.
+    // A trapped submission creates nothing and gets no error, so a bot is not told which check it
+    // failed. With REQUIRE_EMAIL_VERIFICATION on the answer is exactly a real signup's
+    // (VERIFICATION_REQUIRED, no token). With it off a real signup is signed in, and no session can
+    // be issued for an account that was never created, so the trapped answer carries the same
+    // status (SIGNED_IN) and address but no token and no user: a client that inspects the token can
+    // tell, which is accepted, since the trap's job is to create nothing.
     const trap = this.formTrap.check(payload)
     if (trap) {
       Logger.warn(
         `Register refused without saying so (${trap}) from ${sessionInfo?.ipAddress ?? 'an unknown address'}`,
       )
       await this.addBruteForceDelay()
-      return this.verificationRequired(primaryEmail)
+      return this.isEmailVerificationRequired()
+        ? this.verificationRequired(primaryEmail)
+        : { status: AuthStatus.SIGNED_IN, email: primaryEmail, token: null, user: null }
     }
 
     // Gate first: nothing below this line should run for a bot. Both the user row and the
@@ -455,9 +462,11 @@ export class AuthService {
   /**
    * Register a new user via invitation (does not create an organization).
    *
-   * The invitation was mailed to this address and the email must match it, so following the link
-   * proves the address: the account starts out verified and is signed in. Works whether or not
-   * public signup is open.
+   * The account starts out UNVERIFIED and gets the verification email (link and code), like any
+   * signup. The invitation link does not prove the address: createOrganizationInvitation hands the
+   * invite token to the inviter, who could register the invited address with it. It joins the
+   * inviting organization at once; with REQUIRE_EMAIL_VERIFICATION on it gets no session until it
+   * verifies, as any other unverified account. Works whether or not public signup is open.
    */
   async registerWithInvitation(
     payload: RegisterWithInvitationInput,
@@ -491,18 +500,15 @@ export class AuthService {
       throw new BadRequestException('Email address does not match the invitation')
     }
 
-    // Create the user (no organization), verified: the invitation link proved the address.
-    const user = await this.createUser(
-      {
-        email: payload.email,
-        firstName: payload.firstName,
-        lastName: payload.lastName,
-        password: payload.password,
-        phone: payload.phone,
-        avatarUrl: payload.avatarUrl,
-      },
-      { emailVerified: true },
-    )
+    // Create the user (no organization), unverified: see the doc comment.
+    const user = await this.createUser({
+      email: payload.email,
+      firstName: payload.firstName,
+      lastName: payload.lastName,
+      password: payload.password,
+      phone: payload.phone,
+      avatarUrl: payload.avatarUrl,
+    })
 
     if (user) {
       const roleId = invite.roleId ?? invite.role?.id
@@ -540,10 +546,14 @@ export class AuthService {
         changes: { inviteId: invite.id, roleId },
       })
 
+      const primaryEmail = normalizeEmail(cleanEmail)
+      await this.sendInitialVerificationEmail(user, primaryEmail, 'Invitation registration')
+
       Logger.log(
         `✓ User registered via invitation: ${cleanEmail} joined ${invite.organization.name}`,
       )
 
+      if (this.isEmailVerificationRequired()) return this.verificationRequired(primaryEmail)
       const signedIn = await this.signUser(user, false, undefined, sessionInfo)
       return { ...signedIn, status: AuthStatus.SIGNED_IN }
     }
@@ -1102,7 +1112,10 @@ export class AuthService {
     email: string,
     code: string,
   ): Promise<PrismaUser> {
-    if (await this.codeAttemptsExhausted(`user:${user.id}`)) {
+    if (
+      (await this.codeAttemptsExhausted(`user:${user.id}`)) ||
+      (await this.dailyWrongCodeCapReached(user.id))
+    ) {
       return this.refuseVerificationCode()
     }
     const stored = await this.data.user.findUnique({
@@ -1124,6 +1137,7 @@ export class AuthService {
     const given = hashVerificationCode(this.signingSecret(), user.id, email, code)
     if (!verificationCodeHashesMatch(storedHash, given)) {
       await this.recordWrongVerificationCode(user.id, storedHash)
+      await this.countWrongCodeToday(user.id)
       return this.refuseVerificationCode()
     }
 
@@ -1160,6 +1174,43 @@ export class AuthService {
       },
       data: { emailVerificationCodeHash: null, emailVerificationCodeExpires: null },
     })
+  }
+
+  /**
+   * Whether the account has used up its EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT for the day. The
+   * throttler storage has no read, so the cap is a separate lock key that countWrongCodeToday blocks:
+   * asked with an unreachable limit, increment() only reports a block that already exists.
+   */
+  private async dailyWrongCodeCapReached(userId: string): Promise<boolean> {
+    const { isBlocked } = await this.throttlerStorage.increment(
+      `verify-code-day-lock:${userId}`,
+      DAY_MS,
+      Number.MAX_SAFE_INTEGER,
+      DAY_MS,
+      'verify-code-day',
+    )
+    return isBlocked
+  }
+
+  /** Counts a wrong code against the day; at the limit, locks code entry until the day is over. */
+  private async countWrongCodeToday(userId: string): Promise<void> {
+    const { totalHits, timeToExpire } = await this.throttlerStorage.increment(
+      `verify-code-day:${userId}`,
+      DAY_MS,
+      EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT,
+      DAY_MS,
+      'verify-code-day',
+    )
+    if (totalHits < EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT) return
+    // Until the day's count expires (timeToExpire is in seconds), at least a minute.
+    const remaining = Math.max(60_000, (timeToExpire || 0) * 1000)
+    await this.throttlerStorage.increment(
+      `verify-code-day-lock:${userId}`,
+      remaining,
+      0,
+      remaining,
+      'verify-code-day',
+    )
   }
 
   /** Counts one code attempt under `key`; true once the per-window limit is used up. */

@@ -13,21 +13,46 @@ delivery: code-patch
 intent: >
   ROLLOUT, per app.
 
-  Deploying this release changes no login behaviour and needs no backfill first:
-  REQUIRE_EMAIL_VERIFICATION defaults to false. Registration still signs the new account in at
-  once and creates its organization; the verification email is still sent and can be followed
-  later; every existing account keeps working whether or not it ever verified. Everything optional
-  here ships OFF: REQUIRE_EMAIL_VERIFICATION, VERIFY_BEFORE_SENSITIVE_ACTIONS and
-  UNVERIFIED_ACCOUNT_CLEANUP_ENABLED all default to false. The migrations (`pnpm prisma:deploy`:
-  20261206120000_account_verified_at and 20261207120000_email_verification_code_and_unused_accounts)
-  are additive (nullable columns, one column with a default, an enum value, a trigger) and safe to
-  apply before or with the deploy. The only change users see by default is the 6-digit code in the
-  verification email and the code entry next to the link in the web app.
+  Deploying this release needs no backfill first: REQUIRE_EMAIL_VERIFICATION defaults to false.
+  Registration still signs the new account in at once and creates its organization; the
+  verification email is still sent and can be followed later; every existing account keeps working
+  whether or not it ever verified. The three new optional features ship OFF:
+  REQUIRE_EMAIL_VERIFICATION, VERIFY_BEFORE_SENSITIVE_ACTIONS and UNVERIFIED_ACCOUNT_CLEANUP_ENABLED
+  all default to false. The migrations (`pnpm prisma:deploy`: 20261206120000_account_verified_at
+  and 20261207120000_email_verification_code_and_unused_accounts) are additive (nullable columns,
+  one column with a default, an enum value, a trigger) and safe to apply before or with the deploy.
 
-  Active by default from this release, whatever the verification setting: the register honeypot and
-  minimum time-to-submit, the per-IP limit on login and forgot-password, the Redis-backed rate-limit
-  counters, the provider-signup email checks (disposable domains, MX) and per-IP throttle,
-  PUBLIC_SIGNUP_ENABLED, and the e2e/test-environment guards.
+  BEHAVIOUR THAT CHANGES BY DEFAULT on deploy, with every switch above left off. Check each one
+  against the app before deploying:
+    - Login limits. `login`, `forgotPassword` and code entry are limited to LOGIN_THROTTLE_LIMIT
+      (10) per LOGIN_THROTTLE_TTL (900 s) per client IP and account (the address tried), and to
+      LOGIN_THROTTLE_IP_LIMIT (100) per client IP across all accounts. Successful sign-ins count.
+      Both key on the client IP as the API sees it, so behind a proxy or load balancer set
+      TRUST_PROXY_HOPS to the number of proxies in front of the API: left wrong, every user shares
+      the proxy's address and the IP-wide limit applies to all of them together. Turn both off
+      with LOGIN_THROTTLE_ENABLED=false, or raise them, if the app has a legitimate source of many
+      sign-ins from one address (a kiosk, a test harness, a server-side client).
+    - Register bot traps (SIGNUP_FORM_TRAP_ENABLED, on). `register` now expects the `formToken`
+      from the public `signupSettings` query and a hidden honeypot left blank, and refuses
+      submissions made under SIGNUP_FORM_MIN_SECONDS (3) after the form loaded. A refused
+      submission gets a normal-looking answer and creates nothing, so ANY OTHER CLIENT that calls
+      `register` (a mobile app, a script, a custom signup page, a partner integration) without
+      first fetching `signupSettings { formToken }` and waiting 3 s is silently dropped. Update
+      those clients, or set SIGNUP_FORM_TRAP_ENABLED=false.
+    - Provider sign-in no longer links to an existing account when the provider has not verified
+      the address (GitHub's unverified emails, a Google account whose email is unverified). The
+      user gets /auth/oauth-error?error=email_not_verified instead of being signed in to the
+      matching account. New accounts from a provider are checked like password signups
+      (disposable domains, MX, a per-IP limit, PUBLIC_SIGNUP_ENABLED).
+    - Invited accounts start unverified and are sent the verification email (link and 6-digit
+      code), as on develop before this release; nothing changes for them while verification is
+      optional.
+    - Every verification email carries a 6-digit code next to the link, and the web app shows a
+      code input wherever it says "check your email".
+    - Rate-limit counts move to Redis when REDIS_URL is set (memory otherwise, as before).
+    - PUBLIC_SIGNUP_ENABLED replaces app-specific signup switches (default true: no change).
+    - The e2e suite refuses to run against a database that is not on this machine (see
+      E2E_ALLOWED_DB_HOSTS).
 
   ONLY BEFORE an app sets REQUIRE_EMAIL_VERIFICATION=true, in this order:
     1. Apply the migration if it is not already applied. The backfill reads the column it adds.
@@ -54,7 +79,9 @@ intent: >
        (`--apply` runs the same pass by hand; it mails through the API's mail settings.)
   Enabled on a database with old unused accounts, the first run deactivates and emails them; none
   is deleted until UNVERIFIED_ACCOUNT_DELETE_DAYS - UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (23) days
-  after its own notice, so everyone gets the full notice period.
+  after its own notice, so everyone gets the full notice period. The API refuses to start unless
+  UNVERIFIED_ACCOUNT_DELETE_DAYS >= UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS + 7 (and the deactivate days
+  are at least 1), whether or not the sweep is on, so the notice is never shorter than a week.
 
   VERIFY_BEFORE_SENSITIVE_ACTIONS (default off) can be turned on alone: it changes nothing for
   verified accounts.
@@ -106,8 +133,16 @@ intent: >
     public operation. `ApiTokenAuthMiddleware` (the MCP endpoint) refuses a token whose owner is
     unverified the same way it refuses a deactivated owner: nothing attached, so MCP answers 401.
     An emulated session passes (the admin is acting).
-  - `registerWithInvitation` marks the account verified (the invitation link proves the address)
-    and no longer sends a verification email. Seeded users are created verified.
+  - `registerWithInvitation` creates the account UNVERIFIED and sends the verification email (link
+    and code), as develop does. An earlier draft of this change marked invitees verified on the
+    grounds that the invitation link proves the address; that is superseded, because
+    `createOrganizationInvitation` returns the invitation token to the inviter, so the inviter, not
+    only the invitee, can complete the registration and would have obtained a verified account for
+    an address they do not control. With REQUIRE_EMAIL_VERIFICATION on, `registerWithInvitation`
+    answers VERIFICATION_REQUIRED with no session (the membership is created), and the invitee
+    signs in after verifying; with it off, it signs in at once as before. The web accept-invitation
+    page shows "check your email" with the code input in the first case. Seeded users are created
+    verified.
   - New field `User.emailVerificationPending` (true when verification is required and the account
     has not verified) and new public query `signupSettings { publicSignupEnabled,
     requireEmailVerification, formToken }`.
@@ -176,10 +211,14 @@ intent: >
     admin). `pnpm accounts:cleanup-unverified` is a dry run by default (id, address, created,
     action). The grandfather backfill (`findGrandfatherCandidates`) is unchanged.
 
-  4-5. Login rate limit, kept in Redis. ThrottlerModule now has a `login` throttler
-  (LOGIN_THROTTLE_LIMIT per LOGIN_THROTTLE_TTL, default 10 per 900 s, per IP through the same
-  `TRUST_PROXY_HOPS` handling) applied to `login` and `forgotPassword` with `@LoginThrottle()`;
-  login skips the 3-per-hour `signup` throttler. Storage is
+  4-5. Login rate limits, kept in Redis. ThrottlerModule now has two throttlers for operations
+  marked `@LoginThrottle()` (`login`, `forgotPassword`, `verifyEmailCode`, `verifyMyEmailCode`):
+  `login`, LOGIN_THROTTLE_LIMIT (10) per LOGIN_THROTTLE_TTL (900 s) keyed by client IP AND the
+  normalized address the operation names (else the signed-in user; `loginThrottleTracker`), so one
+  person's mistyped passwords never lock out others behind the same address; and `loginIp`,
+  LOGIN_THROTTLE_IP_LIMIT (100) per client IP alone (`loginIpThrottleTracker`), a ceiling on
+  spraying many accounts from one address. Both read the client IP through the same
+  `TRUST_PROXY_HOPS` handling (req.ip). Login skips the 3-per-hour `signup` throttler. Storage is
   `createThrottlerStorage()`: `@nest-lab/throttler-storage-redis` on REDIS_URL (or
   REDIS_PRIVATE_URL), wrapped in `ResilientThrottlerStorage`, which falls back to memory while Redis
   is unreachable; memory only when no URL is set (local dev, tests).
@@ -194,20 +233,31 @@ intent: >
   `leaveBlank` (named so no browser or password-manager autofill heuristic fills it; the web field
   is off-screen, `autocomplete="off"`, `tabindex=-1`, `aria-hidden`).
   A filled honeypot, a missing or forged token, one younger than SIGNUP_FORM_MIN_SECONDS (3) or
-  older than SIGNUP_FORM_MAX_AGE_SECONDS (3600) gets exactly the VERIFICATION_REQUIRED answer and
-  creates nothing. Off under NODE_ENV=test (SIGNUP_FORM_TRAP_ENABLED).
+  older than SIGNUP_FORM_MAX_AGE_SECONDS (3600) creates nothing and gets no error. With
+  REQUIRE_EMAIL_VERIFICATION on the answer is exactly a real signup's (VERIFICATION_REQUIRED).
+  With it off a real signup is signed in, and no session can be issued for an account that does
+  not exist, so the answer is `status: SIGNED_IN` with the address but no token and no user (the
+  resolver sets no cookie; the web treats it like a signup). Off under NODE_ENV=test
+  (SIGNUP_FORM_TRAP_ENABLED).
 
   8. A 6-digit code in every verification email (email-verification-code.ts). The initial,
-  resend and sweep emails carry the link and a code (`verificationCode`, `codeExpirationMinutes`
-  in the `email-verification` and `unused-account-notice` templates). New User columns
-  `emailVerificationCodeHash`, `emailVerificationCodeExpires`, `emailVerificationCodeAttempts`
-  (never exposed through GraphQL). The code expires after 15 minutes; it is stored as
+  resend and sweep emails carry the link and a code (`verificationCode` with
+  `codeExpirationMinutes` in `email-verification`, `codeExpirationHours` in
+  `unused-account-notice`). New User columns `emailVerificationCodeHash`,
+  `emailVerificationCodeExpires`, `emailVerificationCodeAttempts` (never exposed through GraphQL).
+  A code sent because someone asked for it (signup, resend, invitation, a sign-in attempt) expires
+  after 15 minutes; the code in the sweep's notice, mailed by a nightly job to someone not waiting
+  for it, after 72 hours (UNUSED_ACCOUNT_NOTICE_CODE_TTL_HOURS; the keep link in the same email
+  lasts until deletion). It is stored as
   HMAC-SHA256(JWT_SECRET, purpose:userId:primaryEmail:code), so it is bound to the account and the
   primary address (an email change voids it); it works once; the 5th wrong attempt voids it. Public
   `verifyEmailCode(input: { email, code })` (signed out) and `verifyMyEmailCode(code)`
   (`@AllowUnverifiedEmail`, signed in) have exactly the effect of the link, through the same
   transaction. Both are throttled per IP (the `login` throttler) and per account and address (10
-  attempts per 15 minutes through the throttler storage, across codes), and answer every refusal
+  attempts per 15 minutes through the throttler storage, across codes), with a daily cap behind
+  that of 20 wrong codes per account across codes and resends
+  (EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT): past it, every code, the right one included, gets
+  the same generic refusal until the day is over. They answer every refusal
   with one generic message, whether or not the address has an account. Web: a code input on
   register's "check your email", on a login refused with EMAIL_NOT_VERIFIED (which then signs in
   again), on /resend-verification after a resend, on /verify-email when a link fails, and on the
@@ -234,7 +284,7 @@ intent: >
   "accounts:cleanup-unverified": "tsx --tsconfig scripts/tsconfig.json scripts/cleanup-unverified-accounts.ts".
   New env vars (all optional; documented in .env.example): PUBLIC_SIGNUP_ENABLED (true),
   REQUIRE_EMAIL_VERIFICATION (false), LOGIN_THROTTLE_ENABLED (true outside tests),
-  LOGIN_THROTTLE_TTL (900), LOGIN_THROTTLE_LIMIT (10), SIGNUP_FORM_TRAP_ENABLED (true outside
+  LOGIN_THROTTLE_TTL (900), LOGIN_THROTTLE_LIMIT (10), LOGIN_THROTTLE_IP_LIMIT (100), SIGNUP_FORM_TRAP_ENABLED (true outside
   tests), SIGNUP_FORM_MIN_SECONDS (3), SIGNUP_FORM_MAX_AGE_SECONDS (3600),
   UNVERIFIED_ACCOUNT_CLEANUP_ENABLED (false), UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS (7),
   UNVERIFIED_ACCOUNT_DELETE_DAYS (30), CLEANUP_EXCLUDED_EMAIL_DOMAINS (empty),
@@ -403,13 +453,24 @@ agentHints:
     Redis: the throttler uses REDIS_URL with lazy connect and a 1 s command timeout, and falls back
     to memory on errors, so a Redis outage never blocks sign-in. An app with several API replicas
     gets shared counts only when they share that Redis. Check TRUST_PROXY_HOPS is set for the
-    app's proxy (1 on Railway), or every visitor shares one login bucket.
+    app's proxy (1 on Railway), or every visitor shares one client address and the IP-wide login
+    limit (LOGIN_THROTTLE_IP_LIMIT, 100 per 15 minutes) applies to all of them together.
+  - >-
+    Before deploying, find every client that calls `register` other than the template's web form
+    (a mobile app, a script, another frontend, an integration). With SIGNUP_FORM_TRAP_ENABLED on
+    (the default), each must first query `signupSettings { formToken }`, pass it as `formToken`,
+    leave `leaveBlank` empty, and submit no sooner than SIGNUP_FORM_MIN_SECONDS after fetching the
+    token; otherwise its signups are silently dropped. Update them, or set
+    SIGNUP_FORM_TRAP_ENABLED=false for the app and say so in the report. Likewise list any client
+    that signs in many accounts from one address (a server-side client, a test harness) against
+    the login limits.
   - >-
     The e2e suite runs with REQUIRE_EMAIL_VERIFICATION=true (forced in
     apps/api-e2e/src/support/global-setup.ts) so it covers the enforced flow, and its helpers
     register, read the verification token from the database, verify, and log in
     (apps/api-e2e/src/support/test-helpers.ts). Port that to any app-specific e2e helper that
-    expected `register` to return a session.
+    expected `register` to return a session. apps/api-e2e/src/auth/defaults-and-invitations.spec.ts
+    starts a second API with every switch at its default and checks the as-shipped behaviour.
   - >-
     Merging redeploys the API (package.json, lockfile and a migration change). A project with a
     long-running worker on the same deploy trigger should confirm it is idle first and say in its

@@ -2929,13 +2929,64 @@ describe('AuthService', () => {
         expect(result.token).toBe('new-jwt-token')
       }
       expect(result?.status).toBe(AuthStatus.SIGNED_IN)
-      // The invitation link proved the address: the account starts verified, and no verification
-      // email is sent.
+      // The invite token is handed to the inviter, so it proves nothing about the address: the
+      // account starts unverified and gets the verification email (link and code).
       const created = mockData.user.create.mock.calls[0][0].data
-      expect(created.emailValidated).toBe(true)
-      expect(created.accountVerifiedAt).toBeInstanceOf(Date)
-      expect(created.emails.create).toMatchObject({ verified: true })
-      expect(mockEmailService.sendTemplate).not.toHaveBeenCalledWith(
+      expect(created.emailValidated).toBeUndefined()
+      expect(created.accountVerifiedAt).toBeUndefined()
+      expect(created.emails.create).toMatchObject({ verified: false })
+      expect(mockEmailService.sendTemplate).toHaveBeenCalledWith(
+        'invited@example.com',
+        expect.objectContaining({
+          templateId: 'email-verification',
+          variables: expect.objectContaining({
+            verificationCode: expect.stringMatching(/^\d{6}$/),
+          }),
+        }),
+      )
+    })
+    it('with REQUIRE_EMAIL_VERIFICATION on, an invitee joins but gets no session until it verifies', async () => {
+      configOverrides['signupProtection.requireEmailVerification'] = true
+      ;(require('./auth.helper').generateUsernameSlug as jest.Mock).mockReturnValue('new.user')
+      ;(require('./auth.helper').hashPassword as jest.Mock).mockReturnValue('hashed-password')
+      mockData.invite.findUnique.mockResolvedValue({
+        id: 'invite-123',
+        email: 'invited@example.com',
+        status: 'PENDING',
+        expiresAt: new Date(Date.now() + 86400000),
+        organizationId: 'org-123',
+        organization: { id: 'org-123', name: 'Test Organization' },
+        role: { id: 'role-member', name: 'Member' },
+      } as any)
+      mockData.user.findUnique.mockResolvedValue(null)
+      mockData.user.create.mockResolvedValue({
+        id: 'user-new',
+        username: 'new.user',
+        emails: [{ email: 'invited@example.com', primary: true }],
+      } as any)
+      mockData.organizationMember.create.mockResolvedValue({} as any)
+      mockData.invite.update = jest.fn().mockResolvedValue({} as any)
+      mockData.email.findFirst.mockResolvedValue({ email: 'invited@example.com', primary: true })
+
+      const result = await service.registerWithInvitation(
+        {
+          invitationToken: 'valid-invite-token',
+          email: 'invited@example.com',
+          firstName: 'New',
+          lastName: 'User',
+          password: 'Password123!',
+        },
+        {} as any,
+      )
+
+      expect(result).toMatchObject({
+        status: AuthStatus.VERIFICATION_REQUIRED,
+        token: null,
+        email: 'invited@example.com',
+      })
+      expect(mockSessionService.createSession).not.toHaveBeenCalled()
+      expect(mockData.organizationMember.create).toHaveBeenCalled()
+      expect(mockEmailService.sendTemplate).toHaveBeenCalledWith(
         'invited@example.com',
         expect.objectContaining({ templateId: 'email-verification' }),
       )
@@ -3318,6 +3369,24 @@ describe('AuthService signup hardening', () => {
   describe('with no REQUIRE_EMAIL_VERIFICATION set (the default)', () => {
     beforeEach(() => {
       delete settings['signupProtection.requireEmailVerification']
+    })
+
+    it('a trapped register answers SIGNED_IN like a real one, without a session or an account', async () => {
+      const trapped = await service.register({
+        ...input,
+        leaveBlank: 'https://spam.example',
+        formToken: formTokenFrom(10),
+      })
+
+      expect(trapped).toEqual({
+        status: AuthStatus.SIGNED_IN,
+        email: input.email.toLowerCase(),
+        token: null,
+        user: null,
+      })
+      expect(data.user.create).not.toHaveBeenCalled()
+      expect(sessions.createSession).not.toHaveBeenCalled()
+      expect(email.sendTemplate).not.toHaveBeenCalled()
     })
 
     it('register signs in at once, creates exactly one organization, and still mails the link', async () => {
