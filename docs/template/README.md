@@ -205,7 +205,9 @@ accounts: never verified, not signed in to and no session created or used after 
 nothing in their organization beyond what signup created. At `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` it
 deactivates each and sends one email, "we deactivate unused accounts, click to keep yours", with a
 signed single-use "keep my account" link, a code and the deletion date. The link (or code) verifies
-the email, reactivates the account and sends the person to sign in. At
+the email, reactivates the account and sends the person to sign in. Signing in to a paused account
+with the right password answers `ACCOUNT_PAUSED_UNUSED` (a wrong one reveals nothing), emails the
+link and code again, and the login page takes the code and signs them in. At
 `UNVERIFIED_ACCOUNT_DELETE_DAYS`, and no sooner than the difference after that email, an account
 that is still unused with an empty organization is deleted; any other stays deactivated. The sweep
 never deactivates an account that is not unused, and never touches super admins, invited or
