@@ -118,6 +118,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!(await this.auth.isTokenCurrent(payload, user))) {
       throw new UnauthorizedException('Session has been invalidated.')
     }
+    // Not awaited: an hourly bookkeeping write, which logs its own failures.
+    void this.auth.recordSessionActivity(payload)
 
     // Attach emulation metadata to user object if present in JWT
     const sessionUser =

@@ -7,6 +7,7 @@ import { AuthStatus, RegisterInput, Register, SignupSettings } from '@nestled-te
 import { DEFAULT_POST_LOGIN } from '../../session/return-url'
 import { formTheme } from '@nestled-template/shared/styles'
 import { clearActiveOrganizationForSessionChange } from '@nestled-template/shared/apollo'
+import { EmailCodeForm } from '../../components/email-code-form'
 import { useMutation, useQuery } from '@apollo/client/react'
 
 // Renew the form token this long before it expires, so it is still valid when the API reads it.
@@ -43,15 +44,35 @@ function HoneypotField({
   )
 }
 
-/** After a signup that needs verification: no session yet, the link is in the inbox. */
+/**
+ * After a signup that needs verification: no session yet, the link and a 6-digit code are in the
+ * inbox. Entering the code here does what the link does.
+ */
 function CheckYourEmail({ email }: Readonly<{ email: string }>) {
+  const [verified, setVerified] = useState(false)
+  if (verified) {
+    return (
+      <AuthLayout title="Email verified" subtitle="Your account is ready">
+        <div className="space-y-6 text-center">
+          <p className="text-sm text-zinc-400">Your email is verified. Sign in to get started.</p>
+          <Link
+            to="/login"
+            className="text-sm font-semibold text-emerald-400 hover:text-emerald-300"
+          >
+            Sign in
+          </Link>
+        </div>
+      </AuthLayout>
+    )
+  }
   return (
     <AuthLayout title="Check your email" subtitle="One more step to finish creating your account">
       <div className="space-y-6 text-center">
         <p className="text-sm text-zinc-400">
-          We sent a verification link to <span className="font-semibold">{email}</span>. Open it to
-          activate your account and sign in.
+          We sent a verification link and a code to <span className="font-semibold">{email}</span>.
+          Open the link, or enter the code below, to activate your account.
         </p>
+        <EmailCodeForm mode="signed-out" email={email} onVerified={() => setVerified(true)} />
         <p className="text-sm text-zinc-400">
           Didn't get it?{' '}
           <Link

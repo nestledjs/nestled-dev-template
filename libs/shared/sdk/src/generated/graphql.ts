@@ -295,6 +295,7 @@ export type AdminUserDetails = {
   termsAcceptedAt?: Maybe<Scalars['DateTime']['output']>
   twoFactorEnabled: Scalars['Boolean']['output']
   twoFactorMethod: TwoFactorMethod
+  unusedAccountDeactivatedAt?: Maybe<Scalars['DateTime']['output']>
   updatedAt: Scalars['DateTime']['output']
 }
 
@@ -1677,6 +1678,7 @@ export type ListUserInput = {
   termsAcceptedAt?: InputMaybe<Scalars['DateTime']['input']>
   twoFactorEnabled?: InputMaybe<Scalars['Boolean']['input']>
   twoFactorMethod?: InputMaybe<TwoFactorMethod>
+  unusedAccountDeactivatedAt?: InputMaybe<Scalars['DateTime']['input']>
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
 }
 
@@ -1854,6 +1856,7 @@ export type Mutation = {
   generateApiToken: GenerateApiTokenOutput
   invalidateAllSessions: Scalars['Float']['output']
   invalidateSession: Scalars['Boolean']['output']
+  keepAccount: Scalars['Boolean']['output']
   linkOAuthAccount: Scalars['Boolean']['output']
   login?: Maybe<UserToken>
   logout?: Maybe<Scalars['Boolean']['output']>
@@ -1922,6 +1925,8 @@ export type Mutation = {
   verify2FACode: Scalars['Boolean']['output']
   verifyEmail: User
   verifyEmailChange: User
+  verifyEmailCode: Scalars['Boolean']['output']
+  verifyMyEmailCode: User
 }
 
 export type MutationAcceptOrganizationInvitationArgs = {
@@ -2184,6 +2189,10 @@ export type MutationGenerateApiTokenArgs = {
 
 export type MutationInvalidateSessionArgs = {
   sessionId: Scalars['String']['input']
+}
+
+export type MutationKeepAccountArgs = {
+  token: Scalars['String']['input']
 }
 
 export type MutationLinkOAuthAccountArgs = {
@@ -2453,6 +2462,14 @@ export type MutationVerifyEmailArgs = {
 
 export type MutationVerifyEmailChangeArgs = {
   token: Scalars['String']['input']
+}
+
+export type MutationVerifyEmailCodeArgs = {
+  input: VerifyEmailCodeInput
+}
+
+export type MutationVerifyMyEmailCodeArgs = {
+  code: Scalars['String']['input']
 }
 
 export type OAuthAccount = {
@@ -4610,6 +4627,7 @@ export type User = {
   termsAcceptedAt?: Maybe<Scalars['DateTime']['output']>
   twoFactorEnabled: Scalars['Boolean']['output']
   twoFactorMethod: TwoFactorMethod
+  unusedAccountDeactivatedAt?: Maybe<Scalars['DateTime']['output']>
   updatedAt: Scalars['DateTime']['output']
 }
 
@@ -4656,6 +4674,7 @@ export type UserFilterInput = {
   termsAcceptedAt?: InputMaybe<DateTimeFilterInput>
   twoFactorEnabled?: InputMaybe<BooleanFilterInput>
   twoFactorMethod?: InputMaybe<TwoFactorMethodFilterInput>
+  unusedAccountDeactivatedAt?: InputMaybe<DateTimeFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -4698,6 +4717,7 @@ export type UserFilterInput2 = {
   termsAcceptedAt?: InputMaybe<DateTimeFilterInput>
   twoFactorEnabled?: InputMaybe<BooleanFilterInput>
   twoFactorMethod?: InputMaybe<TwoFactorMethodFilterInput>
+  unusedAccountDeactivatedAt?: InputMaybe<DateTimeFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -4723,6 +4743,7 @@ export type UserFilterInput3 = {
   termsAcceptedAt?: InputMaybe<DateTimeFilterInput>
   twoFactorEnabled?: InputMaybe<BooleanFilterInput>
   twoFactorMethod?: InputMaybe<TwoFactorMethodFilterInput>
+  unusedAccountDeactivatedAt?: InputMaybe<DateTimeFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -4825,6 +4846,7 @@ export type UserRelationFilterInput = {
   termsAcceptedAt?: InputMaybe<DateTimeFilterInput>
   twoFactorEnabled?: InputMaybe<BooleanFilterInput>
   twoFactorMethod?: InputMaybe<TwoFactorMethodFilterInput>
+  unusedAccountDeactivatedAt?: InputMaybe<DateTimeFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -4852,6 +4874,7 @@ export type UserRelationFilterInput2 = {
   termsAcceptedAt?: InputMaybe<DateTimeFilterInput>
   twoFactorEnabled?: InputMaybe<BooleanFilterInput>
   twoFactorMethod?: InputMaybe<TwoFactorMethodFilterInput>
+  unusedAccountDeactivatedAt?: InputMaybe<DateTimeFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -4888,6 +4911,11 @@ export type UserUpdateOrganizationInput = {
 
 export type Verify2FaInput = {
   code: Scalars['String']['input']
+}
+
+export type VerifyEmailCodeInput = {
+  code: Scalars['String']['input']
+  email: Scalars['String']['input']
 }
 
 export type VerifyEmailInput = {
@@ -8064,6 +8092,7 @@ export type __AdminUserSummaryFragment = {
   displayName?: string | null
   emailValidated: boolean
   accountVerifiedAt?: any | null
+  unusedAccountDeactivatedAt?: any | null
   avatarId?: string | null
   activeOrganizationId?: string | null
   twoFactorEnabled: boolean
@@ -8091,6 +8120,7 @@ export type __AdminUserDetailsFragment = {
   displayName?: string | null
   emailValidated: boolean
   accountVerifiedAt?: any | null
+  unusedAccountDeactivatedAt?: any | null
   avatarId?: string | null
   activeOrganizationId?: string | null
   twoFactorEnabled: boolean
@@ -8124,6 +8154,7 @@ export type __AdminCreateUserMutation = {
     displayName?: string | null
     emailValidated: boolean
     accountVerifiedAt?: any | null
+    unusedAccountDeactivatedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8168,6 +8199,7 @@ export type __AdminUpdateUserMutation = {
     displayName?: string | null
     emailValidated: boolean
     accountVerifiedAt?: any | null
+    unusedAccountDeactivatedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8202,6 +8234,7 @@ export type __AdminUserQuery = {
     displayName?: string | null
     emailValidated: boolean
     accountVerifiedAt?: any | null
+    unusedAccountDeactivatedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -8236,6 +8269,7 @@ export type __AdminUsersQuery = {
     displayName?: string | null
     emailValidated: boolean
     accountVerifiedAt?: any | null
+    unusedAccountDeactivatedAt?: any | null
     avatarId?: string | null
     activeOrganizationId?: string | null
     twoFactorEnabled: boolean
@@ -9533,6 +9567,76 @@ export type ResendMyVerificationEmailMutation = {
   __typename?: 'Mutation'
   resendMyVerificationEmail: boolean
 }
+
+export type VerifyEmailCodeMutationVariables = Exact<{
+  input: VerifyEmailCodeInput
+}>
+
+export type VerifyEmailCodeMutation = { __typename?: 'Mutation'; verifyEmailCode: boolean }
+
+export type VerifyMyEmailCodeMutationVariables = Exact<{
+  code: Scalars['String']['input']
+}>
+
+export type VerifyMyEmailCodeMutation = {
+  __typename?: 'Mutation'
+  verifyMyEmailCode: {
+    __typename?: 'User'
+    id: string
+    firstName?: string | null
+    lastName?: string | null
+    displayName?: string | null
+    bio?: string | null
+    isSuperAdmin: boolean
+    emailValidated: boolean
+    emailVerificationPending: boolean
+    twoFactorEnabled: boolean
+    createdAt: any
+    updatedAt: any
+    isEmulating?: boolean | null
+    originalAdminId?: string | null
+    activeOrganizationId?: string | null
+    emails?: Array<{
+      __typename?: 'Email'
+      id: string
+      email: string
+      primary: boolean
+      verified: boolean
+    }> | null
+    phoneNumbers?: Array<{
+      __typename?: 'PhoneNumber'
+      id: string
+      phone: string
+      primary: boolean
+    }> | null
+    avatar?: {
+      __typename?: 'StoredFile'
+      id: string
+      url: string
+      publicUrl?: string | null
+      filename: string
+      mimeType: string
+      createdAt: any
+    } | null
+    images?: Array<{
+      __typename?: 'StoredFile'
+      id: string
+      url: string
+      publicUrl?: string | null
+      filename: string
+      mimeType: string
+      metadata?: any | null
+      folder?: string | null
+      createdAt: any
+    }> | null
+  }
+}
+
+export type KeepAccountMutationVariables = Exact<{
+  token: Scalars['String']['input']
+}>
+
+export type KeepAccountMutation = { __typename?: 'Mutation'; keepAccount: boolean }
 
 export type EmulateUserMutationVariables = Exact<{
   input: EmulateUserInput
@@ -13011,6 +13115,7 @@ export const __AdminUserSummaryFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -13067,6 +13172,7 @@ export const __AdminUserDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -23995,6 +24101,7 @@ export const __AdminCreateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24141,6 +24248,7 @@ export const __AdminUpdateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24234,6 +24342,7 @@ export const __AdminUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -24342,6 +24451,7 @@ export const __AdminUsers = {
           { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'accountVerifiedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'unusedAccountDeactivatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'avatarId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
@@ -27418,6 +27528,201 @@ export const ResendMyVerificationEmail = {
   ResendMyVerificationEmailMutation,
   ResendMyVerificationEmailMutationVariables
 >
+export const VerifyEmailCode = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'VerifyEmailCode' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'VerifyEmailCodeInput' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'verifyEmailCode' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'input' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<VerifyEmailCodeMutation, VerifyEmailCodeMutationVariables>
+export const VerifyMyEmailCode = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'VerifyMyEmailCode' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'code' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'verifyMyEmailCode' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'code' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'code' } },
+              },
+            ],
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'FragmentSpread', name: { kind: 'Name', value: 'AuthUserDetails' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    {
+      kind: 'FragmentDefinition',
+      name: { kind: 'Name', value: 'AuthUserDetails' },
+      typeCondition: { kind: 'NamedType', name: { kind: 'Name', value: 'User' } },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'firstName' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'lastName' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'displayName' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'bio' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'isSuperAdmin' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'originalAdminId' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'activeOrganizationId' } },
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'emails' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'email' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'primary' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'verified' } },
+              ],
+            },
+          },
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'phoneNumbers' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'phone' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'primary' } },
+              ],
+            },
+          },
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'avatar' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'url' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'publicUrl' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'filename' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'mimeType' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+              ],
+            },
+          },
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'images' },
+            selectionSet: {
+              kind: 'SelectionSet',
+              selections: [
+                { kind: 'Field', name: { kind: 'Name', value: 'id' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'url' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'publicUrl' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'filename' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'mimeType' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'metadata' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'folder' } },
+                { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
+              ],
+            },
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<VerifyMyEmailCodeMutation, VerifyMyEmailCodeMutationVariables>
+export const KeepAccount = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'KeepAccount' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'token' } },
+          type: {
+            kind: 'NonNullType',
+            type: { kind: 'NamedType', name: { kind: 'Name', value: 'String' } },
+          },
+        },
+      ],
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'keepAccount' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'token' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'token' } },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<KeepAccountMutation, KeepAccountMutationVariables>
 export const EmulateUser = {
   kind: 'Document',
   definitions: [

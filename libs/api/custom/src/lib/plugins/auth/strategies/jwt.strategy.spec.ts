@@ -313,6 +313,7 @@ describe('JwtStrategy session token validation', () => {
     validateUser: jest.Mock
     emailVerificationRefusal?: jest.Mock
     isTokenCurrent: jest.Mock
+    recordSessionActivity?: jest.Mock
   }
   let strategy: JwtStrategy
   const req = { headers: {} } as Request
@@ -323,6 +324,7 @@ describe('JwtStrategy session token validation', () => {
       emailVerificationRefusal: jest.fn().mockReturnValue(null),
       validateUser: jest.fn().mockResolvedValue({ id: 'user-1', authGeneration: 1 }),
       isTokenCurrent: jest.fn().mockResolvedValue(true),
+      recordSessionActivity: jest.fn().mockResolvedValue(undefined),
     }
     strategy = new JwtStrategy(auth as never, { validateApiToken: jest.fn() } as never)
   })
@@ -338,6 +340,8 @@ describe('JwtStrategy session token validation', () => {
       id: 'user-1',
       authGeneration: 1,
     })
+    // The session counts as used (the unused-account sweep looks at it).
+    expect(auth.recordSessionActivity).toHaveBeenCalledWith(payload)
   })
 
   // `createTemp2FAToken` signs the hand-off between the password step and the code step with the
@@ -401,6 +405,7 @@ describe('JwtStrategy inactive accounts', () => {
     validateUser: jest.Mock
     emailVerificationRefusal?: jest.Mock
     isTokenCurrent: jest.Mock
+    recordSessionActivity?: jest.Mock
   }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
   let strategy: JwtStrategy
@@ -412,6 +417,7 @@ describe('JwtStrategy inactive accounts', () => {
         .fn()
         .mockResolvedValue({ id: 'user-1', authGeneration: 0, isActive: false }),
       isTokenCurrent: jest.fn().mockResolvedValue(true),
+      recordSessionActivity: jest.fn().mockResolvedValue(undefined),
     }
     apiTokensService = { validateApiToken: jest.fn(), recordTokenUse: jest.fn() }
     strategy = new JwtStrategy(auth as never, apiTokensService as never)
@@ -456,6 +462,7 @@ describe('JwtStrategy API token internal failures', () => {
     validateUser: jest.Mock
     emailVerificationRefusal?: jest.Mock
     isTokenCurrent: jest.Mock
+    recordSessionActivity?: jest.Mock
   }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
   let strategy: JwtStrategy
@@ -467,6 +474,7 @@ describe('JwtStrategy API token internal failures', () => {
       emailVerificationRefusal: jest.fn().mockReturnValue(null),
       validateUser: jest.fn().mockResolvedValue({ id: 'user-1', authGeneration: 1 }),
       isTokenCurrent: jest.fn().mockResolvedValue(true),
+      recordSessionActivity: jest.fn().mockResolvedValue(undefined),
     }
     apiTokensService = { validateApiToken: jest.fn(), recordTokenUse: jest.fn() }
     strategy = new JwtStrategy(auth as never, apiTokensService as never)

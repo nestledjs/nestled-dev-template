@@ -28,6 +28,7 @@ describe('signup hardening settings', () => {
   const ENV = { ...process.env }
   const KEYS = [
     'REQUIRE_EMAIL_VERIFICATION',
+    'VERIFY_BEFORE_SENSITIVE_ACTIONS',
     'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
     'UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS',
     'UNVERIFIED_ACCOUNT_DELETE_DAYS',
@@ -50,6 +51,7 @@ describe('signup hardening settings', () => {
   it('leaves verification optional, keeps the cleanup off, and limits logins to 10 per 15 minutes by default', () => {
     const config = configuration()
     expect(config.signupProtection.requireEmailVerification).toBe(false)
+    expect(config.signupProtection.verifyBeforeSensitiveActions).toBe(false)
     expect(config.signupProtection.loginThrottle).toMatchObject({ ttlSeconds: 900, limit: 10 })
     expect(config.unverifiedAccountCleanup).toEqual({
       enabled: false,
@@ -76,6 +78,7 @@ describe('signup hardening settings', () => {
   ])('reads %p as %p', (value, expected) => {
     for (const key of [
       'REQUIRE_EMAIL_VERIFICATION',
+      'VERIFY_BEFORE_SENSITIVE_ACTIONS',
       'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
       'LOGIN_THROTTLE_ENABLED',
       'SIGNUP_FORM_TRAP_ENABLED',
@@ -84,6 +87,7 @@ describe('signup hardening settings', () => {
     }
     const config = configuration()
     expect(config.signupProtection.requireEmailVerification).toBe(expected)
+    expect(config.signupProtection.verifyBeforeSensitiveActions).toBe(expected)
     expect(config.unverifiedAccountCleanup.enabled).toBe(expected)
     expect(config.signupProtection.loginThrottle.enabled).toBe(expected)
     expect(config.signupProtection.formTrap.enabled).toBe(expected)
@@ -91,6 +95,7 @@ describe('signup hardening settings', () => {
 
   it.each([
     'REQUIRE_EMAIL_VERIFICATION',
+    'VERIFY_BEFORE_SENSITIVE_ACTIONS',
     'UNVERIFIED_ACCOUNT_CLEANUP_ENABLED',
     'LOGIN_THROTTLE_ENABLED',
     'SIGNUP_FORM_TRAP_ENABLED',

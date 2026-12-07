@@ -117,6 +117,7 @@ describe('JwtStrategy with several session cookies, through AuthGuard', () => {
     validateUser: jest.Mock
     emailVerificationRefusal?: jest.Mock
     isTokenCurrent: jest.Mock
+    recordSessionActivity?: jest.Mock
   }
 
   const signed = (userId: string, iat: number) => jwt.sign({ userId, iat }, { expiresIn: 3600 })
@@ -131,6 +132,7 @@ describe('JwtStrategy with several session cookies, through AuthGuard', () => {
       emailVerificationRefusal: jest.fn().mockReturnValue(null),
       validateUser: jest.fn(async (id: string) => ({ id })),
       isTokenCurrent: jest.fn().mockReturnValue(true),
+      recordSessionActivity: jest.fn().mockResolvedValue(undefined),
     }
     new JwtStrategy(
       auth as never,
@@ -208,6 +210,7 @@ describe('JwtStrategy refuses unverified accounts, through AuthGuard', () => {
   let auth: {
     validateUser: jest.Mock
     isTokenCurrent: jest.Mock
+    recordSessionActivity?: jest.Mock
     emailVerificationRefusal: jest.Mock
   }
   let apiTokensService: { validateApiToken: jest.Mock; recordTokenUse: jest.Mock }
@@ -228,6 +231,7 @@ describe('JwtStrategy refuses unverified accounts, through AuthGuard', () => {
     auth = {
       validateUser: jest.fn(async (id: string) => ({ id, accountVerifiedAt: null })),
       isTokenCurrent: jest.fn().mockReturnValue(true),
+      recordSessionActivity: jest.fn().mockResolvedValue(undefined),
       emailVerificationRefusal: jest.fn((user: object) =>
         isAwaitingEmailVerification(user)
           ? forbiddenWithCode(API_ERROR_CODES.EMAIL_NOT_VERIFIED, 'Please verify your email')
