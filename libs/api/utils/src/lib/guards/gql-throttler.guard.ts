@@ -6,9 +6,10 @@ import { ThrottlerException, ThrottlerGuard, ThrottlerLimitDetail } from '@nestj
 export const LOGIN_THROTTLE_KEY = 'nestled:loginThrottle'
 
 /**
- * Puts an operation under the `login` throttler AuthModule registers (LOGIN_THROTTLE_LIMIT per
- * LOGIN_THROTTLE_TTL seconds per client IP). That throttler skips every operation without this, so
- * it never reaches the signup mutations or the MCP OAuth routes. Use it with
+ * Puts an operation under the two login throttlers AuthModule registers: `login`, LOGIN_THROTTLE_LIMIT
+ * per LOGIN_THROTTLE_TTL seconds per client IP AND account (the address the operation names, or
+ * the signed-in user), and `loginIp`, the looser LOGIN_THROTTLE_IP_LIMIT per client IP. Both skip
+ * every operation without this, so they never reach the signup mutations or the MCP OAuth routes. Use it with
  * `@UseGuards(GqlThrottlerGuard)`; on an operation that should not also count against the signup
  * limit, add `@SkipThrottle({ signup: true })`.
  */
@@ -24,6 +25,45 @@ export function hasLoginThrottle(context: ExecutionContext): boolean {
       context.getClass(),
     ]) === true
   )
+}
+
+/** The client address the throttlers key on: `req.ip`, never the raw X-Forwarded-For (see below). */
+export function clientAddress(req: Record<string, any>): string {
+  return req['ip'] ?? req['socket']?.remoteAddress ?? 'unknown'
+}
+
+/**
+ * The account a login-throttled operation is about: the address it names (`input.email` or
+ * `email`), normalized, else the signed-in user, else null.
+ */
+export function loginThrottleSubject(
+  req: Record<string, any>,
+  context: ExecutionContext,
+): string | null {
+  let args: Record<string, any>
+  try {
+    args = (GqlExecutionContext.create(context).getArgs() as Record<string, any>) ?? {}
+  } catch {
+    args = {}
+  }
+  const email = args['input']?.['email'] ?? args['email']
+  if (typeof email === 'string' && email.trim()) return `email:${email.trim().toLowerCase()}`
+  const userId = (req['user'] as { id?: string } | undefined)?.id
+  return userId ? `user:${userId}` : null
+}
+
+/**
+ * The `login` throttler's key: client address and account together, so one person's mistyped
+ * passwords never lock out everyone behind the same address (an office NAT, or a proxy whose
+ * TRUST_PROXY_HOPS is wrong), while guessing at one account from one address stays limited.
+ */
+export function loginThrottleTracker(req: Record<string, any>, context: ExecutionContext): string {
+  return `${clientAddress(req)}|${loginThrottleSubject(req, context) ?? '-'}`
+}
+
+/** The `loginIp` throttler's key: the client address alone, with a looser limit. */
+export function loginIpThrottleTracker(req: Record<string, any>): string {
+  return clientAddress(req)
 }
 
 /**
@@ -47,7 +87,7 @@ export class GqlThrottlerGuard extends ThrottlerGuard {
    * see the boot-time warning in main.ts.
    */
   protected override async getTracker(req: Record<string, any>): Promise<string> {
-    return req['ip'] ?? req['socket']?.remoteAddress ?? 'unknown'
+    return clientAddress(req)
   }
 
   protected override async throwThrottlingException(
