@@ -77,6 +77,12 @@ agentHints:
   - >
     A change to the Dockerfile or package.json can trigger an automatic deploy of every service
     that watches it. A project with a long-running worker confirms it is idle before merging and
-    says which services the merge restarts. Do not change Railway itself: no
-    `RAILPACK_NODE_VERSION` variable, no dashboard settings. The owner confirms after the next
-    deploy that the build log reports Node 24.23.0.
+    says which services the merge restarts.
+  - >
+    Railway service variables can override the files. Railpack reads `RAILPACK_NODE_VERSION`, and
+    services created under Nixpacks may still carry `NIXPACKS_NODE_VERSION`; either one set to 22
+    makes the build install Node 22, and `pnpm install` then fails under engine-strict. Check each
+    service's variables in the Railway dashboard and remove those two (do not set them to 24: the
+    repo's pins are the single source). Also check the repo for `nixpacks.toml`, `railway.json` and
+    `railway.toml` and remove or update any Node version they set. Add no new Railway variables. The
+    owner confirms after the next deploy that the build log reports Node 24.x (>= 24.23.0).
