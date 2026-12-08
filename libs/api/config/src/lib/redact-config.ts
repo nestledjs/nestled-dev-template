@@ -1,8 +1,10 @@
 // Values that must never reach a log line: signing and encryption secrets, API keys, passwords,
 // tokens and DSNs. A key whose name matches is replaced by '[set]' or '[unset]', so a debug dump
 // still shows whether it is configured without showing what it is.
-const SECRET_KEY =
-  /secret|password|passwd|^pass$|token|api[-_]?key|private[-_]?key|(encryption|signing|hmac)[-_]?key|credential|dsn/i
+const SECRET_KEYS = [
+  /secret|password|passwd|^pass$|token|credential|dsn/i,
+  /(api|private|encryption|signing|hmac)[-_]?key/i,
+]
 
 // `scheme://user:password@host...`: the password part of a connection URL under any key.
 const URL_CREDENTIALS = /^([a-z][a-z0-9+.-]*:\/\/[^:/?#@\s]*):[^@/?#\s]*@/i
@@ -34,7 +36,11 @@ function redact(value: unknown, seen: WeakSet<object>): unknown {
 
 // Numbers and booleans under a matching key are settings, not secrets (`tokenTtlDays: 90`).
 function isSecretEntry(key: string, entry: unknown): boolean {
-  return SECRET_KEY.test(key) && typeof entry !== 'number' && typeof entry !== 'boolean'
+  return (
+    SECRET_KEYS.some(pattern => pattern.test(key)) &&
+    typeof entry !== 'number' &&
+    typeof entry !== 'boolean'
+  )
 }
 
 function redactedMarker(entry: unknown): '[set]' | '[unset]' {
