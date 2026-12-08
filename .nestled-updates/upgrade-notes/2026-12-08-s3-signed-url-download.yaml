@@ -1,0 +1,48 @@
+id: 2026-12-08-s3-signed-url-download
+title: >-
+  The S3 storage provider's signed URLs are download URLs; they were upload URLs
+priority: normal
+area: api
+type: correctness
+delivery: code-patch
+
+intent: >
+  Defect. `S3StorageService.getSignedUrl` in
+  libs/api/integrations/src/lib/storage/providers/s3-storage.service.ts presigned a
+  `PutObjectCommand`. `IStorageService.getSignedUrl` is meant to give temporary read access to a
+  private file (the GCS provider signs a `read` action), and the storage plugin's `getSignedUrl`
+  GraphQL query hands the URL to the browser, but with `STORAGE_PROVIDER=s3` the URL only accepted
+  an upload: a browser GET of it failed with a signature error, and anyone holding it could
+  overwrite the object until it expired.
+
+  Fix. The provider now presigns a `GetObjectCommand` (imported from `@aws-sdk/client-s3`) with the
+  same bucket, key and expiry. New
+  libs/api/integrations/src/lib/storage/providers/s3-storage.service.spec.ts builds the provider
+  with placeholder credentials and asserts the URL is for the object's key, carries the expiry and
+  names the GetObject operation (`x-id=GetObject`). No network call is made.
+
+why: >
+  Private buckets, including S3-compatible ones that have no public access at all, can only serve
+  files to a browser through presigned download URLs. An upload URL in their place breaks every
+  private file and lets its holder replace the object.
+
+affectedPaths:
+  - libs/api/integrations/src/lib/storage/providers/s3-storage.service.ts
+  - libs/api/integrations/src/lib/storage/providers/s3-storage.service.spec.ts
+
+skipIf:
+  - >-
+    The project has no S3 storage provider, or its `getSignedUrl` already signs a
+    `GetObjectCommand`: record `not-applicable` or `superseded`.
+
+verification:
+  - pnpm typecheck
+  - pnpm exec nx test integrations --skip-nx-cache
+  - >-
+    grep -A3 "async getSignedUrl" libs/api/integrations/src/lib/storage/providers/s3-storage.service.ts | grep -q "new GetObjectCommand"
+
+agentHints:
+  - >-
+    If the project added its own code that calls `getSignedUrl` on the S3 provider to get an UPLOAD
+    URL (a direct browser upload), give that code its own method that presigns a
+    `PutObjectCommand`, and keep `getSignedUrl` for reads.
