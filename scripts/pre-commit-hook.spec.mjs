@@ -39,8 +39,9 @@ function git(...args) {
 }
 
 // A gitleaks stand-in that records its arguments. `modern` has the `git` command (gitleaks 8.19+);
-// otherwise `git` is an unknown command, as in older releases, and only `protect` exists.
-function fakeGitleaks(modern) {
+// otherwise `git` is an unknown command, as in older releases, and only `protect` exists. With
+// `finds`, the scan reports a leak and exits 1, as gitleaks does on a finding.
+function fakeGitleaks(modern, finds) {
   return `#!/bin/sh
 if [ "$1" = git ] && [ "${modern ? 'yes' : 'no'}" = no ]; then
   echo 'unknown command "git" for "gitleaks"' >&2
@@ -48,13 +49,17 @@ if [ "$1" = git ] && [ "${modern ? 'yes' : 'no'}" = no ]; then
 fi
 case "$*" in *--help*) exit 0 ;; esac
 echo "$*" >> "$(dirname "$0")/gitleaks-calls"
+if [ "${finds ? 'yes' : 'no'}" = yes ]; then
+  echo 'leaks found: 1' >&2
+  exit 1
+fi
 `
 }
 
-function installFakeGitleaks(modern) {
+function installFakeGitleaks(modern, finds = false) {
   const bin = join(repo, 'fake-bin')
   mkdirSync(bin)
-  writeFileSync(join(bin, 'gitleaks'), fakeGitleaks(modern))
+  writeFileSync(join(bin, 'gitleaks'), fakeGitleaks(modern, finds))
   chmodSync(join(bin, 'gitleaks'), 0o755)
   return bin
 }
@@ -183,6 +188,37 @@ describe('.githooks/pre-commit', () => {
     assert.equal(result.status, 0, result.stderr)
     assert.match(readFileSync(join(bin, 'gitleaks-calls'), 'utf8'), /^protect --staged /)
   })
+
+  for (const [form, modern, command] of [
+    ['gitleaks git', true, /^git --pre-commit --staged /],
+    ['gitleaks protect', false, /^protect --staged /],
+  ]) {
+    it(`blocks the commit when \`${form}\` finds a secret`, () => {
+      const bin = installFakeGitleaks(modern, true)
+      writeFileSync(join(repo, 'app.ts'), 'one\nsecret\n')
+      git('add', 'app.ts')
+
+      const hook = runHook([bin])
+      // The same scan run by git itself, as the repository's pre-commit hook.
+      git('config', 'core.hooksPath', '.githooks')
+      const commit = spawnSync(join(repo, 'tool-bin', 'git'), ['commit', '-q', '-m', 'leak'], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: {
+          PATH: [bin, join(repo, 'tool-bin')].join(':'),
+          HOME: repo,
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      })
+
+      assert.notEqual(hook.status, 0)
+      assert.match(hook.stderr, /leaks found/)
+      assert.match(readFileSync(join(bin, 'gitleaks-calls'), 'utf8'), command)
+      assert.notEqual(commit.status, 0, commit.stderr)
+      assert.match(commit.stderr, /leaks found/)
+      assert.equal(git('rev-list', '--count', 'HEAD').trim(), '1')
+    })
+  }
 
   it('does nothing when nothing is staged', () => {
     const result = runHook()

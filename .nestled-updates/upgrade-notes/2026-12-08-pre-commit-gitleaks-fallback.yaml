@@ -22,9 +22,10 @@ intent: >
   line, "pre-commit: gitleaks is not installed, secret scan skipped (CI still runs it). Install:
   brew install gitleaks, or https://github.com/gitleaks/gitleaks#installing", and lets the commit
   through; CI's gitleaks job remains the enforced scan. `scripts/pre-commit-hook.spec.mjs` gains
-  tests for the missing, modern and pre-8.19 cases, using a gitleaks stand-in, and now puts links
-  to git and node on the test PATH instead of their directories, so a gitleaks installed beside
-  them is not picked up. The template's dev docs (docs/dev/README.md, a dev-template-only file
+  tests for the missing, modern and pre-8.19 cases using a gitleaks stand-in, including a finding
+  (the stand-in exits 1) that must fail the hook and refuse a real `git commit` in both the `git`
+  and `protect` forms. Its test PATH now holds only links to the commands the hook runs, never a
+  system directory, so a real gitleaks installed anywhere is not picked up. The template's dev docs (docs/dev/README.md, a dev-template-only file
   that needs no downstream action) describe the hook.
 
 why: >
