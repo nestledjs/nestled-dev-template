@@ -95,6 +95,7 @@ affectedPaths:
   - apps/web/trust-proxy.js
   - apps/web/trust-proxy.d.ts
   - apps/web/tests/server-trust-proxy.spec.ts
+  - apps/web/tsconfig.spec.json
 applyAfter: [2026-12-08-node-24-lts]
 verification:
   - grep -qE "set\\(['\"]trust proxy['\"]" apps/web/server.js # without it every form action answers 400 behind a TLS proxy
@@ -125,7 +126,8 @@ agentHints:
     a stated reason.
   - >
     The `trust proxy` change is not optional. Copy apps/web/trust-proxy.js, trust-proxy.d.ts and
-    tests/server-trust-proxy.spec.ts, and add the import and the `app.set('trust proxy', ...)` line
+    tests/server-trust-proxy.spec.ts, list `trust-proxy.d.ts` in apps/web/tsconfig.spec.json's
+    `include` (the typecheck gate refuses a TypeScript file no config checks), and add the import and the `app.set('trust proxy', ...)` line
     to the project's own web server entry (apps/web/server.js in the template) before any
     middleware. A project whose server already sets `trust proxy` keeps its value if it is at least
     1 or `true`. If TRUST_PROXY_HOPS is set on the web service, check it is the number of proxies in
