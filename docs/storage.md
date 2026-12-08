@@ -60,7 +60,8 @@ using a private bucket for files the browser displays, change how they are serve
 - **Presigned URLs:** `StorageService.getSignedUrl` (the `getSignedUrl(uploadId, expiresIn)`
   GraphQL query) returns a time-limited URL for a file the user may read. The web app requests
   one when it renders the file, instead of using the stored `url`, and requests a new one when it
-  expires.
+  expires. For `s3` this needs the provider to sign a download (`GetObjectCommand`); before
+  upgrade note `2026-12-08-s3-signed-url-download` it signed an upload, and the URL refused a GET.
 - **An API route:** an authenticated API endpoint that checks access, reads the object from the
   bucket and streams it, or redirects to a fresh presigned URL. The browser then only ever sees an
   API URL.

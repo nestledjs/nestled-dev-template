@@ -59,17 +59,26 @@ function installFakeGitleaks(modern) {
   return bin
 }
 
+// The external commands .githooks/pre-commit and the gitleaks stand-in call.
+const HOOK_COMMANDS = ['sh', 'git', 'xargs', 'tr', 'sed', 'dirname']
+
+function commandPath(command) {
+  const found = spawnSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).stdout.trim()
+  assert.ok(found.startsWith('/'), `${command} is not on PATH`)
+  return found
+}
+
 function runHook(extraPath = []) {
-  // PATH holds links to git and node, not their directories, so a gitleaks installed beside them
-  // (Homebrew puts all three in one directory) is not found.
-  const gitPath = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
+  // PATH holds only links to the commands the hook and the stand-ins run, never a whole system
+  // directory, so a gitleaks installed anywhere (Homebrew beside node, /usr/bin from a distribution
+  // package) is not found.
   const tools = join(repo, 'tool-bin')
   if (!existsSync(tools)) {
     mkdirSync(tools)
     symlinkSync(process.execPath, join(tools, 'node'))
-    symlinkSync(gitPath, join(tools, 'git'))
+    for (const command of HOOK_COMMANDS) symlinkSync(commandPath(command), join(tools, command))
   }
-  const path = [...extraPath, tools, '/usr/bin', '/bin'].join(':')
+  const path = [...extraPath, tools].join(':')
   return spawnSync('sh', [join(repo, '.githooks', 'pre-commit')], {
     cwd: repo,
     encoding: 'utf8',
