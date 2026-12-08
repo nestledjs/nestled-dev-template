@@ -58,7 +58,7 @@ uploads it marks public have a public URL that the web app can put straight in a
 using a private bucket for files the browser displays, change how they are served, either:
 
 - **Presigned URLs:** `StorageService.getSignedUrl` (the `getSignedUrl(uploadId, expiresIn)`
-  GraphQL query) returns a time-limited URL for a file the user may read. The web app requests
+  GraphQL query) returns a time-limited URL for a file the user may read (`expiresIn` in seconds, clamped to 60 seconds through 24 hours, default 1 hour). The web app requests
   one when it renders the file, instead of using the stored `url`, and requests a new one when it
   expires. For `s3` this needs the provider to sign a download (`GetObjectCommand`); before
   upgrade note `2026-12-08-s3-signed-url-download` it signed an upload, and the URL refused a GET.

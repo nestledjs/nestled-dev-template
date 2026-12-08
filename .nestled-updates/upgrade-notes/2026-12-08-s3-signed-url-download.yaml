@@ -1,6 +1,7 @@
 id: 2026-12-08-s3-signed-url-download
 title: >-
-  The S3 storage provider's signed URLs are download URLs; they were upload URLs
+  The S3 storage provider's signed URLs are download URLs (they were upload URLs), and every
+  signed URL's lifetime is clamped to 60 seconds through 24 hours
 priority: normal
 area: api
 type: correctness
@@ -21,6 +22,14 @@ intent: >
   with placeholder credentials and asserts the URL is for the object's key, carries the expiry and
   names the GetObject operation (`x-id=GetObject`). No network call is made.
 
+  The lifetime is bounded too. The `getSignedUrl` GraphQL query passed the client's `expiresIn`
+  straight to the provider, so a client could ask for a URL that lives for years: a permanent,
+  unrevocable link to a private file. libs/api/custom/src/lib/plugins/storage/storage.service.ts
+  now exports `clampSignedUrlExpiry(expiresIn)` and `StorageService.getSignedUrl` applies it before
+  signing: 60 seconds minimum, 24 hours maximum, 1 hour when absent or not a finite number,
+  fractions dropped. storage.service.spec.ts covers too long, too short, zero, negative, absent and
+  null lifetimes.
+
 why: >
   Private buckets, including S3-compatible ones that have no public access at all, can only serve
   files to a browser through presigned download URLs. An upload URL in their place breaks every
@@ -29,15 +38,20 @@ why: >
 affectedPaths:
   - libs/api/integrations/src/lib/storage/providers/s3-storage.service.ts
   - libs/api/integrations/src/lib/storage/providers/s3-storage.service.spec.ts
+  - libs/api/custom/src/lib/plugins/storage/storage.service.ts
+  - libs/api/custom/src/lib/plugins/storage/storage.service.spec.ts
+  - libs/api/custom/src/lib/plugins/storage/storage.resolver.ts
 
 skipIf:
   - >-
     The project has no S3 storage provider, or its `getSignedUrl` already signs a
-    `GetObjectCommand`: record `not-applicable` or `superseded`.
+    `GetObjectCommand`: record that part `not-applicable` or `superseded`, and still apply the
+    expiry clamp if the project exposes signed URLs to clients.
 
 verification:
   - pnpm typecheck
   - pnpm exec nx test integrations --skip-nx-cache
+  - pnpm exec nx test api-custom --skip-nx-cache
   - >-
     grep -A3 "async getSignedUrl" libs/api/integrations/src/lib/storage/providers/s3-storage.service.ts | grep -q "new GetObjectCommand"
 
