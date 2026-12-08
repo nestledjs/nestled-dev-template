@@ -62,6 +62,24 @@ Every nestled app defaults to the same local ports, so only one runs at a time u
 uses its own block. Choose one with [`dev-ports.md`](./dev-ports.md), record the assignment in a
 private team inventory, and set it in that repo's local `.env` — no code change is needed.
 
+## Commit Hook
+
+`pnpm install` runs the `prepare` script, which points git at `.githooks/`
+(`git config core.hooksPath .githooks`). Its `pre-commit` hook works on the staged files only:
+
+1. Prettier formats them and re-stages them, so CI's `prettier --check .` does not fail on them.
+   A file with both staged and unstaged changes is refused instead, since re-staging it would
+   commit the unstaged hunks too.
+2. gitleaks scans the staged changes for secrets, using `.gitleaks.toml` and `.gitleaksignore`
+   at the repository root (`gitleaks git --pre-commit --staged`, or `gitleaks protect --staged`
+   on gitleaks older than 8.19). A finding blocks the commit: remove the secret from the change
+   and rotate it if it was real. A false positive goes in `.gitleaks.toml`'s allowlist.
+
+Install gitleaks to get the local scan (`brew install gitleaks`, or a release binary from
+<https://github.com/gitleaks/gitleaks#installing>). Without it the hook prints a one-line warning
+and lets the commit through; CI's gitleaks job is the scan that is enforced. Never bypass the hook
+with `--no-verify`. `node --test scripts/pre-commit-hook.spec.mjs` tests the hook.
+
 ## Verification
 
 Prefer focused Nx commands while developing:
