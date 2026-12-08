@@ -1,7 +1,7 @@
 id: 2026-12-08-dependency-security-refresh
 title: >-
   Dependency security refresh: React Router 7.18.5, ws 8.23, and scoped overrides for cross-spawn,
-  glob, minimatch, websocket-driver and the webpack dev server chain
+  glob, websocket-driver and the webpack dev server chain
 priority: high
 area: infra
 type: security
@@ -19,10 +19,8 @@ intent: >
   together); ws ^8.21.3 -> ^8.23.0 (root, apps/web/package.json and
   libs/shared/apollo/package.json).
 
-  pnpm.overrides changes. Three existing entries are replaced:
-  `"websocket-driver@<0.7.5": "0.7.5"` becomes `"websocket-driver@<0.8.3": "0.8.3"`;
-  `"minimatch@>=7.0.0 <7.4.8": "7.4.8"` and `"minimatch@>=9.0.0 <9.0.7": "9.0.7"` become one entry,
-  `"minimatch@>=7.0.0 <11.0.10": "11.0.10"`.
+  pnpm.overrides changes. One existing entry is replaced:
+  `"websocket-driver@<0.7.5": "0.7.5"` becomes `"websocket-driver@<0.8.3": "0.8.3"`.
   New entries:
   `"cross-spawn@>=7.0.0 <7.1.1": "7.1.1"`,
   `"fast-xml-parser@>=5.0.0 <5.12.1": "5.12.1"`,
@@ -43,17 +41,22 @@ intent: >
   because an unscoped `ws@>=7 <7.5.14` selector also rewrites `ws: "*"` peer ranges and reports
   false unmet peers). The `ws@8` and `react-router@7` overrides only collapse older copies that
   peer-dependency resolution kept for @nestjs/graphql, graphql-ws and the published
-  @nestledjs/data-browser and @nestledjs/shared-components. glob and minimatch have no patched
-  release on the majors in the tree (glob 8/10/13, minimatch 7/9/10), so the override moves them to
-  glob 14 and minimatch 11; their named exports (`glob`, `globSync`, `sync`, `minimatch`) are
-  unchanged, and the consumers here are Jest, Storybook's docgen plugin, @nx/rollup, stylus,
-  eslint and Nx. test-exclude 6 wraps `require('glob')` in `promisify()` at load, which fails
+  @nestledjs/data-browser and @nestledjs/shared-components. glob has no patched release on the
+  majors in the tree (8, 10, 13), so the override moves it to glob 14; its named exports (`glob`,
+  `globSync`, `sync`) are unchanged, and the consumers here are Jest, Storybook's docgen plugin,
+  @nx/rollup and stylus. test-exclude 6 wraps `require('glob')` in `promisify()` at load, which fails
   against glob 14, so it moves to test-exclude 8 (same `TestExclude` API, used by
   babel-plugin-istanbul for Jest coverage).
 
+  minimatch is deliberately not moved. Its two moderate advisories (GHSA-g3hv-75wg-m249,
+  GHSA-c859-jr93-m5j4) are fixed only in minimatch 11, and 11 removes `makeRe()`, which Nx itself
+  (project pattern matching in `nx run-many -p`, `nx release` tag matching) and Verdaccio call. Do
+  not add a `minimatch` override to 11; keep the existing 7.4.8 and 9.0.7 entries. The advisories
+  stay open until Nx and Verdaccio support minimatch 11.
+
   Result in the template: `pnpm audit` goes from 42 findings (2 critical, 16 high, 24 moderate) to
-  none, and `pnpm audit --prod` from 26 (1 critical, 7 high, 18 moderate) to none. All 33 open
-  Dependabot alerts are addressed.
+  12 moderate, all of them the two minimatch advisories above; `pnpm audit --prod` from 26
+  (1 critical, 7 high, 18 moderate) to 10 moderate, the same two.
 why: >
   Advisories published since the last refresh put two critical and sixteen high findings in the
   template's tree: command and argument injection on Windows in cross-spawn, React Router ReDoS,
@@ -70,7 +73,8 @@ affectedPaths:
 applyAfter: [2026-12-08-node-24-lts]
 verification:
   - pnpm audit --audit-level=high # before and after; record both counts in the upgrade log entry
-  - pnpm audit --prod --audit-level=high
+  - pnpm audit --prod --audit-level=high # only the two minimatch moderates may remain
+  - pnpm exec nx show projects -p 'api*' # Nx project patterns still work (minimatch makeRe)
   - pnpm install --frozen-lockfile
   - "! grep -qE \"^  '?(react-router@7\\.18\\.[0-4]|ws@8\\.2[12]\\.|cross-spawn@7\\.0\\.|websocket-driver@0\\.[0-7]\\.)\" pnpm-lock.yaml"
   - pnpm typecheck
@@ -94,10 +98,10 @@ agentHints:
     a stated reason.
   - >
     If the project has its own code or tooling that uses glob 7/8's callback API (`glob(pattern,
-    cb)`) or minimatch's default export, the glob and minimatch overrides break it: scope the
-    override to the affected parents (`"jest-config>glob": "14.0.6"`) and leave that caller on its
-    version, recording the remaining advisory with the reason. Grep the project's own source for
-    `require('glob')` and `require('minimatch')` before applying.
+    cb)`), the glob override breaks it: scope the override to the affected parents
+    (`"jest-config>glob": "14.0.6"`) and leave that caller on its version, recording the remaining
+    advisory with the reason. Grep the project's own source for `require('glob')` before applying.
+    Never override minimatch to 11 (see the intent).
   - >
     The React Router packages are exact pins and must all be on the same version, including any
     app-level package.json. A project already on a later 7.18.x keeps it.
