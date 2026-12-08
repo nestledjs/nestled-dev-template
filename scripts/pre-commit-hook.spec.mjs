@@ -3,10 +3,12 @@ import { spawnSync } from 'node:child_process'
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -17,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 // .githooks/pre-commit run against a throwaway repository. Prettier is replaced by a stand-in that
 // rewrites UNFORMATTED to formatted in the files it is given, so the test sees exactly which files
 // the hook formatted and what it re-staged, without depending on node_modules. gitleaks is kept off
-// PATH, so its step is skipped.
+// PATH, so its step is skipped, except in the tests that put a stand-in for it on PATH.
 
 const workspaceRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const hookSource = join(workspaceRoot, '.githooks', 'pre-commit')
@@ -36,10 +38,38 @@ function git(...args) {
   return result.stdout
 }
 
-function runHook() {
-  // PATH keeps only git's and node's directories, so a locally installed gitleaks is not found.
+// A gitleaks stand-in that records its arguments. `modern` has the `git` command (gitleaks 8.19+);
+// otherwise `git` is an unknown command, as in older releases, and only `protect` exists.
+function fakeGitleaks(modern) {
+  return `#!/bin/sh
+if [ "$1" = git ] && [ "${modern ? 'yes' : 'no'}" = no ]; then
+  echo 'unknown command "git" for "gitleaks"' >&2
+  exit 1
+fi
+case "$*" in *--help*) exit 0 ;; esac
+echo "$*" >> "$(dirname "$0")/gitleaks-calls"
+`
+}
+
+function installFakeGitleaks(modern) {
+  const bin = join(repo, 'fake-bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'gitleaks'), fakeGitleaks(modern))
+  chmodSync(join(bin, 'gitleaks'), 0o755)
+  return bin
+}
+
+function runHook(extraPath = []) {
+  // PATH holds links to git and node, not their directories, so a gitleaks installed beside them
+  // (Homebrew puts all three in one directory) is not found.
   const gitPath = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim()
-  const path = [dirname(process.execPath), dirname(gitPath), '/usr/bin', '/bin'].join(':')
+  const tools = join(repo, 'tool-bin')
+  if (!existsSync(tools)) {
+    mkdirSync(tools)
+    symlinkSync(process.execPath, join(tools, 'node'))
+    symlinkSync(gitPath, join(tools, 'git'))
+  }
+  const path = [...extraPath, tools, '/usr/bin', '/bin'].join(':')
   return spawnSync('sh', [join(repo, '.githooks', 'pre-commit')], {
     cwd: repo,
     encoding: 'utf8',
@@ -63,7 +93,7 @@ describe('.githooks/pre-commit', () => {
     mkdirSync(join(repo, 'node_modules', '.bin'), { recursive: true })
     writeFileSync(join(repo, 'node_modules', '.bin', 'prettier'), FAKE_PRETTIER)
     chmodSync(join(repo, 'node_modules', '.bin', 'prettier'), 0o755)
-    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n.claude/\n')
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n.claude/\nfake-bin/\ntool-bin/\n')
     writeFileSync(join(repo, 'app.ts'), 'one\n')
     git('add', '.gitignore', 'app.ts')
     git('commit', '-q', '--no-verify', '-m', 'initial')
@@ -111,6 +141,38 @@ describe('.githooks/pre-commit', () => {
 
     assert.equal(result.status, 0, result.stderr)
     assert.equal(indexCopy('.claude/settings.json'), '{"formatted": true}\n')
+  })
+
+  it('warns with install instructions and allows the commit when gitleaks is missing', () => {
+    writeFileSync(join(repo, 'app.ts'), 'one\ntwo\n')
+    git('add', 'app.ts')
+
+    const result = runHook()
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stderr, /gitleaks is not installed, secret scan skipped.*Install: /)
+  })
+
+  it('scans the staged changes with `gitleaks git --pre-commit --staged` on gitleaks 8.19+', () => {
+    const bin = installFakeGitleaks(true)
+    writeFileSync(join(repo, 'app.ts'), 'one\ntwo\n')
+    git('add', 'app.ts')
+
+    const result = runHook([bin])
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(readFileSync(join(bin, 'gitleaks-calls'), 'utf8'), /^git --pre-commit --staged /)
+  })
+
+  it('falls back to `gitleaks protect --staged` on a gitleaks without the git command', () => {
+    const bin = installFakeGitleaks(false)
+    writeFileSync(join(repo, 'app.ts'), 'one\ntwo\n')
+    git('add', 'app.ts')
+
+    const result = runHook([bin])
+
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(readFileSync(join(bin, 'gitleaks-calls'), 'utf8'), /^protect --staged /)
   })
 
   it('does nothing when nothing is staged', () => {
