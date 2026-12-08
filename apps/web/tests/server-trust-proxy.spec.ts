@@ -109,6 +109,8 @@ describe('server.js trust proxy', () => {
     expect(trustProxyHops('0')).toBe(0)
     expect(trustProxyHops('-1')).toBe(1)
     expect(trustProxyHops('two')).toBe(1)
+    expect(trustProxyHops('0.5')).toBe(1)
+    expect(trustProxyHops('0foo')).toBe(1)
   })
 
   it.each([['https'], ['https, https'], ['https,http']])(
