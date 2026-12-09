@@ -246,18 +246,13 @@ export function AdminDataListPage({ modelName: propModelName }: AdminDataListPag
     [model, databaseModels],
   )
 
-  // Get searchable field names for text search
+  // Searchable fields: single text columns only. The API matches a search term with `contains`,
+  // which nothing else (a Boolean, a date, an enum, a list) supports.
   const searchableFieldNames = useMemo(() => {
     if (!model) return []
 
     return model.fields
-      .filter((field: any) => {
-        const fieldType = field.type.toLowerCase()
-        return (
-          !field.relationName &&
-          (fieldType === 'string' || fieldType.includes('text') || fieldType === 'boolean')
-        )
-      })
+      .filter((field: any) => !field.relationName && !field.isList && field.type === 'String')
       .map((field: any) => field.name)
   }, [model])
 
@@ -299,6 +294,10 @@ export function AdminDataListPage({ modelName: propModelName }: AdminDataListPag
       searchableFieldNames.includes(f),
     )
     setSearchFields(filteredSearch)
+    // A stored selection made when other columns were offered is rewritten without them.
+    if (storedSearch && filteredSearch.length !== storedSearch.length) {
+      AdminLocalStorage.setSearchFields(model.name, filteredSearch)
+    }
 
     // Clear per-model transient state
     dispatch({ type: 'SET_SEARCH', payload: '' })

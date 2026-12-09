@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
+import { BadRequestException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { Prisma, PrismaClient } from '@nestled-template/api/prisma'
 import { DATABASE_MODELS } from '@nestled-template/shared/sdk'
 import { CorePagingInput } from './dto/core-paging.input'
@@ -43,6 +43,38 @@ const clampTake = (take: number): number => {
 // in from the generator; tracked in nestledjs/nestled.
 const resolveOrderBy = (orderBy: string): string =>
   getSortableFieldNames().has(orderBy) ? orderBy : 'id'
+
+// `searchFields` reaches Prisma as `{ [field]: { contains } }`. A name the caller cannot read must
+// never get there: counting the rows that match a substring recovers the column one character at a
+// time, `@graphqlOmit` columns included. The lists come from DATABASE_MODELS, which is generated
+// without omitted fields. Like the sort allow-list they are the union across models (the generated
+// callers do not pass their model), which is exact as long as no omitted column shares its name
+// with a readable one; the spec checks that against schema.prisma.
+let textFieldNames: Set<string> | undefined
+
+const getTextFieldNames = (): Set<string> => {
+  textFieldNames ??= new Set(
+    DATABASE_MODELS.flatMap(model =>
+      model.fields
+        .filter(field => field.kind === 'scalar' && field.type === 'String' && !field.isList)
+        .map(field => field.name),
+    ),
+  )
+  return textFieldNames
+}
+
+// The fields a search term is matched against. A name no model exposes (unknown, or omitted from
+// the API) is refused. A readable field that is not text (a Boolean, a date, a relation) cannot be
+// matched with `contains`, so it is left out: clients that offer every column as a search field
+// keep working.
+const resolveSearchFields = (searchFields: readonly string[]): string[] => {
+  const readable = getSortableFieldNames()
+  const text = getTextFieldNames()
+  if (searchFields.some(field => typeof field !== 'string' || !readable.has(field))) {
+    throw new BadRequestException('searchFields names a field that cannot be searched')
+  }
+  return searchFields.filter(field => text.has(field))
+}
 
 type PrismaClientWithQueryEvents = PrismaClient & {
   $on(event: 'query', callback: (event: Prisma.QueryEvent) => void): void
@@ -161,12 +193,16 @@ export class ApiCoreDataAccessService
       andConditions.push(filters)
     }
 
-    if (trimmedSearch && searchFields.length > 0) {
+    // Only a search term makes the fields reach the query, so only then are they checked: a list
+    // load that carries a stored selection and no term is never refused.
+    const textFields = trimmedSearch ? resolveSearchFields(searchFields) : []
+
+    if (textFields.length > 0) {
       const terms = trimmedSearch.includes(' ')
         ? trimmedSearch.split(' ')
         : [trimmedSearch].filter(Boolean)
       const searchFilters = terms.map(term => ({
-        OR: searchFields.map(field => ({
+        OR: textFields.map(field => ({
           [field]: { contains: term, mode: Prisma.QueryMode.insensitive },
         })),
       }))

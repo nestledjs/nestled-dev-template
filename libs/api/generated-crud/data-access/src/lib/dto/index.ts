@@ -395,9 +395,6 @@ export class InviteFilterInput3 {
   email?: StringFilterInput
 
   @Field(() => StringFilterInput, { nullable: true })
-  token?: StringFilterInput
-
-  @Field(() => StringFilterInput, { nullable: true })
   inviterId?: StringFilterInput
 
   @Field(() => StringFilterInput, { nullable: true })
@@ -1668,9 +1665,6 @@ export class InviteFilterInput2 {
 
   @Field(() => StringFilterInput, { nullable: true })
   email?: StringFilterInput
-
-  @Field(() => StringFilterInput, { nullable: true })
-  token?: StringFilterInput
 
   @Field(() => StringFilterInput, { nullable: true })
   inviterId?: StringFilterInput
@@ -3477,9 +3471,6 @@ export class InviteFilterInput {
   email?: StringFilterInput
 
   @Field(() => StringFilterInput, { nullable: true })
-  token?: StringFilterInput
-
-  @Field(() => StringFilterInput, { nullable: true })
   inviterId?: StringFilterInput
 
   @Field(() => UserRelationFilterInput, { nullable: true })
@@ -4802,9 +4793,6 @@ export class CreateInviteInput {
   email!: string
 
   @Field({ nullable: false })
-  token!: string
-
-  @Field({ nullable: false })
   inviterId!: string
 
   @Field({ nullable: false })
@@ -4833,9 +4821,6 @@ export class UpdateInviteInput {
 
   @Field({ nullable: true })
   email?: string
-
-  @Field({ nullable: true })
-  token?: string
 
   @Field({ nullable: true })
   inviterId?: string
@@ -4869,9 +4854,6 @@ export class ListInviteInput extends CorePagingInput {
 
   @Field({ nullable: true })
   email?: string
-
-  @Field({ nullable: true })
-  token?: string
 
   @Field({ nullable: true })
   inviterId?: string
