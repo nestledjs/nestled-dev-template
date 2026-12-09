@@ -278,7 +278,7 @@ export type AdminUserDetails = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
-  emailVerificationPending: Scalars['Boolean']['output']
+  emailVerificationPending?: Maybe<Scalars['Boolean']['output']>
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -670,7 +670,6 @@ export type CreateInviteInput = {
   organizationId: Scalars['String']['input']
   roleId?: InputMaybe<Scalars['String']['input']>
   status?: InputMaybe<InviteStatus>
-  token: Scalars['String']['input']
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
 }
 
@@ -1112,7 +1111,6 @@ export type Invite = {
   role?: Maybe<Role>
   roleId?: Maybe<Scalars['String']['output']>
   status: InviteStatus
-  token: Scalars['String']['output']
   updatedAt: Scalars['DateTime']['output']
 }
 
@@ -1131,7 +1129,6 @@ export type InviteFilterInput = {
   role?: InputMaybe<RoleRelationFilterInput>
   roleId?: InputMaybe<StringFilterInput>
   status?: InputMaybe<InviteStatusFilterInput>
-  token?: InputMaybe<StringFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -1150,7 +1147,6 @@ export type InviteFilterInput2 = {
   role?: InputMaybe<RoleRelationFilterInput2>
   roleId?: InputMaybe<StringFilterInput>
   status?: InputMaybe<InviteStatusFilterInput>
-  token?: InputMaybe<StringFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -1163,7 +1159,6 @@ export type InviteFilterInput3 = {
   organizationId?: InputMaybe<StringFilterInput>
   roleId?: InputMaybe<StringFilterInput>
   status?: InputMaybe<InviteStatusFilterInput>
-  token?: InputMaybe<StringFilterInput>
   updatedAt?: InputMaybe<DateTimeFilterInput>
 }
 
@@ -1367,7 +1362,6 @@ export type ListInviteInput = {
   skip?: InputMaybe<Scalars['Float']['input']>
   status?: InputMaybe<InviteStatus>
   take?: InputMaybe<Scalars['Float']['input']>
-  token?: InputMaybe<Scalars['String']['input']>
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
 }
 
@@ -1820,6 +1814,7 @@ export type Mutation = {
   createLoginAttempt?: Maybe<LoginAttempt>
   createOAuthAccount?: Maybe<OAuthAccount>
   createOrganization?: Maybe<Organization>
+  /** Creates the invitation and mails its link. Returns the invitation id, never the token. */
   createOrganizationInvitation: Scalars['String']['output']
   createOrganizationMember?: Maybe<OrganizationMember>
   createPermission?: Maybe<Permission>
@@ -4336,7 +4331,6 @@ export type UpdateInviteInput = {
   organizationId?: InputMaybe<Scalars['String']['input']>
   roleId?: InputMaybe<Scalars['String']['input']>
   status?: InputMaybe<InviteStatus>
-  token?: InputMaybe<Scalars['String']['input']>
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
 }
 
@@ -4620,7 +4614,7 @@ export type User = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
-  emailVerificationPending: Scalars['Boolean']['output']
+  emailVerificationPending?: Maybe<Scalars['Boolean']['output']>
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -5651,7 +5645,6 @@ export type __AdminInviteSummaryFragment = {
   updatedAt: any
   expiresAt: any
   email: string
-  token: string
   inviterId: string
   organizationId: string
   status: InviteStatus
@@ -5668,7 +5661,6 @@ export type __AdminInviteDetailsFragment = {
   updatedAt: any
   expiresAt: any
   email: string
-  token: string
   inviterId: string
   organizationId: string
   status: InviteStatus
@@ -5691,7 +5683,6 @@ export type __AdminCreateInviteMutation = {
     updatedAt: any
     expiresAt: any
     email: string
-    token: string
     inviterId: string
     organizationId: string
     status: InviteStatus
@@ -5725,7 +5716,6 @@ export type __AdminUpdateInviteMutation = {
     updatedAt: any
     expiresAt: any
     email: string
-    token: string
     inviterId: string
     organizationId: string
     status: InviteStatus
@@ -5749,7 +5739,6 @@ export type __AdminInviteQuery = {
     updatedAt: any
     expiresAt: any
     email: string
-    token: string
     inviterId: string
     organizationId: string
     status: InviteStatus
@@ -5773,7 +5762,6 @@ export type __AdminInvitesQuery = {
     updatedAt: any
     expiresAt: any
     email: string
-    token: string
     inviterId: string
     organizationId: string
     status: InviteStatus
@@ -9160,7 +9148,7 @@ export type UserTokenDetailsFragment = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -9213,7 +9201,7 @@ export type AuthUserDetailsFragment = {
   bio?: string | null
   isSuperAdmin: boolean
   emailValidated: boolean
-  emailVerificationPending: boolean
+  emailVerificationPending?: boolean | null
   twoFactorEnabled: boolean
   hasPassword?: boolean | null
   createdAt: any
@@ -9278,7 +9266,7 @@ export type LoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -9345,7 +9333,7 @@ export type RegisterMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -9412,7 +9400,7 @@ export type RegisterWithInvitationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -9482,7 +9470,7 @@ export type ResetPasswordMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -9541,7 +9529,7 @@ export type VerifyEmailMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -9623,7 +9611,7 @@ export type VerifyMyEmailCodeMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -9695,7 +9683,7 @@ export type EmulateUserMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -9760,7 +9748,7 @@ export type EndEmulationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -9833,7 +9821,7 @@ export type VerifyEmailChangeMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -9923,7 +9911,7 @@ export type MeQuery = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     hasPassword?: boolean | null
     createdAt: any
@@ -10073,7 +10061,7 @@ export type Complete2FaLoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       hasPassword?: boolean | null
       createdAt: any
@@ -10208,13 +10196,7 @@ export type OrganizationMemberListFragment = {
     id: string
     firstName?: string | null
     lastName?: string | null
-    emails?: Array<{
-      __typename?: 'Email'
-      id: string
-      email: string
-      primary: boolean
-      verified: boolean
-    }> | null
+    emails?: Array<{ __typename?: 'Email'; id: string; email: string; primary: boolean }> | null
   } | null
   role?: { __typename?: 'Role'; id: string; name: string; description?: string | null } | null
 }
@@ -10231,13 +10213,7 @@ export type OrganizationMemberDetailsFragment = {
     id: string
     firstName?: string | null
     lastName?: string | null
-    emails?: Array<{
-      __typename?: 'Email'
-      id: string
-      email: string
-      primary: boolean
-      verified: boolean
-    }> | null
+    emails?: Array<{ __typename?: 'Email'; id: string; email: string; primary: boolean }> | null
   } | null
   role?: { __typename?: 'Role'; id: string; name: string; description?: string | null } | null
 }
@@ -10816,13 +10792,7 @@ export type UserOrganizationMembersQuery = {
       id: string
       firstName?: string | null
       lastName?: string | null
-      emails?: Array<{
-        __typename?: 'Email'
-        id: string
-        email: string
-        primary: boolean
-        verified: boolean
-      }> | null
+      emails?: Array<{ __typename?: 'Email'; id: string; email: string; primary: boolean }> | null
     } | null
     role?: { __typename?: 'Role'; id: string; name: string; description?: string | null } | null
   }>
@@ -11804,7 +11774,6 @@ export const __AdminInviteSummaryFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -11864,7 +11833,6 @@ export const __AdminInviteDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -13640,7 +13608,6 @@ export const OrganizationMemberListFragmentDoc = {
                       { kind: 'Field', name: { kind: 'Name', value: 'id' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'email' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'primary' } },
-                      { kind: 'Field', name: { kind: 'Name', value: 'verified' } },
                     ],
                   },
                 },
@@ -13708,7 +13675,6 @@ export const OrganizationMemberDetailsFragmentDoc = {
                       { kind: 'Field', name: { kind: 'Name', value: 'id' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'email' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'primary' } },
-                      { kind: 'Field', name: { kind: 'Name', value: 'verified' } },
                     ],
                   },
                 },
@@ -16278,7 +16244,6 @@ export const __AdminCreateInvite = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -16428,7 +16393,6 @@ export const __AdminUpdateInvite = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -16525,7 +16489,6 @@ export const __AdminInvite = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -16637,7 +16600,6 @@ export const __AdminInvites = {
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'expiresAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'email' } },
-          { kind: 'Field', name: { kind: 'Name', value: 'token' } },
           { kind: 'Field', name: { kind: 'Name', value: 'inviterId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'organizationId' } },
           { kind: 'Field', name: { kind: 'Name', value: 'status' } },
@@ -30587,7 +30549,6 @@ export const UserOrganizationMembers = {
                       { kind: 'Field', name: { kind: 'Name', value: 'id' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'email' } },
                       { kind: 'Field', name: { kind: 'Name', value: 'primary' } },
-                      { kind: 'Field', name: { kind: 'Name', value: 'verified' } },
                     ],
                   },
                 },
