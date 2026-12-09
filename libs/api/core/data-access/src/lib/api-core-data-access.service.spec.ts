@@ -136,7 +136,7 @@ describe('ApiCoreDataAccessService.filter paging and ordering limits', () => {
       'twoFactorSecret',
       'twoFactorRecoveryCodes',
       'keepAccountTokenId',
-    ])('refuses the omitted column %s, with or without a search term', field => {
+    ])('refuses the omitted column %s when there is a search term', field => {
       const service = createServiceWithoutConstructor()
 
       expect(() => service.filter({ search: 'a', searchFields: [field] })).toThrow(
@@ -145,21 +145,29 @@ describe('ApiCoreDataAccessService.filter paging and ordering limits', () => {
       expect(() => service.filter({ search: 'a', searchFields: ['email', field] })).toThrow(
         BadRequestException,
       )
-      expect(() => service.filter({ search: '', searchFields: [field] })).toThrow(
-        BadRequestException,
-      )
+      // Without a term the fields never reach the query, so nothing is refused or filtered.
+      expect(service.filter({ search: '', searchFields: [field] }).where).toBeUndefined()
+      expect(service.filter({ search: '   ', searchFields: [field] }).where).toBeUndefined()
     })
 
-    it('refuses a name no model has, a relation, and a column that is not text', () => {
+    it('leaves out readable fields that are not text, and searches the rest', () => {
       const service = createServiceWithoutConstructor()
 
-      for (const field of [
-        'noSuchColumn',
-        'organization',
-        'createdAt',
-        'isSuperAdmin',
-        '__proto__',
-      ]) {
+      expect(
+        service.filter({
+          search: 'ada',
+          searchFields: ['isSuperAdmin', 'email', 'createdAt', 'organization'],
+        }).where,
+      ).toEqual({ AND: [{ OR: [{ email: { contains: 'ada', mode: 'insensitive' } }] }] })
+      expect(
+        service.filter({ search: 'ada', searchFields: ['isSuperAdmin', 'createdAt'] }).where,
+      ).toBeUndefined()
+    })
+
+    it('refuses a name no model has', () => {
+      const service = createServiceWithoutConstructor()
+
+      for (const field of ['noSuchColumn', '__proto__']) {
         expect(() => service.filter({ search: 'a', searchFields: [field] })).toThrow(
           'searchFields names a field that cannot be searched',
         )

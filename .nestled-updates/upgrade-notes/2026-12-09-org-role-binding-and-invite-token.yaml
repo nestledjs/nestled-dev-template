@@ -41,11 +41,15 @@ intent: >
 
   3. Generic lists cannot search a column the API does not return.
   `ApiCoreDataAccessService.filter()` turned every `searchFields` name into a `contains` filter.
-  It now accepts only the text columns of DATABASE_MODELS (generated without `@graphqlOmit`
-  fields) and answers 400 "searchFields names a field that cannot be searched" for anything else:
-  an omitted column, a relation, a non-text column, an unknown name. The allow-list is the union
-  across models, like the existing `orderBy` one, because the generated callers do not pass their
-  model; the spec fails if schema.prisma ever gives an omitted column the name of a readable one.
+  When there is a search term it now answers 400 "searchFields names a field that cannot be
+  searched" for a name DATABASE_MODELS (generated without `@graphqlOmit` fields) does not have: an
+  omitted column or an unknown name. A readable field that is not a text column (a Boolean, a
+  date, a relation) is left out of the search, not refused; without a search term the names are
+  not looked at. The lists are the union across models, like the existing `orderBy` one, because
+  the generated callers do not pass their model; the spec fails if schema.prisma ever gives an
+  omitted column the name of a readable one. The data browser's list page
+  (libs/data-browser, for apps that carry its source) offers only single text columns as search
+  fields and rewrites a stored selection that names anything else.
 
   4. Member lists return a colleague profile. `getOrganizationMembers` (the
   `userOrganizationMembers` query and the `Organization.members` field) and the `inviter` of
@@ -75,8 +79,13 @@ intent: >
   is changed; safe to run again). `OrganizationMember` and `Invite`: an insert or a change of
   roleId/organizationId is rejected when the role does not belong to the row's organization.
   `TeamMember`: the role must belong to the team's organization. `Role`: a role that members,
-  invitations or team members use cannot move to another organization. `Team`: a team with
-  members cannot move to another organization. `Invite.token` gets its default.
+  invitations or team members use cannot move to another organization (clearing its organization,
+  as deleting the organization does, is allowed). `Team`: a team with members cannot move to
+  another organization. The binding checks share-lock the role (and the team) they read, so a
+  concurrent move cannot pass between the check and the write. `Invite.token` gets its default.
+  `registerWithInvitation` removes the account it just created when the invitation can no longer
+  be used, and it and the auth-service ownership transfer retry a write conflict (P2034) like the
+  organization service does (`retryMembershipTransaction` in shared/organization-role.ts).
 
   7. The members page offers only the roles the signed-in member may grant
   (apps/web/app/routes/settings/members.tsx `getAssignableRoles`), from data already on the page.
@@ -96,6 +105,8 @@ affectedPaths:
   - libs/api/prisma/src/lib/migrations/20261209120000_organization_role_binding/migration.sql
   - libs/api/core/data-access/src/lib/api-core-data-access.service.ts
   - libs/api/core/data-access/src/lib/api-core-data-access.service.spec.ts
+  - libs/data-browser/src/lib/pages/AdminDataListPage.tsx
+  - libs/data-browser/src/lib/pages/AdminDataPages.spec.tsx
   - libs/api/custom/src/lib/shared/organization-role.ts
   - libs/api/custom/src/lib/shared/organization-role.spec.ts
   - libs/api/custom/src/lib/default/organization/organization.service.ts
@@ -138,19 +149,24 @@ agentHints:
     Or cancel them (each invitee must be invited again):
     `UPDATE "Invite" SET status = 'DECLINED', "updatedAt" = now() WHERE status = 'PENDING';`
   - >-
-    OPERATOR STEP 2, review past Owner grants: list every recorded assignment of an Owner role,
-    with the role's organization and the role the actor holds today, and check each one was meant
-    (an Owner role granted by someone who is not an owner, or a role whose organization differs
-    from the row's organization, was not):
+    OPERATOR STEP 2, review past Owner grants: list every recorded ownership transfer and every
+    recorded assignment of an Owner role, with the role's organization and the role the actor
+    holds today, and check each one was meant (an Owner role granted by someone who is not an
+    owner, or a role whose organization differs from the row's organization, was not). A row with
+    a role_id and no role_name used a role that was deleted since, so it cannot be shown whether
+    it was an Owner role; review those too:
     `SELECT a."createdAt", a.action, a."organizationId", a."userId" AS actor, a."entityId",
-    r."organizationId" AS role_organization, actor_role.name AS actor_role_now FROM "AuditLog" a
-    JOIN "Role" r ON r.id = COALESCE(a.changes->'roleId'->>'after', a.changes->>'roleId') LEFT
-    JOIN "OrganizationMember" actor_member ON actor_member."userId" = a."userId" AND
+    a.changes->>'newOwnerUserId' AS new_owner, COALESCE(a.changes->'roleId'->>'after',
+    a.changes->>'roleId') AS role_id, r.name AS role_name, r."organizationId" AS
+    role_organization, actor_role.name AS actor_role_now FROM "AuditLog" a LEFT JOIN "Role" r ON
+    r.id = COALESCE(a.changes->'roleId'->>'after', a.changes->>'roleId') LEFT JOIN
+    "OrganizationMember" actor_member ON actor_member."userId" = a."userId" AND
     actor_member."organizationId" = a."organizationId" LEFT JOIN "Role" actor_role ON
-    actor_role.id = actor_member."roleId" WHERE a.action IN ('ORGANIZATION_MEMBER_ADDED',
-    'ORGANIZATION_MEMBER_ROLE_UPDATED', 'ORGANIZATION_INVITATION_CREATED',
-    'ORGANIZATION_INVITATION_ACCEPTED', 'USER_REGISTERED_WITH_INVITATION') AND r.name = 'Owner'
-    ORDER BY a."createdAt";`
+    actor_role.id = actor_member."roleId" WHERE a.action = 'ORGANIZATION_OWNERSHIP_TRANSFERRED'
+    OR (a.action IN ('ORGANIZATION_MEMBER_ADDED', 'ORGANIZATION_MEMBER_ROLE_UPDATED',
+    'ORGANIZATION_INVITATION_CREATED', 'ORGANIZATION_INVITATION_ACCEPTED',
+    'USER_REGISTERED_WITH_INVITATION') AND (r.name = 'Owner' OR r.id IS NULL)) ORDER BY
+    a."createdAt";`
     Audit rows are written best-effort, so also compare each organization's current owners with
     who should own it.
   - >-
@@ -203,9 +219,9 @@ agentHints:
     `User.emailVerificationPending` is `Boolean` (was `Boolean!`); code that needs a strict
     boolean reads it as `=== true`.
   - >-
-    Behaviour change: a generated list or count called with a `searchFields` name that is not a
-    readable text column answers 400. A custom screen that passed a non-text or omitted column
-    there must stop.
+    Behaviour change: a generated list or count called with a search term and a `searchFields`
+    name the API does not expose (omitted or unknown) answers 400. A readable non-text name is
+    ignored, so a search over only such names returns the unfiltered list.
   - >-
     Seeds, fixtures and scripts that create a membership, an invitation or a team member must use
     a role of the same organization, or the insert is rejected by the trigger. End-to-end tests

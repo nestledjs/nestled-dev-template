@@ -5,6 +5,7 @@ import { AdminDataProvider } from '../context/AdminDataContext'
 import { AdminDataCreatePage } from './AdminDataCreatePage'
 import { AdminDataEditPage } from './AdminDataEditPage'
 import { AdminDataListPage } from './AdminDataListPage'
+import { AdminLocalStorage } from '../utils/secure-storage'
 
 const navigate = vi.fn()
 let routeParams: Record<string, string | undefined> = {}
@@ -251,6 +252,34 @@ describe('admin data pages', () => {
     await waitFor(() => expect(lastListQueryFilters()).toEqual({ active: { equals: true } }))
     // Not held as filter state either, so the panel does not count a filter it cannot send.
     expect(screen.getByRole('button', { name: /Filters/ })).toHaveTextContent(/^Filters1$/)
+  })
+
+  it('offers only single text columns as search fields and drops a stale stored selection', async () => {
+    routeParams = { dataTypePlural: 'users' }
+    AdminLocalStorage.setSearchFields('User', ['name', 'active', 'tags', 'gone'])
+
+    renderWithProvider(<AdminDataListPage />, [userModelWithLists, organizationModel])
+    expect(await screen.findByTestId('data-table')).toBeInTheDocument()
+
+    const lastSearchFields = () => {
+      const listCalls = useQuery.mock.calls.filter(
+        ([, options]) => options?.variables?.input?.orderBy !== undefined,
+      )
+      return listCalls[listCalls.length - 1]?.[1].variables.input.searchFields
+    }
+    await waitFor(() => expect(lastSearchFields()).toEqual(['name']))
+    expect(AdminLocalStorage.getSearchFields('User')).toEqual(['name'])
+
+    fireEvent.click(screen.getByRole('button', { name: /search fields/i }))
+    const offered = screen.getAllByRole('checkbox').map(box => box.closest('label')?.textContent)
+    expect(offered).not.toContain('Active')
+    expect(offered).not.toContain('Tags')
+    expect(offered).toContain('Name')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Select All' }))
+    await waitFor(() => expect(lastSearchFields()).not.toContain('active'))
+    expect(AdminLocalStorage.getSearchFields('User')).not.toContain('active')
+    expect(AdminLocalStorage.getSearchFields('User')).not.toContain('tags')
   })
 
   it('shows list page errors for invalid models and missing documents', () => {

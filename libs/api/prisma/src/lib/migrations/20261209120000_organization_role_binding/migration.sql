@@ -11,10 +11,12 @@ BEGIN
   IF NEW."roleId" IS NULL THEN
     RETURN NEW;
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM "Role"
-    WHERE "id" = NEW."roleId" AND "organizationId" = NEW."organizationId"
-  ) THEN
+  -- The role row is share-locked until this transaction ends, so the role cannot move to another
+  -- organization between this check and the write it guards.
+  PERFORM 1 FROM "Role"
+  WHERE "id" = NEW."roleId" AND "organizationId" = NEW."organizationId"
+  FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'The role does not belong to this organization' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -36,11 +38,12 @@ EXECUTE FUNCTION "organization_role_binding"();
 -- A team member's role is a role of the team's organization.
 CREATE OR REPLACE FUNCTION "team_member_role_binding"() RETURNS trigger AS $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM "Role" r
-    JOIN "Team" t ON t."organizationId" = r."organizationId"
-    WHERE r."id" = NEW."roleId" AND t."id" = NEW."teamId"
-  ) THEN
+  -- Share-locks the role and the team for the same reason as above.
+  PERFORM 1 FROM "Role" r
+  JOIN "Team" t ON t."organizationId" = r."organizationId"
+  WHERE r."id" = NEW."roleId" AND t."id" = NEW."teamId"
+  FOR SHARE;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'The role does not belong to the organization of this team' USING ERRCODE = 'check_violation';
   END IF;
   RETURN NEW;
@@ -56,9 +59,11 @@ EXECUTE FUNCTION "team_member_role_binding"();
 -- The other side of the same rule: a role that is in use stays in its organization, and a team
 -- that has members stays in its organization. Without this, moving the role (or the team) would
 -- carry every membership, invitation and team membership that uses it across organizations.
+-- Detaching is not moving: a role whose organization is cleared (which is what deleting the
+-- organization does to its roles, ON DELETE SET NULL) is let through.
 CREATE OR REPLACE FUNCTION "role_in_use_keeps_organization"() RETURNS trigger AS $$
 BEGIN
-  IF NEW."organizationId" IS NOT DISTINCT FROM OLD."organizationId" THEN
+  IF NEW."organizationId" IS NULL OR NEW."organizationId" IS NOT DISTINCT FROM OLD."organizationId" THEN
     RETURN NEW;
   END IF;
   IF EXISTS (SELECT 1 FROM "OrganizationMember" WHERE "roleId" = OLD."id")
@@ -79,7 +84,7 @@ EXECUTE FUNCTION "role_in_use_keeps_organization"();
 
 CREATE OR REPLACE FUNCTION "team_with_members_keeps_organization"() RETURNS trigger AS $$
 BEGIN
-  IF NEW."organizationId" IS NOT DISTINCT FROM OLD."organizationId" THEN
+  IF NEW."organizationId" IS NULL OR NEW."organizationId" IS NOT DISTINCT FROM OLD."organizationId" THEN
     RETURN NEW;
   END IF;
   IF EXISTS (SELECT 1 FROM "TeamMember" WHERE "teamId" = OLD."id") THEN
