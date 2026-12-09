@@ -279,9 +279,8 @@ describe('Handing out the Owner role of an organization', () => {
     const email = TestHelpers.generateTestEmail('owner-invite')
 
     expect(refusal(await invite(email, ownerRoleId))).toBe('REAUTHENTICATION_REQUIRED')
-    expect(message(await invite(email, ownerRoleId, { currentPassword: 'NotIt123!' }))).toMatch(
-      /password is incorrect/i,
-    )
+    const wrong = { currentPassword: `${password}-but-wrong` }
+    expect(message(await invite(email, ownerRoleId, wrong))).toMatch(/password is incorrect/i)
     expect(invitesFor(email)).toBe('0')
 
     expect((await invite(email, ownerRoleId, { currentPassword: password })).data.errors).toBe(
