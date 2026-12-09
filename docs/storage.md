@@ -29,6 +29,12 @@ type. A file whose content is not on the allowlist is refused with a 400.
   of `png`, `jpeg`, `gif`, `webp`, `avif`, `pdf`, `zip`, `docx`, `xlsx`, `pptx`, `mp3`, `wav`,
   `mp4`, `txt`, `csv`, `json`. Unset means images only (`png,jpeg,gif,webp,avif`). The API
   refuses to start on a name that is not in that list.
+- `docx`, `xlsx` and `pptx` are told apart from a plain `zip` by the entry names in the archive's
+  central directory. No entry is decompressed, so this identifies the container, not what is
+  inside it.
+- `txt` means any valid UTF-8 text in a file named `.txt`, and `csv` and `json` likewise for
+  their extensions (`json` must also parse). Text has no signature, so allowing `txt` allows
+  markup saved as `.txt` too; it is stored and served as `text/plain`, never as HTML.
 - SVG, HTML and XML are not types the plugin knows, so they cannot be allowed. To accept another
   type, add its signature to `libs/api/integrations/src/lib/storage/file-types.ts`.
 - Server-side code that calls `StorageService.uploadFile` directly can pass its own
@@ -36,20 +42,36 @@ type. A file whose content is not on the allowlist is refused with a 400.
 
 **Location.** The client never chooses where a file lands.
 
+- A folder is a relative path of segments separated by `/`. Each segment is 1 to 64 letters,
+  digits, underscores or hyphens. Anything else (`..`, a leading or trailing slash, a backslash,
+  a dot, a space) is refused with a 400.
 - `uploadFile(file, folder)` stores under `user_files/<the caller's user id>`. The optional
-  `folder` argument only names a sub-folder below that: up to four segments of letters, digits,
-  underscores and hyphens, separated by `/`. Anything else (`..`, a leading slash, a backslash, a
-  dot, a space) is refused with a 400.
-- Server-side callers of `StorageService.uploadFile` pass a folder built from server-side values.
-  It is held to the same character rules (up to eight segments, 200 characters).
+  `folder` argument only names a sub-folder below that: at most four segments and 128 characters
+  in all.
+- Server-side callers of `StorageService.uploadFile` pass a folder built from server-side values:
+  at most eight segments and 255 characters in all.
+- User and organization ids are folder segments (`user_files/<id>`, `user_avatars/<id>`,
+  `org_avatars/<id>`), so an id must itself be 1 to 64 letters, digits, underscores or hyphens.
+  The template's ids are UUIDs, which are. An app that changes its id format to something else
+  gets a 400 on upload until it maps the id to a safe segment.
 - The stored file name is rebuilt: the original name's stem reduced to letters, digits,
   underscores and hyphens, a random suffix, and the detected type's extension. The original name
-  is kept only as the `originalName` label.
+  is kept only as the `originalName` label. On `local` the suffix is a full random UUID, because
+  `/uploads` has no access check and the name is all that keeps a file's URL from being guessed.
+- Every provider applies the folder rule and the name rebuild itself when it builds an object
+  key, so they hold for code that calls a provider directly.
 - The `local` provider also resolves every path it writes, reads, deletes or links and refuses
-  one that is outside `LOCAL_STORAGE_PATH`.
+  one that is outside `LOCAL_STORAGE_PATH`, including through a symbolic link inside it: before it
+  creates a folder, and on the parent folder of a file it deletes, probes or links.
+  `LOCAL_STORAGE_PATH` itself may be a link.
 
 Files stored before these rules existed are not touched and stay readable: reading, linking and
 deleting check only that the file is inside the storage root, not the upload rules.
+
+**Admin data browser.** A stored file's `provider`, `providerFileId`, `url` and `publicUrl` are
+read-only in generated CRUD (`/// @crudReadOnly`): they are written only by an upload. Because
+three of them are required, a `StoredFile` cannot be created from the data browser, which says so
+on its create page; the other fields stay editable.
 
 ## `local` is for development only
 
@@ -62,8 +84,10 @@ environment.
 Files under `/uploads` are served with `X-Content-Type-Options: nosniff` and their own
 `Content-Security-Policy` (`default-src 'none'; sandbox`). PNG, JPEG, GIF, WebP and AVIF files are
 served inline, so an `<img>` shows them; every other file is a download
-(`Content-Disposition: attachment`). The route has no access check: anyone with a file's URL can
-fetch it, including a file that was not uploaded as public.
+(`Content-Disposition: attachment`). A request for a file that a symbolic link places outside the
+directory is answered 404, and dotfiles and directory indexes are not served. The route has no
+access check: anyone with a file's URL can fetch it, including a file that was not uploaded as
+public.
 
 ## S3 and S3-compatible storage
 

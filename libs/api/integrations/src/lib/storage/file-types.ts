@@ -60,15 +60,24 @@ export const STORAGE_INLINE_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   'jpeg',
 ])
 
-// Office Open XML documents are zip archives. Entry names are stored uncompressed in a zip, so
-// the kind of document is read from the archive's own entries: the content-types part every such
-// document has, and the main part of each kind.
+// Office Open XML documents are zip archives. Which kind one is comes from the entry names in the
+// archive's central directory (its table of contents): the content-types part every such document
+// has, and the main part of each kind. Entry data and the archive comment are never searched, so
+// an archive that merely contains those names as bytes somewhere is a plain zip.
 const OFFICE_CONTENT_TYPES_ENTRY = '[Content_Types].xml'
 const OFFICE_MAIN_PARTS: ReadonlyArray<readonly [entry: string, id: string]> = [
   ['word/document.xml', 'docx'],
   ['xl/workbook.xml', 'xlsx'],
   ['ppt/presentation.xml', 'pptx'],
 ]
+const ZIP_END_RECORD_SIGNATURE = 0x06054b50
+const ZIP_END_RECORD_LENGTH = 22
+const ZIP_COMMENT_MAX_LENGTH = 0xffff
+const ZIP_ENTRY_SIGNATURE = 0x02014b50
+const ZIP_ENTRY_HEADER_LENGTH = 46
+// Bounds on the scan: an Office document has a few dozen entries.
+const ZIP_MAX_ENTRIES_SCANNED = 2000
+const ZIP_MAX_DIRECTORY_BYTES = 1024 * 1024
 const TEXT_EXTENSIONS = new Set(['txt', 'csv', 'json'])
 const MP4_BRANDS = new Set([
   'isom',
@@ -118,9 +127,53 @@ function isPlainText(buffer: Buffer): boolean {
   return true
 }
 
+/**
+ * Where the central directory is, from the end-of-central-directory record: the last one whose
+ * comment runs exactly to the end of the file. Null when there is none, or for a zip64 archive.
+ */
+function zipCentralDirectory(
+  buffer: Buffer,
+): { offset: number; end: number; entries: number } | null {
+  const lowest = Math.max(0, buffer.length - ZIP_END_RECORD_LENGTH - ZIP_COMMENT_MAX_LENGTH)
+  for (let at = buffer.length - ZIP_END_RECORD_LENGTH; at >= lowest; at--) {
+    if (buffer.readUInt32LE(at) !== ZIP_END_RECORD_SIGNATURE) continue
+    if (at + ZIP_END_RECORD_LENGTH + buffer.readUInt16LE(at + 20) !== buffer.length) continue
+
+    const entries = buffer.readUInt16LE(at + 10)
+    const size = buffer.readUInt32LE(at + 12)
+    const offset = buffer.readUInt32LE(at + 16)
+    if (entries === 0xffff || offset === 0xffffffff || offset + size > at) return null
+    return { offset, end: offset + Math.min(size, ZIP_MAX_DIRECTORY_BYTES), entries }
+  }
+  return null
+}
+
+/** The entry names in a zip's central directory, up to the scan bounds. No data is decompressed. */
+function zipEntryNames(buffer: Buffer): Set<string> {
+  const names = new Set<string>()
+  const directory = zipCentralDirectory(buffer)
+  if (!directory) return names
+
+  let at = directory.offset
+  const count = Math.min(directory.entries, ZIP_MAX_ENTRIES_SCANNED)
+  for (let index = 0; index < count; index++) {
+    if (at + ZIP_ENTRY_HEADER_LENGTH > directory.end) break
+    if (buffer.readUInt32LE(at) !== ZIP_ENTRY_SIGNATURE) break
+
+    const nameLength = buffer.readUInt16LE(at + 28)
+    const nameEnd = at + ZIP_ENTRY_HEADER_LENGTH + nameLength
+    if (nameEnd > directory.end) break
+    names.add(buffer.toString('latin1', at + ZIP_ENTRY_HEADER_LENGTH, nameEnd))
+
+    at = nameEnd + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32)
+  }
+  return names
+}
+
 function detectZipType(buffer: Buffer): string {
-  if (!buffer.includes(OFFICE_CONTENT_TYPES_ENTRY, 0, 'latin1')) return 'zip'
-  const office = OFFICE_MAIN_PARTS.find(([entry]) => buffer.includes(entry, 0, 'latin1'))
+  const names = zipEntryNames(buffer)
+  if (!names.has(OFFICE_CONTENT_TYPES_ENTRY)) return 'zip'
+  const office = OFFICE_MAIN_PARTS.find(([entry]) => names.has(entry))
   return office ? office[1] : 'zip'
 }
 

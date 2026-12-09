@@ -764,12 +764,8 @@ input CreateStoredFileInput {
   organizationId: String
   organizationLogoId: String
   originalName: String!
-  provider: StorageProvider!
-  providerFileId: String!
-  publicUrl: String
   size: Int!
   updatedAt: DateTime
-  url: String!
   userAvatarId: String
   userId: String
   width: Int
@@ -3561,12 +3557,8 @@ input UpdateStoredFileInput {
   organizationId: String
   organizationLogoId: String
   originalName: String
-  provider: StorageProvider
-  providerFileId: String
-  publicUrl: String
   size: Int
   updatedAt: DateTime
-  url: String
   userAvatarId: String
   userId: String
   width: Int

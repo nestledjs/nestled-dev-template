@@ -14,8 +14,9 @@ export class UnsafeStoragePathError extends Error {
   }
 }
 
-export const STORAGE_FOLDER_MAX_LENGTH = 200
+export const STORAGE_FOLDER_MAX_LENGTH = 255
 export const STORAGE_FOLDER_MAX_SEGMENTS = 8
+export const STORAGE_FOLDER_SEGMENT_MAX_LENGTH = 64
 export const STORAGE_FILENAME_STEM_MAX_LENGTH = 80
 
 // One folder segment: letters, digits, underscore and hyphen. No dot, so `.` and `..` cannot be
@@ -31,20 +32,31 @@ function hasControlCharacter(value: string): boolean {
   return false
 }
 
+export interface StorageFolderLimits {
+  /** Most segments the folder may have. Default STORAGE_FOLDER_MAX_SEGMENTS. */
+  maxSegments?: number
+  /** Most characters the whole folder may have. Default STORAGE_FOLDER_MAX_LENGTH. */
+  maxLength?: number
+}
+
 /**
- * Returns the folder when it is a relative path of one to `maxSegments` allowlisted segments
- * joined by `/`, and undefined for an absent or empty one. Throws UnsafeStoragePathError for
- * anything else: `..`, a leading or trailing slash, a backslash, a NUL, an over-long value.
+ * Returns the folder when it is a relative path of allowlisted segments (each one to 64 letters,
+ * digits, underscores or hyphens) joined by `/`, within the limits, and undefined for an absent or
+ * empty one. Throws UnsafeStoragePathError for anything else: `..`, a leading or trailing slash, a
+ * backslash, a NUL, an over-long value.
  */
 export function assertSafeStorageFolder(
   folder: string | null | undefined,
-  maxSegments = STORAGE_FOLDER_MAX_SEGMENTS,
+  limits: StorageFolderLimits = {},
 ): string | undefined {
+  const maxSegments = limits.maxSegments ?? STORAGE_FOLDER_MAX_SEGMENTS
+  const maxLength = limits.maxLength ?? STORAGE_FOLDER_MAX_LENGTH
+
   if (folder === null || folder === undefined || folder === '') return undefined
   if (typeof folder !== 'string') {
     throw new UnsafeStoragePathError('Folder must be a string')
   }
-  if (folder.length > STORAGE_FOLDER_MAX_LENGTH) {
+  if (folder.length > maxLength) {
     throw new UnsafeStoragePathError('Folder is too long')
   }
 
@@ -54,7 +66,7 @@ export function assertSafeStorageFolder(
   }
   if (!segments.every(segment => FOLDER_SEGMENT.test(segment))) {
     throw new UnsafeStoragePathError(
-      'Folder may only contain letters, digits, underscores and hyphens, in segments separated by "/"',
+      'Folder may only contain letters, digits, underscores and hyphens, in segments of at most 64 characters separated by "/"',
     )
   }
 
@@ -99,6 +111,32 @@ export function safeStorageFileExtension(filename: string | null | undefined): s
   const extension = lastSegment.slice(dot + 1)
 
   return FILE_EXTENSION.test(extension) ? `.${extension.toLowerCase()}` : ''
+}
+
+/**
+ * The parts of an object name every provider builds its key from: the folder after the allowlist,
+ * and a stem and extension that cannot carry path syntax. Providers call this themselves, so a key
+ * is safe whoever calls the provider.
+ */
+export function safeStorageObjectParts(options: { folder?: string | null; filename: string }): {
+  folder: string | undefined
+  stem: string
+  extension: string
+} {
+  return {
+    folder: assertSafeStorageFolder(options.folder),
+    stem: safeStorageFilenameStem(options.filename),
+    extension: safeStorageFileExtension(options.filename),
+  }
+}
+
+/** True when `candidate` is `root` or a path below it. Both must already be absolute. */
+export function isInsideOrEqual(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate)
+  return (
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  )
 }
 
 /**

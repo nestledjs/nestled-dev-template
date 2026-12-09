@@ -1,6 +1,8 @@
 import * as path from 'node:path'
 import {
   assertSafeStorageFolder,
+  isInsideOrEqual,
+  safeStorageObjectParts,
   resolveInsideStorageRoot,
   safeStorageFileExtension,
   safeStorageFilenameStem,
@@ -35,7 +37,7 @@ describe('assertSafeStorageFolder', () => {
     'a\n',
     'x'.repeat(65),
     'a/b/c/d/e/f/g/h/i',
-    `${'a/'.repeat(120)}a`,
+    `${'a/'.repeat(130)}a`,
   ])('refuses %j', folder => {
     expect(() => assertSafeStorageFolder(folder)).toThrow(UnsafeStoragePathError)
   })
@@ -47,8 +49,25 @@ describe('assertSafeStorageFolder', () => {
   })
 
   it('applies a lower segment limit when given one', () => {
-    expect(assertSafeStorageFolder('a/b', 2)).toBe('a/b')
-    expect(() => assertSafeStorageFolder('a/b/c', 2)).toThrow(UnsafeStoragePathError)
+    expect(assertSafeStorageFolder('a/b', { maxSegments: 2 })).toBe('a/b')
+    expect(() => assertSafeStorageFolder('a/b/c', { maxSegments: 2 })).toThrow(
+      UnsafeStoragePathError,
+    )
+  })
+
+  it('applies a lower length limit when given one', () => {
+    expect(assertSafeStorageFolder('abcd/efgh', { maxLength: 9 })).toBe('abcd/efgh')
+    expect(() => assertSafeStorageFolder('abcd/efghi', { maxLength: 9 })).toThrow(
+      UnsafeStoragePathError,
+    )
+  })
+
+  it('accepts eight full-length segments only when they fit the total length', () => {
+    const segment = 'x'.repeat(64)
+    expect(assertSafeStorageFolder([segment, segment, segment].join('/'))).toBeDefined()
+    expect(() => assertSafeStorageFolder([segment, segment, segment, segment].join('/'))).toThrow(
+      'Folder is too long',
+    )
   })
 })
 
@@ -115,5 +134,36 @@ describe('resolveInsideStorageRoot', () => {
     expect(() => resolveInsideStorageRoot(root, '../uploads-other/x')).toThrow(
       UnsafeStoragePathError,
     )
+  })
+})
+
+describe('safeStorageObjectParts', () => {
+  it('returns the checked folder and a name with no path syntax', () => {
+    expect(safeStorageObjectParts({ folder: 'a/b', filename: String.raw`..\../x y.PNG` })).toEqual({
+      folder: 'a/b',
+      stem: 'x_y',
+      extension: '.png',
+    })
+    expect(safeStorageObjectParts({ filename: 'a.png' }).folder).toBeUndefined()
+  })
+
+  it('refuses an unsafe folder', () => {
+    expect(() => safeStorageObjectParts({ folder: '../x', filename: 'a.png' })).toThrow(
+      UnsafeStoragePathError,
+    )
+  })
+})
+
+describe('isInsideOrEqual', () => {
+  const root = path.resolve('/srv/uploads')
+
+  it.each([
+    [root, true],
+    [path.join(root, 'a', 'b'), true],
+    [path.resolve('/srv'), false],
+    [path.resolve('/srv/uploads-other'), false],
+    [path.resolve('/etc/passwd'), false],
+  ])('%j -> %j', (candidate, expected) => {
+    expect(isInsideOrEqual(root, candidate)).toBe(expected)
   })
 })

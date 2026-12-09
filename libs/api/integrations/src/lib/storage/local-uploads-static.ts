@@ -1,5 +1,7 @@
+import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { STORAGE_INLINE_IMAGE_EXTENSIONS } from './file-types'
+import { isInsideOrEqual } from './storage-path'
 
 /**
  * Response headers for a file served from local storage.
@@ -38,4 +40,63 @@ export function localUploadsStaticOptions() {
     dotfiles: 'ignore' as const,
     setHeaders: setLocalUploadHeaders,
   }
+}
+
+interface UploadsRequest {
+  path: string
+}
+interface UploadsResponse {
+  status(code: number): { end(): unknown }
+}
+
+/**
+ * Middleware that answers 404 for a request whose file, once symbolic links are resolved, is
+ * outside the uploads directory. serve-static follows links, so without this a link inside the
+ * directory would serve whatever it points to.
+ */
+export function localUploadsLinkGuard(root: string) {
+  const resolvedRoot = path.resolve(root)
+
+  return async (req: UploadsRequest, res: UploadsResponse, next: () => void): Promise<void> => {
+    let requested: string
+    try {
+      requested = path.join(resolvedRoot, decodeURIComponent(req.path))
+    } catch {
+      res.status(404).end()
+      return
+    }
+
+    try {
+      const [realRoot, realFile] = await Promise.all([
+        fs.realpath(resolvedRoot),
+        fs.realpath(requested),
+      ])
+      if (!isInsideOrEqual(realRoot, realFile)) {
+        res.status(404).end()
+        return
+      }
+    } catch {
+      // Nothing there (or not readable): serve-static answers that itself.
+    }
+    next()
+  }
+}
+
+interface UploadsApp {
+  use(path: string, ...handlers: unknown[]): unknown
+}
+
+/**
+ * Mounts the route that serves local uploads: the link guard, then serve-static with
+ * localUploadsStaticOptions. `serveStatic` is `express.static`, passed in so this library does not
+ * choose the server's express instance.
+ */
+export function mountLocalUploads(
+  app: UploadsApp,
+  serveStatic: (root: string, options: ReturnType<typeof localUploadsStaticOptions>) => unknown,
+  uploadsPath: string,
+  route = '/uploads',
+): void {
+  const root = path.resolve(uploadsPath)
+  app.use(route, localUploadsLinkGuard(root), serveStatic(root, localUploadsStaticOptions()))
 }
