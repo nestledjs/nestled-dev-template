@@ -58,7 +58,15 @@ export const STORAGE_INLINE_IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([
   'jpeg',
 ])
 
-const ZIP_BASED_EXTENSIONS = new Set(['docx', 'xlsx', 'pptx'])
+// Office Open XML documents are zip archives. Entry names are stored uncompressed in a zip, so
+// the kind of document is read from the archive's own entries: the content-types part every such
+// document has, and the main part of each kind.
+const OFFICE_CONTENT_TYPES_ENTRY = '[Content_Types].xml'
+const OFFICE_MAIN_PARTS: ReadonlyArray<readonly [entry: string, id: string]> = [
+  ['word/document.xml', 'docx'],
+  ['xl/workbook.xml', 'xlsx'],
+  ['ppt/presentation.xml', 'pptx'],
+]
 const TEXT_EXTENSIONS = new Set(['txt', 'csv', 'json'])
 const MP4_BRANDS = new Set([
   'isom',
@@ -107,7 +115,22 @@ function isPlainText(buffer: Buffer): boolean {
   return true
 }
 
-function detectBinaryType(buffer: Buffer, extension: string): string | null {
+function detectZipType(buffer: Buffer): string {
+  if (!buffer.includes(OFFICE_CONTENT_TYPES_ENTRY, 0, 'latin1')) return 'zip'
+  const office = OFFICE_MAIN_PARTS.find(([entry]) => buffer.includes(entry, 0, 'latin1'))
+  return office ? office[1] : 'zip'
+}
+
+function isJson(buffer: Buffer): boolean {
+  try {
+    JSON.parse(buffer.toString('utf8'))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function detectBinaryType(buffer: Buffer): string | null {
   if (startsWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png'
   if (startsWith(buffer, [0xff, 0xd8, 0xff])) return 'jpeg'
 
@@ -129,10 +152,7 @@ function detectBinaryType(buffer: Buffer, extension: string): string | null {
   }
 
   if (ascii(buffer, 0, 5) === '%PDF-') return 'pdf'
-  if (startsWith(buffer, [0x50, 0x4b, 0x03, 0x04])) {
-    // Office Open XML documents are zip archives; the name says which kind this one claims to be.
-    return ZIP_BASED_EXTENSIONS.has(extension) ? extension : 'zip'
-  }
+  if (startsWith(buffer, [0x50, 0x4b, 0x03, 0x04])) return detectZipType(buffer)
   if (ascii(buffer, 0, 3) === 'ID3') return 'mp3'
   // An MPEG audio frame header: eleven sync bits, then MPEG-1/2 layer III.
   if (buffer.length >= 2 && buffer[0] === 0xff && [0xfb, 0xfa, 0xf3, 0xf2].includes(buffer[1])) {
@@ -146,9 +166,10 @@ function detectBinaryType(buffer: Buffer, extension: string): string | null {
  * Identifies a file from its content. Returns null for anything that is not one of
  * STORAGE_FILE_TYPES, including an empty file.
  *
- * `filename` only ever narrows a decision the bytes already made: it picks docx/xlsx/pptx over
- * plain zip, and txt/csv/json for content that is verifiably plain text. It can never turn one
- * kind of content into another.
+ * Binary types are decided by the bytes alone. Plain text has no signature, so `filename` is used
+ * for one thing only: content that is verifiably plain UTF-8 text is txt, csv or json when the
+ * name says so (and, for json, when it parses). The name can never turn one kind of content into
+ * another.
  */
 export function detectStorageFileType(
   buffer: Buffer,
@@ -157,12 +178,13 @@ export function detectStorageFileType(
   if (!buffer || buffer.length === 0) return null
 
   const extension = extensionOf(filename)
-  const binary = detectBinaryType(buffer, extension)
+  const binary = detectBinaryType(buffer)
   if (binary) return STORAGE_FILE_TYPES[binary]
 
-  if (TEXT_EXTENSIONS.has(extension) && isPlainText(buffer)) return STORAGE_FILE_TYPES[extension]
+  if (!TEXT_EXTENSIONS.has(extension) || !isPlainText(buffer)) return null
+  if (extension === 'json' && !isJson(buffer)) return null
 
-  return null
+  return STORAGE_FILE_TYPES[extension]
 }
 
 /**

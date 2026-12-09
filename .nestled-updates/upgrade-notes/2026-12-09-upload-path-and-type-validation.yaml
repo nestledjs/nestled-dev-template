@@ -38,8 +38,9 @@ intent: >
 
   3. The type comes from the file's content
   (libs/api/integrations/src/lib/storage/file-types.ts). `detectStorageFileType` reads the leading
-  bytes and knows png, jpeg, gif, webp, avif, pdf, zip, docx, xlsx, pptx, mp3, wav, mp4, and txt,
-  csv, json for content that is verifiably plain UTF-8 text. SVG, HTML and XML are not types, so
+  bytes and knows png, jpeg, gif, webp, avif, pdf, zip, docx, xlsx, pptx (told apart from a plain
+  zip by the archive's own entries), mp3, wav, mp4, and txt, csv, json for content that is
+  verifiably plain UTF-8 text (json must also parse). SVG, HTML and XML are not types, so
   they can never be allowed. The stored extension and MIME type are the detected type's; the
   client's are ignored. Avatars and organization logos accept raster images only
   (`STORAGE_IMAGE_TYPE_IDS`). uploadFile accepts the types named in the new
@@ -78,10 +79,9 @@ intent: >
   reachable by anyone who has its URL, which docs/storage.md now states.
 
 why: >
-  A folder taken from the client let a signed-in user place a file outside the upload directory on
-  the local provider, and under any key prefix on the cloud providers. With no check on content, a
-  file a browser would run could be stored as an avatar or a general upload and was then served
-  from the API's own origin on local storage, or as a public object on a cloud provider.
+  Where an upload is stored and what type it is stored as are decisions for the server. The
+  folder, file name and MIME type sent with an upload are client input, and files served from the
+  API's own origin must never be able to run there.
 
 affectedPaths:
   - libs/api/integrations/src/lib/storage/storage-path.ts
