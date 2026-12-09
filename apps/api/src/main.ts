@@ -11,6 +11,7 @@ import helmet from 'helmet'
 import { NextFunction, Request, Response } from 'express'
 
 import { mcpRootWellKnownRewrite } from '@nestled-template/api/custom'
+import { mountLocalUploads } from '@nestled-template/api/integrations'
 import { AppModule } from './app.module'
 
 const GLOBAL_PREFIX = 'api'
@@ -224,7 +225,10 @@ async function bootstrap() {
   const storageProvider = configService.config.get<string>('STORAGE_PROVIDER')
   if (!storageProvider || storageProvider === 'local') {
     const uploadsPath = configService.config.get<string>('LOCAL_STORAGE_PATH') || './uploads'
-    app.use('/uploads', express.static(path.resolve(uploadsPath)))
+    // Uploaded bytes never run on the API origin: nosniff, a sandboxed CSP for this route, a
+    // download for everything that is not a plain raster image, and no link out of the directory
+    // (see mountLocalUploads).
+    mountLocalUploads(app, express.static, uploadsPath)
     Logger.log(`📁 Serving static files from: ${path.resolve(uploadsPath)}`)
   }
 
