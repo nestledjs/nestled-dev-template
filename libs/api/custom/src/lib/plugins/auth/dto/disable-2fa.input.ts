@@ -9,7 +9,6 @@ export class Disable2FAInput {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(128)
   password?: string | null
 
   @Field(() => String, {

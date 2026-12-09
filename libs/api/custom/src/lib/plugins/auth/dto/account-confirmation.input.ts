@@ -13,7 +13,6 @@ export class AccountConfirmationInput {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(128)
   currentPassword?: string | null
 
   @Field(() => String, {
