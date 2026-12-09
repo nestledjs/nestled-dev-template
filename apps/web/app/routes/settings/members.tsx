@@ -184,7 +184,22 @@ function getAssignableRoles(
   activeOrganizationMember: ActiveOrganizationMember | null | undefined,
 ) {
   if (isOwnerRole(activeOrganizationMember?.role?.name)) return roles
-  return roles.filter(role => !isOwnerRole(role.name))
+  // What the API accepts from anyone else: never Owner, and never a role holding a permission
+  // the caller lacks. Offering only those keeps the picker from proposing a refused choice.
+  const held = new Set(
+    (activeOrganizationMember?.role?.permissions ?? []).map(
+      permission => `${permission.subject}:${permission.action}`,
+    ),
+  )
+  const holdsEverything = held.has('all:manage')
+  return roles.filter(
+    role =>
+      !isOwnerRole(role.name) &&
+      (holdsEverything ||
+        (role.permissions ?? []).every(permission =>
+          held.has(`${permission.subject}:${permission.action}`),
+        )),
+  )
 }
 
 export const loader = apolloLoader()(({ preloadQuery }) => {
