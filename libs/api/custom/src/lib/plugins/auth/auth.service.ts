@@ -61,7 +61,11 @@ import {
 } from './twofa.helper'
 import { PlatformAccessControlService } from '../access-control'
 import { recordAuditLog } from '../../shared/audit-log'
-import { findOrganizationRole, lockOrganizationMemberships } from '../../shared/organization-role'
+import {
+  findOrganizationRole,
+  lockOrganizationMemberships,
+  retryMembershipTransaction,
+} from '../../shared/organization-role'
 import {
   bootstrapSignupOrganization,
   completeAccountVerification,
@@ -526,7 +530,7 @@ export class AuthService {
 
       // One step under the membership lock: the invitation is used exactly once (a cancelled or
       // already used one adds nobody), and the membership and active organization go with it.
-      await this.data.$transaction(async tx => {
+      await retryMembershipTransaction(this.data, async tx => {
         await lockOrganizationMemberships(tx, invite.organizationId, [user.id])
         const claimed = await tx.invite.updateMany({
           where: { id: invite.id, status: 'PENDING' },
@@ -552,6 +556,22 @@ export class AuthService {
           where: { id: user.id },
           data: { activeOrganizationId: invite.organizationId },
         })
+      }).catch(async error => {
+        // The account exists for this invitation alone and has no session yet. Left behind, it
+        // would hold the address and the invitee could not register again.
+        await this.data
+          .$transaction(async tx => {
+            await tx.passwordHistory.deleteMany({ where: { userId: user.id } })
+            await tx.email.deleteMany({ where: { userId: user.id } })
+            await tx.user.delete({ where: { id: user.id } })
+          })
+          .catch(cleanupError => {
+            Logger.error(
+              `Could not remove account ${user.id} after its invitation could not be used`,
+              cleanupError instanceof Error ? cleanupError.stack : undefined,
+            )
+          })
+        throw error
       })
 
       await recordAuditLog(this.data, {
@@ -2893,7 +2913,7 @@ export class AuthService {
   ): Promise<boolean> {
     // Read and written under the membership lock: two transfers, or a transfer racing a removal
     // or a role change, run one after the other and the later one sees the earlier one's result.
-    await this.data.$transaction(async tx => {
+    await retryMembershipTransaction(this.data, async tx => {
       await lockOrganizationMemberships(tx, organizationId, [currentOwnerId, newOwnerUserId])
 
       // Verify current owner: this organization's own Owner role, not any role with that name

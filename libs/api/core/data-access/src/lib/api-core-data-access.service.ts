@@ -46,29 +46,34 @@ const resolveOrderBy = (orderBy: string): string =>
 
 // `searchFields` reaches Prisma as `{ [field]: { contains } }`. A name the caller cannot read must
 // never get there: counting the rows that match a substring recovers the column one character at a
-// time, `@graphqlOmit` columns included. The allow-list is the text columns of DATABASE_MODELS,
-// which is generated without omitted fields. Like the sort allow-list it is the union across models
-// (the generated callers do not pass their model), which is exact as long as no omitted column
-// shares its name with a readable one; the spec checks that against schema.prisma.
-let searchableFieldNames: Set<string> | undefined
+// time, `@graphqlOmit` columns included. The lists come from DATABASE_MODELS, which is generated
+// without omitted fields. Like the sort allow-list they are the union across models (the generated
+// callers do not pass their model), which is exact as long as no omitted column shares its name
+// with a readable one; the spec checks that against schema.prisma.
+let textFieldNames: Set<string> | undefined
 
-const getSearchableFieldNames = (): Set<string> => {
-  searchableFieldNames ??= new Set(
+const getTextFieldNames = (): Set<string> => {
+  textFieldNames ??= new Set(
     DATABASE_MODELS.flatMap(model =>
       model.fields
         .filter(field => field.kind === 'scalar' && field.type === 'String' && !field.isList)
         .map(field => field.name),
     ),
   )
-  return searchableFieldNames
+  return textFieldNames
 }
 
-// Refused, not dropped: a search with its fields silently removed would answer with every row.
-const assertSearchableFields = (searchFields: readonly string[]): void => {
-  const searchable = getSearchableFieldNames()
-  if (searchFields.some(field => typeof field !== 'string' || !searchable.has(field))) {
+// The fields a search term is matched against. A name no model exposes (unknown, or omitted from
+// the API) is refused. A readable field that is not text (a Boolean, a date, a relation) cannot be
+// matched with `contains`, so it is left out: clients that offer every column as a search field
+// keep working.
+const resolveSearchFields = (searchFields: readonly string[]): string[] => {
+  const readable = getSortableFieldNames()
+  const text = getTextFieldNames()
+  if (searchFields.some(field => typeof field !== 'string' || !readable.has(field))) {
     throw new BadRequestException('searchFields names a field that cannot be searched')
   }
+  return searchFields.filter(field => text.has(field))
 }
 
 type PrismaClientWithQueryEvents = PrismaClient & {
@@ -163,15 +168,16 @@ export class ApiCoreDataAccessService
       andConditions.push(filters)
     }
 
-    // Checked whether or not there is a search term, so the answer never depends on the term.
-    assertSearchableFields(searchFields)
+    // Only a search term makes the fields reach the query, so only then are they checked: a list
+    // load that carries a stored selection and no term is never refused.
+    const textFields = trimmedSearch ? resolveSearchFields(searchFields) : []
 
-    if (trimmedSearch && searchFields.length > 0) {
+    if (textFields.length > 0) {
       const terms = trimmedSearch.includes(' ')
         ? trimmedSearch.split(' ')
         : [trimmedSearch].filter(Boolean)
       const searchFilters = terms.map(term => ({
-        OR: searchFields.map(field => ({
+        OR: textFields.map(field => ({
           [field]: { contains: term, mode: Prisma.QueryMode.insensitive },
         })),
       }))

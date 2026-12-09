@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { Prisma } from '@nestled-template/api/prisma'
 
 /** The name of the role every organization's owners hold. */
@@ -99,4 +100,29 @@ export async function lockOrganizationMemberships(
     `
   }
   await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId} FOR NO KEY UPDATE`
+}
+
+/**
+ * Run a membership transaction, starting it again (at most five more times, backing off) when the
+ * database reports a write conflict or a deadlock (P2034). Prisma rolled everything back by then,
+ * so each attempt reads the memberships afresh.
+ */
+export async function retryMembershipTransaction<T>(
+  data: { $transaction<R>(work: (tx: Prisma.TransactionClient) => Promise<R>): Promise<R> },
+  work: (tx: Prisma.TransactionClient) => Promise<T>,
+  attempt = 0,
+): Promise<T> {
+  try {
+    return await data.$transaction(work)
+  } catch (error) {
+    if (
+      attempt >= 5 ||
+      !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+      error.code !== 'P2034'
+    ) {
+      throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt + randomInt(50)))
+    return retryMembershipTransaction(data, work, attempt + 1)
+  }
 }

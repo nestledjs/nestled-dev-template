@@ -28,7 +28,7 @@ import {
 } from './dto'
 import { EmailService } from '@nestled-template/api/integrations'
 import { ConfigService } from '@nestjs/config'
-import { randomBytes, randomInt } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { AuthCacheService } from '@nestled-template/api/utils'
 import {
   findOrganizationRole,
@@ -36,6 +36,7 @@ import {
   lockOrganizationMemberships,
   ORGANIZATION_MEMBER_USER_SELECT,
   OWNER_ROLE_NAME,
+  retryMembershipTransaction,
   type OrganizationRole,
 } from '../../shared/organization-role'
 
@@ -48,25 +49,12 @@ export class OrganizationService {
     @Optional() private readonly authCache?: AuthCacheService,
   ) {}
 
-  private async retryMembershipTransaction<T>(
+  // Memberships can change after the owner snapshot. Each retry is a fresh transaction, so its
+  // owner set is refreshed and every write is repeated only after Prisma rolled it all back.
+  private retryMembershipTransaction<T>(
     work: (tx: Prisma.TransactionClient) => Promise<T>,
-    attempt = 0,
   ): Promise<T> {
-    try {
-      return await this.data.$transaction(work)
-    } catch (error) {
-      if (
-        attempt >= 5 ||
-        !(error instanceof Prisma.PrismaClientKnownRequestError) ||
-        error.code !== 'P2034'
-      ) {
-        throw error
-      }
-      // Memberships can change after the owner snapshot. Start a fresh transaction so its
-      // owner set is refreshed, and repeat every write only after Prisma rolled it all back.
-      await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt + randomInt(50)))
-      return this.retryMembershipTransaction(work, attempt + 1)
-    }
+    return retryMembershipTransaction(this.data, work)
   }
 
   private async recordAuditLog(input: {

@@ -1,8 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
 import type { AxiosResponse } from 'axios'
 import { TestHelpers, type GraphQLResponse, type TestUser } from '../support/test-helpers'
-import { sql } from '../support/test-db'
+import { sql, testDatabaseUrl } from '../support/test-db'
 
 // Organization roles are per organization, the Owner role is handed out by owners only, an
 // invitation's token is never returned by the API, and a member list shows colleagues, not
@@ -26,6 +28,19 @@ async function errorsOf(
     if (!response) throw error
     return response.data.errors
   }
+}
+
+/** A script on a connection of its own that does not block the test: resolves with its error text, or ''. */
+function sqlInBackground(statement: string, variables: Record<string, string>): Promise<string> {
+  return new Promise(done => {
+    const runner = spawn(process.execPath, [resolve(__dirname, '../support/sql-runner.mjs')], {
+      stdio: ['pipe', 'ignore', 'pipe'],
+    })
+    let stderr = ''
+    runner.stderr.on('data', chunk => (stderr += chunk))
+    runner.on('close', () => done(stderr.trim()))
+    runner.stdin.end(JSON.stringify({ url: testDatabaseUrl, statement, variables }))
+  })
 }
 
 function organizationOf(userId: string): string {
@@ -611,6 +626,56 @@ describe('organization role assignment, invitation tokens and member profiles', 
       ).toBe(organizationId)
     })
 
+    const insertRole = (roleOrganizationId: string) => {
+      const roleId = randomUUID()
+      sql(`INSERT INTO "Role" (id, name, "organizationId") VALUES (:'id', :'name', :'org')`, {
+        id: roleId,
+        name: `Binding ${roleId}`,
+        org: roleOrganizationId,
+      })
+      return roleId
+    }
+    const insertInvite = (roleId: string) =>
+      sql(
+        `INSERT INTO "Invite" (id, "updatedAt", "expiresAt", email, "inviterId", "organizationId", "roleId")
+         VALUES (gen_random_uuid(), now(), now() + interval '1 day', :'email', :'inviter', :'org', :'role')`,
+        {
+          email: TestHelpers.generateTestEmail('binding-invite'),
+          inviter: owner.id,
+          org: organizationId,
+          role: roleId,
+        },
+      )
+
+    it('lets a role that is in use be detached from its organization', async () => {
+      // What deleting an organization does to its roles (ON DELETE SET NULL): not a move.
+      const roleId = insertRole(organizationId)
+      insertInvite(roleId)
+      sql(`UPDATE "Role" SET "organizationId" = NULL WHERE id = :'role'`, { role: roleId })
+      expect(sql(`SELECT "organizationId" FROM "Role" WHERE id = :'role'`, { role: roleId })).toBe(
+        '',
+      )
+    })
+
+    it('does not let a role move away while a write that uses it is being checked', async () => {
+      const roleId = insertRole(organizationId)
+      // Another connection moves the still unused role and holds its transaction open.
+      const move = sqlInBackground(
+        `BEGIN;
+         UPDATE "Role" SET "organizationId" = :'other' WHERE id = :'role';
+         SELECT pg_sleep(1.5);
+         COMMIT;`,
+        { other: otherOrganizationId, role: roleId },
+      )
+      await new Promise(done => setTimeout(done, 500))
+      // The invitation waits for the move, then sees the role is no longer this organization's.
+      expect(() => insertInvite(roleId)).toThrow(/does not belong to this organization/)
+      expect(await move).toBe('')
+      expect(sql(`SELECT count(*) FROM "Invite" WHERE "roleId" = :'role'`, { role: roleId })).toBe(
+        '0',
+      )
+    })
+
     it('refuses a team member whose role belongs to another organization, and moving such a team', async () => {
       const teamId = randomUUID()
       sql(
@@ -759,6 +824,24 @@ describe('organization role assignment, invitation tokens and member profiles', 
       )
       expect(counted.data.errors).toBeUndefined()
       expect(counted.data.data.invitesCount.filteredTotal).toBe(1)
+    })
+
+    it('load a list whose stored search fields include a column that is not text', async () => {
+      const query = `query L($input: ListUserInput) { users(input: $input) { id } }`
+      // No search term (every list load of the data browser): the names are not looked at.
+      const loaded = await TestHelpers.authenticatedGraphql(query, superAdmin, {
+        input: { search: '', searchFields: ['firstName', 'isSuperAdmin', 'createdAt'] },
+      })
+      expect(loaded.data.errors).toBeUndefined()
+      // With a term, the readable non-text names are left out and the text one is searched.
+      const searched = await TestHelpers.authenticatedGraphql<{ users: { id: string }[] }>(
+        query,
+        superAdmin,
+        {
+          input: { search: 'a', searchFields: ['isSuperAdmin', 'firstName', 'createdAt'] },
+        },
+      )
+      expect(searched.data.errors).toBeUndefined()
     })
 
     it('create an invitation without ever holding its token', async () => {
