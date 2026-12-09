@@ -4,7 +4,7 @@ title: >-
   reads TRUST_PROXY_HOPS strictly
 priority: low
 area: infra
-type: fix
+type: security
 delivery: code-patch
 
 intent: >
