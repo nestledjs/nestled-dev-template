@@ -98,6 +98,31 @@ function createAdapter() {
   })
 }
 
+// NODE_ENV as the API build compiled it in: webpack replaces this expression with the build's mode,
+// so a production build reads `production` here whatever the variable says at run time.
+const BUILT_NODE_ENV = process.env['NODE_ENV']
+
+/**
+ * Should every query be printed with its parameters (LOG_PRISMA_QUERIES=true)? Never when
+ * NODE_ENV=production, or in a production build of the API: the parameters are the data itself
+ * (addresses, password hashes, token hashes), and a production log is read by more people than the
+ * database is. Asked there, it warns once and stays off. COUNT_PRISMA_QUERIES is not affected: it
+ * counts and prints nothing.
+ */
+export function logsPrismaQueries(
+  env: NodeJS.ProcessEnv = process.env,
+  warn: (message: string) => void = message => console.warn(message),
+  builtNodeEnv: string | undefined = BUILT_NODE_ENV,
+): boolean {
+  if (env['LOG_PRISMA_QUERIES'] !== 'true') return false
+  if (env['NODE_ENV'] !== 'production' && builtNodeEnv !== 'production') return true
+  warn(
+    'LOG_PRISMA_QUERIES=true is ignored when NODE_ENV=production: query parameters contain user ' +
+      'data and must not reach production logs. Unset it to silence this warning.',
+  )
+  return false
+}
+
 @Injectable()
 export class ApiCoreDataAccessService
   extends PrismaClient
@@ -129,7 +154,7 @@ export class ApiCoreDataAccessService
     await this.$connect()
     const queryEventClient = this as PrismaClientWithQueryEvents
 
-    if (process.env['LOG_PRISMA_QUERIES'] == 'true') {
+    if (logsPrismaQueries()) {
       queryEventClient.$on('query', async e => {
         console.log(`QUERY: ${e.query} \n\nPARAMS: ${e.params}\n\n\n`)
       })

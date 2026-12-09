@@ -2148,6 +2148,84 @@ describe('AuthService', () => {
 
       expect(result).toBe(false)
     })
+    it('still accepts a backup code when no key decrypts the stored 2FA secret', async () => {
+      const twofa = require('./twofa.helper')
+      ;(twofa.decryptSecret as jest.Mock).mockImplementationOnce(() => {
+        throw new Error('Unsupported state or unable to authenticate data')
+      })
+      ;(twofa.verify2FACode as jest.Mock).mockClear()
+      mockData.user.findUnique.mockResolvedValue({
+        id: 'user-123',
+        twoFactorEnabled: true,
+        twoFactorSecret: 'stored-under-a-key-that-is-gone',
+      } as any)
+      mockData.$executeRaw.mockResolvedValueOnce(1)
+
+      await expect(service.verify2FALogin('user-123', 'backup-code')).resolves.toBe(true)
+      // Nothing was decrypted, so no authenticator code was checked against anything.
+      expect(twofa.verify2FACode).not.toHaveBeenCalled()
+    })
+    it('reads a 2FA secret with the previous key and stores it under the current one on success', async () => {
+      const twofa = require('./twofa.helper')
+      const previousKey = 'the-key-before-this-one'
+      configOverrides['twoFactor.previousEncryptionKeys'] = [previousKey]
+      ;(twofa.decryptSecret as jest.Mock).mockImplementation((_stored: string, key: string) => {
+        if (key !== previousKey) throw new Error('Unsupported state or unable to authenticate data')
+        return 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+      })
+      ;(twofa.verify2FACode as jest.Mock).mockReturnValueOnce(true)
+      mockData.user.findUnique.mockResolvedValue({
+        id: 'user-123',
+        twoFactorEnabled: true,
+        twoFactorSecret: 'stored-under-the-previous-key',
+      } as any)
+      mockData.user.updateMany.mockClear()
+      try {
+        await expect(service.verify2FALogin('user-123', '123456')).resolves.toBe(true)
+
+        expect(twofa.verify2FACode).toHaveBeenLastCalledWith(
+          'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+          '123456',
+          undefined,
+        )
+        // Encrypted with the current key only, and written only over the value that was read.
+        expect(twofa.encryptSecret).toHaveBeenLastCalledWith(
+          'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+          'test-encryption-key-32-bytes-',
+        )
+        expect(mockData.user.updateMany).toHaveBeenCalledWith({
+          where: { id: 'user-123', twoFactorSecret: 'stored-under-the-previous-key' },
+          data: { twoFactorSecret: 'encrypted-secret-data' },
+        })
+      } finally {
+        delete configOverrides['twoFactor.previousEncryptionKeys']
+        ;(twofa.decryptSecret as jest.Mock).mockReset().mockReturnValue('decrypted-secret')
+      }
+    })
+    it('does not rewrite the stored 2FA secret when the code is wrong', async () => {
+      const twofa = require('./twofa.helper')
+      const previousKey = 'the-key-before-this-one'
+      configOverrides['twoFactor.previousEncryptionKeys'] = [previousKey]
+      ;(twofa.decryptSecret as jest.Mock).mockImplementation((_stored: string, key: string) => {
+        if (key !== previousKey) throw new Error('Unsupported state or unable to authenticate data')
+        return 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+      })
+      ;(twofa.verify2FACode as jest.Mock).mockReturnValueOnce(false)
+      mockData.user.findUnique.mockResolvedValue({
+        id: 'user-123',
+        twoFactorEnabled: true,
+        twoFactorSecret: 'stored-under-the-previous-key',
+      } as any)
+      mockData.$executeRaw.mockResolvedValueOnce(0)
+      mockData.user.updateMany.mockClear()
+      try {
+        await expect(service.verify2FALogin('user-123', '000000')).resolves.toBe(false)
+        expect(mockData.user.updateMany).not.toHaveBeenCalled()
+      } finally {
+        delete configOverrides['twoFactor.previousEncryptionKeys']
+        ;(twofa.decryptSecret as jest.Mock).mockReset().mockReturnValue('decrypted-secret')
+      }
+    })
     it('should reject 2FA setup when user is missing', async () => {
       mockData.user.findUnique.mockResolvedValue(null)
 
