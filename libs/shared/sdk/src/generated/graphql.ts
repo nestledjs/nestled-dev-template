@@ -817,12 +817,8 @@ export type CreateStoredFileInput = {
   organizationId?: InputMaybe<Scalars['String']['input']>
   organizationLogoId?: InputMaybe<Scalars['String']['input']>
   originalName: Scalars['String']['input']
-  provider: StorageProvider
-  providerFileId: Scalars['String']['input']
-  publicUrl?: InputMaybe<Scalars['String']['input']>
   size: Scalars['Int']['input']
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
-  url: Scalars['String']['input']
   userAvatarId?: InputMaybe<Scalars['String']['input']>
   userId?: InputMaybe<Scalars['String']['input']>
   width?: InputMaybe<Scalars['Int']['input']>
@@ -4501,12 +4497,8 @@ export type UpdateStoredFileInput = {
   organizationId?: InputMaybe<Scalars['String']['input']>
   organizationLogoId?: InputMaybe<Scalars['String']['input']>
   originalName?: InputMaybe<Scalars['String']['input']>
-  provider?: InputMaybe<StorageProvider>
-  providerFileId?: InputMaybe<Scalars['String']['input']>
-  publicUrl?: InputMaybe<Scalars['String']['input']>
   size?: InputMaybe<Scalars['Int']['input']>
   updatedAt?: InputMaybe<Scalars['DateTime']['input']>
-  url?: InputMaybe<Scalars['String']['input']>
   userAvatarId?: InputMaybe<Scalars['String']['input']>
   userId?: InputMaybe<Scalars['String']['input']>
   width?: InputMaybe<Scalars['Int']['input']>
