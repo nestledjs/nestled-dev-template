@@ -74,7 +74,7 @@ describe('isPlaceholderSecret', () => {
 
   it('accepts a value of the installation’s own, short or long', () => {
     expect(isPlaceholderSecret('JWT_SECRET', REAL)).toBe(false)
-    expect(isPlaceholderSecret('JWT_SECRET', 'k9$Lm2')).toBe(false)
+    expect(isPlaceholderSecret('JWT_SECRET', 'ours')).toBe(false)
   })
 })
 
@@ -134,7 +134,7 @@ describe('secretsReport', () => {
   })
 
   it('only warns about a short secret that is the installation’s own, without printing it', () => {
-    const short = 'k9$Lm2-short-but-ours'
+    const short = 'short-but-ours-123'
     const report = secretsReport(
       production({
         JWT_SECRET: short,

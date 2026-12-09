@@ -1,6 +1,7 @@
 import { redactUrl } from './redact-url'
 
-const SECRET = 'S3cr3tValue-9f8e7d6c5b4a'
+// Plain words on purpose: a literal that looks like a credential trips the secret scanners.
+const SECRET = 'value-that-must-never-be-logged'
 
 describe('redactUrl', () => {
   it.each([
