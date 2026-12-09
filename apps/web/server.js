@@ -3,6 +3,7 @@ import { RouterContextProvider } from 'react-router'
 import compression from 'compression'
 import express from 'express'
 import morgan from 'morgan'
+import { redactAccessLogUrls } from './access-log.js'
 import { trustProxyHops } from './trust-proxy.js'
 
 const BUILD_PATH = './build/server/index.js'
@@ -34,6 +35,9 @@ app.use(
 )
 
 app.use(express.static('apps/web/build/client', { maxAge: '1h' }))
+
+// The access log never prints a token from a query string: see access-log.js.
+redactAccessLogUrls(morgan)
 
 if (DEVELOPMENT) {
   console.log('Starting development server')

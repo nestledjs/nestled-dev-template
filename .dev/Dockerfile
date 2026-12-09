@@ -21,8 +21,17 @@ COPY package.json pnpm-lock.yaml ./
 
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
+# The build context is filtered by the root .dockerignore: no .env, no .git, no local database
+# data (.dev/tmp), no node_modules. Do not copy from outside that filter, and pass secrets at run
+# time (`docker run -e ...`), never with ARG or ENV here: both stay readable in the image.
 COPY . .
 
-RUN pnpm build
+# The API. (`pnpm build` and `pnpm start` do not exist: the scripts are per app.)
+RUN pnpm build:api
 
-CMD ["pnpm", "start"]
+# Not root. The API writes two paths: the GraphQL schema file it regenerates at startup, and the
+# local storage provider's folder.
+RUN mkdir -p uploads && chown node:node uploads api-schema.graphql
+USER node
+
+CMD ["pnpm", "start:api"]

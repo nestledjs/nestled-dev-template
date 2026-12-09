@@ -579,6 +579,14 @@ generated CRUD root fields.
 
 **Required environment variables:** `DATABASE_URL`, `JWT_SECRET`. See `.env.example` for all options.
 
+**Secrets** (`libs/api/config/src/lib/secrets.ts`): `JWT_SECRET`, `API_COOKIE_SECRET` and
+`TWO_FACTOR_ENCRYPTION_KEY` have no built-in production value. Under `NODE_ENV=development` or
+`test` an empty `JWT_SECRET` gets a published development value, so a fresh clone runs. Anywhere
+else (a production build always counts) startup stops on a missing `JWT_SECRET` or on a placeholder
+value published with the template in any of the three; a value of the installation's own that is
+shorter than 32 characters is a startup warning, never a failure. Never add a fallback such as
+`?? 'secret'`; a new secret gets a rule in `secrets.ts`.
+
 ## Production Migrations
 
 Committed migrations reach production on their own. The `api` service's Railway pre-deploy
@@ -612,7 +620,9 @@ Infrastructure-as-Code file to apply. Set them in the Railway dashboard and chec
    - health check path `/healthz` (beside the api's `/api/uptime`);
    - no pre-deploy command and no database URL.
 4. `api` variables: `DATABASE_URL` and `REDIS_URL` / `REDIS_PASSWORD` (referenced from the
-   `Postgres` and `Redis` services), `JWT_SECRET`, `NODE_ENV`, `HOST`, `ALLOWED_ORIGINS`,
+   `Postgres` and `Redis` services), `JWT_SECRET`, `API_COOKIE_SECRET` and
+   `TWO_FACTOR_ENCRYPTION_KEY` (each its own `openssl rand -hex 32`; set the last one before any
+   user enrolls in 2FA), `NODE_ENV`, `HOST`, `ALLOWED_ORIGINS`,
    `API_COOKIE_DOMAIN`, `APP_URL`, `SITE_URL`, `APP_NAME`, `APP_EMAIL`, `APP_SUPPORT_EMAIL`,
    `APP_ADMIN_EMAILS`, `EMAIL_PROVIDER`, `VITE_COOKIE_NAME`, `PGBOUNCER_ENABLED`, and the
    query-observability flags `COUNT_PRISMA_QUERIES`, `LOG_PRISMA_QUERIES`,
