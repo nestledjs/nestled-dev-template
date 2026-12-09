@@ -134,6 +134,37 @@ describe('LocalStorageService', () => {
       })
     })
 
+    it.each([
+      ['a link loop', 'loop-a'],
+      ['a folder below a link loop', 'loop-a/sub'],
+      ['a dangling link', 'dangling'],
+      ['a folder below a dangling link', 'dangling/sub'],
+      ['a file where a folder should be', 'afile/sub'],
+    ])('refuses %s as a folder with a plain error, no errno text', async (_label, folder) => {
+      await fs.symlink(path.join(root, 'loop-b'), path.join(root, 'loop-a'))
+      await fs.symlink(path.join(root, 'loop-a'), path.join(root, 'loop-b'))
+      await fs.symlink(path.join(sandbox, 'gone'), path.join(root, 'dangling'))
+      await fs.writeFile(path.join(root, 'afile'), 'x')
+
+      const attempt = service.upload(Buffer.from('x'), {
+        filename: 'a.png',
+        mimeType: 'image/png',
+        folder,
+      })
+      await expect(attempt).rejects.toThrow(UnsafeStoragePathError)
+      await expect(attempt).rejects.not.toThrow(/ELOOP|ENOTDIR|EEXIST|ENOENT|\//)
+      await expect(fs.access(path.join(sandbox, 'gone'))).rejects.toThrow()
+    })
+
+    it('refuses to delete, link or probe through a link loop, with a plain error', async () => {
+      await fs.symlink(path.join(root, 'loop-b'), path.join(root, 'loop-a'))
+      await fs.symlink(path.join(root, 'loop-a'), path.join(root, 'loop-b'))
+
+      await expect(service.delete('loop-a/x.png')).rejects.toThrow('Storage path cannot be used')
+      await expect(service.getUrl('loop-a/x.png')).rejects.toThrow('Storage path cannot be used')
+      expect(await service.exists('loop-a/x.png')).toBe(false)
+    })
+
     it('works when the storage directory itself is reached through a link', async () => {
       const realRoot = path.join(sandbox, 'volume')
       await fs.mkdir(realRoot)

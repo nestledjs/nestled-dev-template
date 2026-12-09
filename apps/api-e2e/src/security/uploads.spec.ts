@@ -114,6 +114,27 @@ describe('Uploads', () => {
     },
   )
 
+  it('answers a path that leaves /uploads like any missing upload, whether or not it exists', async () => {
+    const fetchRaw = (url: string) =>
+      axios.get(url, { validateStatus: () => true, maxRedirects: 0, responseType: 'text' })
+    const missing = await fetchRaw('/uploads/user_avatars/missing.png')
+    expect(missing.status).toBe(404)
+
+    // package.json exists beside or above the uploads directory; no-such-file.json does not.
+    for (const prefix of ['..%2f', '..%2f..%2f', '..%2f..%2f..%2f']) {
+      const existing = await fetchRaw(`/uploads/${prefix}package.json`)
+      const absent = await fetchRaw(`/uploads/${prefix}no-such-file.json`)
+      for (const response of [existing, absent]) {
+        expect(response.status).toBe(missing.status)
+        expect(response.headers['content-type']).toBe(missing.headers['content-type'])
+        expect(response.headers['content-security-policy']).toBe(
+          missing.headers['content-security-policy'],
+        )
+        expect(String(response.data)).not.toContain('"dependencies"')
+      }
+    }
+  })
+
   it('does not serve a directory listing or index under /uploads', async () => {
     const response = await axios.get(`/uploads/user_avatars/${user.id}/`, {
       validateStatus: () => true,

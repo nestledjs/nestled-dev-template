@@ -2,12 +2,12 @@ import express from 'express'
 import helmet from 'helmet'
 import * as fs from 'node:fs/promises'
 import type { AddressInfo } from 'node:net'
-import type { Server } from 'node:http'
+import { request as httpRequest, type Server } from 'node:http'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import {
   LOCAL_UPLOADS_CONTENT_SECURITY_POLICY,
-  localUploadsLinkGuard,
+  isServableUpload,
   mountLocalUploads,
   setLocalUploadHeaders,
 } from './local-uploads-static'
@@ -58,6 +58,25 @@ describe('the local uploads route', () => {
   const get = (url: string, init?: RequestInit) =>
     fetch(`${origin}${url}`, { redirect: 'manual', ...init })
 
+  /** A request with the path sent exactly as written: fetch would resolve `..` itself. */
+  const raw = (requestPath: string) =>
+    new Promise<{ status?: number; headers: Record<string, unknown>; body: string }>(
+      (resolve, reject) => {
+        const { hostname, port } = new URL(origin)
+        const req = httpRequest({ hostname, port, path: requestPath, method: 'GET' }, res => {
+          let body = ''
+          res.setEncoding('utf8')
+          res.on('data', chunk => (body += chunk))
+          res.on('end', () => {
+            const { date: _date, ...headers } = res.headers
+            resolve({ status: res.statusCode, headers, body })
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      },
+    )
+
   beforeAll(async () => {
     sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'uploads-static-'))
     directory = path.join(sandbox, 'uploads')
@@ -77,6 +96,11 @@ describe('the local uploads route', () => {
     await fs.symlink(path.join(outside, 'private.png'), path.join(avatars, 'link-out.png'))
     await fs.symlink(outside, path.join(directory, 'dir-out'))
     await fs.symlink(path.join(avatars, 'a.png'), path.join(avatars, 'link-in.png'))
+    await fs.mkdir(path.join(outside, 'folder'))
+    // Links that cannot be resolved: a loop and one whose target is gone.
+    await fs.symlink(path.join(directory, 'loop-b'), path.join(directory, 'loop-a'))
+    await fs.symlink(path.join(directory, 'loop-a'), path.join(directory, 'loop-b'))
+    await fs.symlink(path.join(sandbox, 'gone'), path.join(directory, 'dangling'))
 
     const app = express()
     // The API's own application-wide headers, as apps/api/src/main.ts sets them: the route must
@@ -95,6 +119,10 @@ describe('the local uploads route', () => {
     )
     mountLocalUploads(app, express.static, directory)
     app.get('/other', (_req, res) => res.send('ok'))
+    // The application's ordinary not-found answer, the same for every path (as the API's is).
+    app.use((_req, res) => {
+      res.status(404).json({ statusCode: 404, message: 'Not Found' })
+    })
     server = await new Promise<Server>(resolve => {
       const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
     })
@@ -179,10 +207,20 @@ describe('the local uploads route', () => {
     '/uploads/user_avatars/u1/link-out.png',
     '/uploads/dir-out/private.png',
     '/uploads/dir-out/',
-  ])('does not follow the link %s out of the directory', async url => {
-    const response = await get(url)
-    expect(response.status).toBe(404)
-    expect(await response.text()).not.toContain('outside-bytes')
+    '/uploads/dir-out',
+    '/uploads/loop-a',
+    '/uploads/loop-a/x.png',
+    '/uploads/dangling',
+    '/uploads/dangling/x.png',
+    '/uploads/user_avatars/u1/a.png/x.png',
+    '/uploads/%E0%A4%A',
+    '/uploads/a%00.png',
+    '/uploads/',
+  ])('answers %s exactly as it answers a missing upload', async url => {
+    const missing = await raw('/uploads/user_avatars/u1/missing.png')
+    expect(missing.status).toBe(404)
+    expect(missing.body).toBe('{"statusCode":404,"message":"Not Found"}')
+    expect(await raw(url)).toEqual(missing)
   })
 
   it('follows a link that stays inside the directory', async () => {
@@ -191,24 +229,74 @@ describe('the local uploads route', () => {
     expect(await response.text()).toBe('png-bytes')
   })
 
-  it.each(['/uploads/%E0%A4%A', '/uploads/..%2f..%2foutside/private.png', '/uploads/missing.png'])(
-    'answers %s without serving anything',
-    async url => {
-      const response = await get(url)
-      expect([400, 403, 404]).toContain(response.status)
-      expect(await response.text()).not.toContain('outside-bytes')
-    },
-  )
+  describe('a path that leaves the directory', () => {
+    // Each pair: a target that exists outside the uploads directory, and one that does not.
+    it.each([
+      ['/uploads/../outside/private.png', '/uploads/../outside/missing.png'],
+      ['/uploads/..%2foutside%2fprivate.png', '/uploads/..%2foutside%2fmissing.png'],
+      ['/uploads/%2e%2e/outside/private.png', '/uploads/%2e%2e/outside/missing.png'],
+      ['/uploads/%2E%2E%2Foutside%2Fprivate.png', '/uploads/%2E%2E%2Foutside%2Fmissing.png'],
+      ['/uploads/x/..%2f..%2foutside/private.png', '/uploads/x/..%2f..%2foutside/missing.png'],
+      ['/uploads/..%5coutside%5cprivate.png', '/uploads/..%5coutside%5cmissing.png'],
+      ['/uploads/../outside/folder/', '/uploads/../outside/no-folder/'],
+      ['/uploads/..%2foutside%2ffolder', '/uploads/..%2foutside%2fno-folder'],
+      ['/uploads/..%2foutside', '/uploads/..%2fnowhere'],
+      ['/uploads/..', '/uploads/..%2f..%2f..%2fnowhere'],
+    ])('answers %s and %s identically, as a missing upload', async (existing, absent) => {
+      const missing = await raw('/uploads/user_avatars/u1/missing.png')
+      const forExisting = await raw(existing)
+      const forAbsent = await raw(absent)
+
+      expect(forExisting).toEqual(forAbsent)
+      expect(forExisting).toEqual(missing)
+      expect(forExisting.body).not.toContain('outside-bytes')
+    })
+  })
 })
 
-describe('localUploadsLinkGuard', () => {
-  it('answers 404 for a path that cannot be decoded, without touching the disk', async () => {
-    const end = jest.fn()
-    const status = jest.fn().mockReturnValue({ end })
-    const next = jest.fn()
-    await localUploadsLinkGuard('/nowhere')({ path: '/%E0%A4%A' }, { status }, next)
-    expect(status).toHaveBeenCalledWith(404)
-    expect(next).not.toHaveBeenCalled()
+describe('isServableUpload', () => {
+  let sandbox: string
+  let root: string
+
+  beforeAll(async () => {
+    sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'uploads-servable-'))
+    root = path.join(sandbox, 'uploads')
+    await fs.mkdir(path.join(root, 'f'), { recursive: true })
+    await fs.writeFile(path.join(root, 'f', 'a.png'), 'x')
+    await fs.writeFile(path.join(sandbox, 'secret.txt'), 'x')
+  })
+
+  afterAll(async () => {
+    await fs.rm(sandbox, { recursive: true, force: true })
+  })
+
+  it('accepts a file inside the directory', async () => {
+    expect(await isServableUpload(root, '/f/a.png')).toBe(true)
+    expect(await isServableUpload(root, '/f/../f/a.png')).toBe(true)
+  })
+
+  it('refuses a missing file, having looked only inside the directory', async () => {
+    const realpath = jest.fn((target: string) => fs.realpath(target))
+    expect(await isServableUpload(root, '/f/missing.png', realpath)).toBe(false)
+    expect(realpath.mock.calls.map(([target]) => target).sort()).toEqual(
+      [root, path.join(root, 'f', 'missing.png')].sort(),
+    )
+  })
+
+  it.each([
+    '/../secret.txt',
+    '/..%2fsecret.txt',
+    '/%2e%2e/secret.txt',
+    '/f/../../secret.txt',
+    '/..',
+    '/',
+    '',
+    '/a%00b',
+    '/%E0%A4%A',
+  ])('refuses %j without touching the filesystem', async requestPath => {
+    const realpath = jest.fn((target: string) => fs.realpath(target))
+    expect(await isServableUpload(root, requestPath, realpath)).toBe(false)
+    expect(realpath).not.toHaveBeenCalled()
   })
 })
 

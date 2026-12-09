@@ -6,6 +6,7 @@ import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access
 import { StorageFactory } from './storage.factory'
 import { Readable } from 'node:stream'
 import { ConfigService } from '@nestjs/config'
+import { UnsafeStoragePathError } from '@nestled-template/api/integrations'
 
 // Real file signatures: the service decides a file's type from its bytes.
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
@@ -334,6 +335,26 @@ describe('StorageService', () => {
         service.uploadUserAvatar(upload('a.png', PNG_BYTES), 'user/other'),
       ).rejects.toThrow(BadRequestException)
       expect(mockStorageProvider.upload).not.toHaveBeenCalled()
+    })
+
+    it('answers a path the provider refuses with a plain 400', async () => {
+      mockStorageProvider.upload.mockRejectedValue(
+        new UnsafeStoragePathError('Storage path leaves the storage root through a link'),
+      )
+      const attempt = service.uploadFile(upload('photo.png', PNG_BYTES), 'user-123', {
+        folder: 'reports',
+      })
+      await expect(attempt).rejects.toThrow(BadRequestException)
+      await expect(attempt).rejects.toThrow('Invalid folder')
+      expect(mockPrisma.storedFile.create).not.toHaveBeenCalled()
+    })
+
+    it('passes any other provider failure through unchanged', async () => {
+      const failure = new Error('bucket unavailable')
+      mockStorageProvider.upload.mockRejectedValue(failure)
+      await expect(service.uploadFile(upload('photo.png', PNG_BYTES), 'user-123')).rejects.toBe(
+        failure,
+      )
     })
 
     it('holds a server-side folder to the same allowlist', async () => {

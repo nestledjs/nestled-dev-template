@@ -21,6 +21,10 @@ function isMissing(error: unknown): boolean {
   )
 }
 
+function unusablePath(): UnsafeStoragePathError {
+  return new UnsafeStoragePathError('Storage path cannot be used')
+}
+
 /**
  * ⚠️ WARNING: FOR DEVELOPMENT ONLY
  * Files will be lost on deployment restart (Heroku, Railway, Docker, etc.)
@@ -97,7 +101,8 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
       try {
         real = await fs.realpath(current)
       } catch (error) {
-        if (!isMissing(error)) throw error
+        // Anything but "not there yet" (a link loop, say) is a path that cannot be used.
+        if (!isMissing(error)) throw unusablePath()
         current = path.dirname(current)
         continue
       }
@@ -122,7 +127,12 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
     const directory = path.dirname(filePath)
     await fs.mkdir(this.storagePath, { recursive: true })
     await this.assertNoLinkOutOfRoot(directory)
-    await fs.mkdir(directory, { recursive: true })
+    try {
+      await fs.mkdir(directory, { recursive: true })
+    } catch {
+      // A dangling link or a file where a folder should be: no errno text for the caller.
+      throw unusablePath()
+    }
     await this.assertNoLinkOutOfRoot(directory)
 
     // `wx` never follows or replaces an existing entry at the destination.
