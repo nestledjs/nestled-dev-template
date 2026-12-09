@@ -73,12 +73,16 @@ export function safeStorageFilenameStem(filename: string | null | undefined): st
       .pop() ?? ''
   const dot = lastSegment.lastIndexOf('.')
   const rawStem = dot > 0 ? lastSegment.slice(0, dot) : lastSegment
-  const stem = rawStem
+  const replaced = rawStem
     .replaceAll(/[^A-Za-z0-9_-]+/g, '_')
     .slice(0, STORAGE_FILENAME_STEM_MAX_LENGTH)
-    .replaceAll(/^_+|_+$/g, '')
 
-  return stem || 'file'
+  let start = 0
+  let end = replaced.length
+  while (start < end && replaced[start] === '_') start++
+  while (end > start && replaced[end - 1] === '_') end--
+
+  return replaced.slice(start, end) || 'file'
 }
 
 /**

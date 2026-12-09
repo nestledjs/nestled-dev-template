@@ -45,6 +45,8 @@ export const STORAGE_FILE_TYPES: Readonly<Record<string, Readonly<StorageFileTyp
     json: type('json', 'application/json'),
   })
 
+const KNOWN_TYPE_IDS: ReadonlySet<string> = new Set(Object.keys(STORAGE_FILE_TYPES))
+
 /** Raster images: what an avatar or a logo may be. */
 export const STORAGE_IMAGE_TYPE_IDS: readonly string[] = Object.freeze(
   Object.values(STORAGE_FILE_TYPES)
@@ -82,6 +84,7 @@ const MP4_BRANDS = new Set([
   'M4V ',
 ])
 const AVIF_BRANDS = new Set(['avif', 'avis'])
+const MP3_FRAME_SECOND_BYTES = new Set([0xfb, 0xfa, 0xf3, 0xf2])
 
 function startsWith(buffer: Buffer, bytes: readonly number[], offset = 0): boolean {
   if (buffer.length < offset + bytes.length) return false
@@ -130,36 +133,46 @@ function isJson(buffer: Buffer): boolean {
   }
 }
 
-function detectBinaryType(buffer: Buffer): string | null {
+function detectImageType(buffer: Buffer): string | null {
   if (startsWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png'
   if (startsWith(buffer, [0xff, 0xd8, 0xff])) return 'jpeg'
 
   const head6 = ascii(buffer, 0, 6)
   if (head6 === 'GIF87a' || head6 === 'GIF89a') return 'gif'
 
+  return null
+}
+
+/** RIFF (webp, wav) and ISO base media (avif, mp4) containers: the kind is named inside. */
+function detectContainerType(buffer: Buffer): string | null {
+  const kind = ascii(buffer, 8, 12)
+
   if (ascii(buffer, 0, 4) === 'RIFF') {
-    const riffKind = ascii(buffer, 8, 12)
-    if (riffKind === 'WEBP') return 'webp'
-    if (riffKind === 'WAVE') return 'wav'
-    return null
+    if (kind === 'WEBP') return 'webp'
+    return kind === 'WAVE' ? 'wav' : null
   }
-
   if (ascii(buffer, 4, 8) === 'ftyp') {
-    const brand = ascii(buffer, 8, 12)
-    if (AVIF_BRANDS.has(brand)) return 'avif'
-    if (MP4_BRANDS.has(brand)) return 'mp4'
-    return null
+    if (AVIF_BRANDS.has(kind)) return 'avif'
+    return MP4_BRANDS.has(kind) ? 'mp4' : null
   }
 
+  return null
+}
+
+function detectDocumentOrAudioType(buffer: Buffer): string | null {
   if (ascii(buffer, 0, 5) === '%PDF-') return 'pdf'
   if (startsWith(buffer, [0x50, 0x4b, 0x03, 0x04])) return detectZipType(buffer)
   if (ascii(buffer, 0, 3) === 'ID3') return 'mp3'
   // An MPEG audio frame header: eleven sync bits, then MPEG-1/2 layer III.
-  if (buffer.length >= 2 && buffer[0] === 0xff && [0xfb, 0xfa, 0xf3, 0xf2].includes(buffer[1])) {
+  if (buffer.length >= 2 && buffer[0] === 0xff && MP3_FRAME_SECOND_BYTES.has(buffer[1])) {
     return 'mp3'
   }
 
   return null
+}
+
+function detectBinaryType(buffer: Buffer): string | null {
+  return detectImageType(buffer) ?? detectContainerType(buffer) ?? detectDocumentOrAudioType(buffer)
 }
 
 /**
@@ -200,7 +213,7 @@ export function parseStorageFileTypeList(value: string): string[] {
     .filter(entry => entry !== '')
     .map(entry => (entry === 'jpg' ? 'jpeg' : entry))
 
-  const unknown = ids.filter(id => !Object.prototype.hasOwnProperty.call(STORAGE_FILE_TYPES, id))
+  const unknown = ids.filter(id => !KNOWN_TYPE_IDS.has(id))
   if (unknown.length > 0) {
     throw new Error(
       `Unknown upload type(s): ${unknown.join(', ')}. Supported: ${Object.keys(STORAGE_FILE_TYPES).join(', ')}`,
