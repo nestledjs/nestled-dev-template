@@ -6,6 +6,16 @@ input AcceptInvitationInput {
   token: String!
 }
 
+input AccountConfirmationInput {
+  """The current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
+}
+
 input AddOrganizationMemberInput {
   organizationId: String!
   roleId: String!
@@ -1829,18 +1839,18 @@ type Mutation {
   deleteTeam(teamId: String!): Team
   deleteTeamMember(teamMemberId: String!): TeamMember
   deleteUser(userId: String!): User
-  deleteUserAccount: Boolean!
+  deleteUserAccount(confirmation: AccountConfirmationInput): Boolean!
   deleteUserPreference(userPreferenceId: String!): UserPreference
   disable2FA(input: Disable2FAInput!): Boolean!
   emulateUser(input: EmulateUserInput!): UserToken
   enable2FA(input: Verify2FAInput!): Enable2FAOutput!
   endEmulation: UserToken
   forgotPassword(input: ForgotPasswordInput!): Boolean
-  generateApiToken(input: GenerateApiTokenInput!): GenerateApiTokenOutput!
+  generateApiToken(confirmation: AccountConfirmationInput, input: GenerateApiTokenInput!): GenerateApiTokenOutput!
   invalidateAllSessions: Float!
   invalidateSession(sessionId: String!): Boolean!
   keepAccount(token: String!): Boolean!
-  linkOAuthAccount(input: LinkOAuthInput!): Boolean!
+  linkOAuthAccount(confirmation: AccountConfirmationInput, input: LinkOAuthInput!): Boolean!
   login(input: LoginInput!): UserToken
   logout: Boolean
   mintAdminDataToken(input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
@@ -1857,7 +1867,7 @@ type Mutation {
   resetPassword(input: ResetPasswordInput!): User
   revokeApiToken(tokenId: String!): ApiToken!
   revokePlatformAccessRole(input: PlatformAccessRoleAssignmentInput!): PlatformAccessRole!
-  rotateApiToken(input: RotateApiTokenInput!): GenerateApiTokenOutput!
+  rotateApiToken(confirmation: AccountConfirmationInput, input: RotateApiTokenInput!): GenerateApiTokenOutput!
   setup2FA: Setup2FAOutput!
   staffDeleteEmail(emailId: String!): Email
   staffUpdateEmail(emailId: String!, input: StaffUpdateEmailInput!): Email
@@ -1867,8 +1877,8 @@ type Mutation {
   syncStripeProduct(productId: String!): Boolean!
   syncStripeProducts: Boolean!
   syncStripeSubscription(subscriptionId: String!): Boolean!
-  transferOrganizationOwnership(input: TransferOwnershipInput!): Boolean!
-  unlinkOAuthAccount(input: UnlinkOAuthInput!): Boolean!
+  transferOrganizationOwnership(confirmation: AccountConfirmationInput, input: TransferOwnershipInput!): Boolean!
+  unlinkOAuthAccount(confirmation: AccountConfirmationInput, input: UnlinkOAuthInput!): Boolean!
   unlockAccount(userId: String!): User!
   updateAddress(addressId: String!, input: UpdateAddressInput!): Address
   updateAuditLog(auditLogId: String!, input: UpdateAuditLogInput!): AuditLog

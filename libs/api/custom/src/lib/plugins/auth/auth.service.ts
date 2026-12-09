@@ -75,14 +75,15 @@ import {
   verificationCodeFields,
 } from './unverified-accounts/unused-account-notice'
 import {
-  ACCOUNT_CONFIRMATION_CODE_PURPOSE,
   EMAIL_VERIFICATION_CODE_ACCOUNT_LIMIT,
   EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS,
   EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT,
   EMAIL_VERIFICATION_CODE_TTL_MINUTES,
   EMAIL_VERIFICATION_CODE_WINDOW_MS,
   generateVerificationCode,
+  hashAccountConfirmationCode,
   hashVerificationCode,
+  isAccountConfirmationCodeHash,
   normalizeVerificationCode,
   verificationCodeExpiry,
   verificationCodeHashesMatch,
@@ -154,8 +155,9 @@ type VerificationMethod = 'link' | 'code' | 'keep-link'
  */
 const ACCOUNT_CONFIRMATION_ATTEMPT_LIMIT = 10
 const ACCOUNT_CONFIRMATION_WINDOW_MS = 15 * 60 * 1000
-/** Confirmation codes one account may have mailed to it per window. */
+/** Confirmation codes one account may have mailed to it per window, and per day. */
 const ACCOUNT_CONFIRMATION_CODE_SEND_LIMIT = 3
+const ACCOUNT_CONFIRMATION_CODE_DAILY_SEND_LIMIT = 10
 
 /** What a sensitive change is confirmed with: see AuthService.assertAccountConfirmed. */
 type AccountConfirmation = { currentPassword?: string | null; emailCode?: string | null }
@@ -1149,8 +1151,11 @@ export class AuthService {
       },
     })
     const storedHash = stored?.emailVerificationCodeHash
+    // A stored confirmation code (see hashAccountConfirmationCode) is not this path's: it is
+    // neither tried nor counted against, so guesses here cannot use it up.
     const usable =
       !!storedHash &&
+      !isAccountConfirmationCodeHash(storedHash) &&
       !!stored.emailVerificationCodeExpires &&
       stored.emailVerificationCodeExpires.getTime() > Date.now() &&
       stored.emailVerificationCodeAttempts < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS
@@ -1473,6 +1478,46 @@ export class AuthService {
   }
 
   /**
+   * assertAccountConfirmed for a caller that has only the account's id: what
+   * AccountConfirmationGuard runs before linking or unlinking a sign-in provider, issuing an API
+   * token, deleting the account or transferring an organization.
+   */
+  async confirmAccountAction(userId: string, confirmation: AccountConfirmation): Promise<void> {
+    const user = await this.data.user.findUnique({ where: { id: userId } })
+    if (!user) {
+      throw new NotFoundException('User not found')
+    }
+    await this.assertAccountConfirmed(user, confirmation)
+  }
+
+  /**
+   * Tells the account's primary address that a way into the account was added (a sign-in
+   * provider, an API token), so an owner whose session someone else used finds out. Never fails
+   * the change it reports.
+   */
+  async sendAccountSecurityNotice(
+    userId: string,
+    noticeTitle: string,
+    noticeBody: string,
+  ): Promise<void> {
+    try {
+      const user = await this.data.user.findUnique({
+        where: { id: userId },
+        select: { firstName: true, emails: { where: { primary: true }, select: { email: true } } },
+      })
+      const email = user?.emails?.[0]?.email
+      if (!user || !email) return
+      await this.sendSecurityNotice(email, user, noticeTitle, noticeBody)
+    } catch (error) {
+      Logger.warn(
+        `Security notice for user ${userId} was not sent: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      )
+    }
+  }
+
+  /**
    * Mails the signed-in account a 6-digit code that confirms one sensitive change (see
    * assertAccountConfirmed). Only for an account with no password: one that has a password confirms
    * with it, and is never mailed a code that could stand in for it. The code goes to the account's
@@ -1497,7 +1542,14 @@ export class AuthService {
       ACCOUNT_CONFIRMATION_WINDOW_MS,
       'account-confirmation',
     )
-    if (isBlocked) {
+    const today = await this.throttlerStorage.increment(
+      `account-confirmation-code-day:${user.id}`,
+      DAY_MS,
+      ACCOUNT_CONFIRMATION_CODE_DAILY_SEND_LIMIT,
+      DAY_MS,
+      'account-confirmation',
+    )
+    if (isBlocked || today.isBlocked) {
       throw new ThrottlerException(
         'Too many confirmation codes requested. Please wait a while and try again.',
       )
@@ -1506,12 +1558,11 @@ export class AuthService {
     const email = normalizeEmail(primary)
     const code = generateVerificationCode()
     const stored = await this.storeForPrimary(user.id, email, {
-      emailVerificationCodeHash: hashVerificationCode(
+      emailVerificationCodeHash: hashAccountConfirmationCode(
         this.signingSecret(),
         user.id,
         email,
         code,
-        ACCOUNT_CONFIRMATION_CODE_PURPOSE,
       ),
       emailVerificationCodeExpires: verificationCodeExpiry(),
       emailVerificationCodeAttempts: 0,
@@ -1542,8 +1593,13 @@ export class AuthService {
    * Spends the account's confirmation code. The code is bound to the account and the primary
    * address it was mailed to; a wrong one counts against it, and it is thrown away after
    * EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS. Consumed by compare-and-set, so it confirms one change.
+   *
+   * Wrong codes also count against the account's day, the cap the verification code has
+   * (EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT, shared with it): asking for a new code does not
+   * buy a fresh run of guesses. A stored verification code is not this path's and is left alone.
    */
   private async redeemAccountConfirmationCode(userId: string, code: string): Promise<void> {
+    if (await this.dailyWrongCodeCapReached(userId)) return this.refuseVerificationCode()
     const stored = await this.data.user.findUnique({
       where: { id: userId },
       select: {
@@ -1557,21 +1613,22 @@ export class AuthService {
     const primary = stored?.emails?.[0]?.email
     const usable =
       !!storedHash &&
+      isAccountConfirmationCodeHash(storedHash) &&
       !!primary &&
       !!stored.emailVerificationCodeExpires &&
       stored.emailVerificationCodeExpires.getTime() > Date.now() &&
       stored.emailVerificationCodeAttempts < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS
     if (!usable) return this.refuseVerificationCode()
 
-    const given = hashVerificationCode(
+    const given = hashAccountConfirmationCode(
       this.signingSecret(),
       userId,
       normalizeEmail(primary),
       code,
-      ACCOUNT_CONFIRMATION_CODE_PURPOSE,
     )
     if (!verificationCodeHashesMatch(storedHash, given)) {
       await this.recordWrongVerificationCode(userId, storedHash)
+      await this.countWrongCodeToday(userId)
       return this.refuseVerificationCode()
     }
     const consumed = await this.data.user.updateMany({
@@ -2435,6 +2492,10 @@ export class AuthService {
       data: {
         lockedUntil: null,
         failedLoginCount: 0,
+        // The second-factor attempt limits are keyed by this stamp (TwoFactorAttemptLimiter), so
+        // a new one gives the account clean counts: the support path for an owner locked out of
+        // code entry by someone who knows their password.
+        twoFactorLimitsResetAt: new Date(),
       },
     })
 
@@ -2532,11 +2593,9 @@ export class AuthService {
       throw new BadRequestException('2FA is already enabled')
     }
 
-    // A session alone must not be able to enrol an authenticator: whoever enrols it owns the
-    // account's second factor, and the owner is locked out.
-    await this.assertAccountConfirmed(user, confirmation)
-
-    // Decrypt and verify the code
+    // The authenticator code first: it is checked against the secret this caller was just shown
+    // (setup2FA), so it proves nothing and guards nothing, and a typo here must not use up the
+    // single-use mailed confirmation code checked next.
     const encryptionKey = this.config.get('twoFactor.encryptionKey')
     const secret = decryptSecret(user.twoFactorSecret, encryptionKey)
     const window = this.config.get('twoFactor.window')
@@ -2546,6 +2605,10 @@ export class AuthService {
     if (!isValid) {
       throw new BadRequestException('Invalid 2FA code')
     }
+
+    // A session alone must not be able to enrol an authenticator: whoever enrols it owns the
+    // account's second factor, and the owner is locked out.
+    await this.assertAccountConfirmed(user, confirmation)
 
     // Generate backup codes
     const backupCodes = generateBackupCodes(10)
@@ -2663,7 +2726,11 @@ export class AuthService {
     // Counted before the code is looked at, authenticator and backup codes alike, so the limits
     // hold for any number of attempts sent at once. Past a limit every code is refused, the right
     // one included, without being checked.
-    const account = { id: user.id, authGeneration: user.authGeneration ?? 0 }
+    const account = {
+      id: user.id,
+      authGeneration: user.authGeneration ?? 0,
+      limitsResetAt: user.twoFactorLimitsResetAt,
+    }
     const attempt = await this.twoFactorAttempts.countAttempt(account, pendingLoginToken)
     if (attempt !== 'allowed') {
       await this.securityEvents.logTwoFactorCodeRejected(userId, {
@@ -2726,11 +2793,22 @@ export class AuthService {
     // A rejected code is a SecurityEvent on the account, not an AuditLog row with the owner as
     // actor: at sign-in the caller has only passed the password step, so the account is the subject
     // of this event, not the one acting.
-    await this.twoFactorAttempts.countWrongCode(account)
+    const lockedForTheDay = await this.twoFactorAttempts.countWrongCode(account)
     await this.securityEvents.logTwoFactorCodeRejected(userId, {
       ipAddress: sessionInfo?.ipAddress,
       userAgent: sessionInfo?.userAgent,
     })
+    if (lockedForTheDay) {
+      // Once per day and auth generation: countWrongCode says so only for the code that trips it.
+      await this.sendAccountSecurityNotice(
+        userId,
+        `Sign-in codes for your ${this.config.get('app.name')} account are locked for today`,
+        'Too many wrong two-factor codes were entered for your account, so no code is accepted until tomorrow. ' +
+          'Sign-in asks for a code only after the correct password, so if this was not you, someone most likely knows your password: ' +
+          'reset it with "Forgot your password?" on the sign-in page. Resetting it also lifts this lock at once. ' +
+          'If it was you, you can wait until tomorrow or ask support to unlock your account.',
+      )
+    }
     return false
   }
 

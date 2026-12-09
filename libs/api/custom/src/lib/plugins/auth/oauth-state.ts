@@ -6,10 +6,16 @@ export type OAuthRedirectProvider = 'google' | 'github'
 
 /**
  * The cookie that binds a provider sign-in to the browser that started it. One per provider, so
- * two sign-ins in progress do not overwrite each other. Scoped to the callback routes.
+ * sign-ins with two providers in progress do not overwrite each other.
+ *
+ * On HTTPS (`secure`) the name carries the `__Host-` prefix: a browser only accepts such a cookie
+ * from this exact host, over HTTPS, with `Path=/` and no `Domain`, so a sibling host can neither
+ * plant nor overwrite it. A browser refuses the prefix without `Secure`, so plain HTTP (local
+ * development) uses the bare name.
  */
-export function oauthStateCookieName(provider: OAuthRedirectProvider): string {
-  return `nestled_oauth_state_${provider}`
+export function oauthStateCookieName(provider: OAuthRedirectProvider, secure: boolean): string {
+  const name = `nestled_oauth_state_${provider}`
+  return secure ? `__Host-${name}` : name
 }
 
 /** A provider sign-in must come back within this long. */
@@ -75,9 +81,9 @@ export function oauthNonceFor(state: string): string {
 
 /**
  * Options for the state cookie: never readable by scripts, sent on the provider's top-level
- * redirect back (`lax`), host-only, and limited to the provider routes. `secure` follows the
- * session cookie's setting.
+ * redirect back (`lax`), host-only (no `domain`), `Path=/` as the `__Host-` prefix requires.
+ * `secure` follows the session cookie's setting.
  */
 export function oauthStateCookieOptions(secure: boolean): CookieOptions {
-  return { httpOnly: true, sameSite: 'lax', secure, path: '/api/auth' }
+  return { httpOnly: true, sameSite: 'lax', secure, path: '/' }
 }

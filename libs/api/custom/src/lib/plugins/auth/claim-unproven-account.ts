@@ -21,7 +21,11 @@ export type UnprovenAccountClaimOutcome = {
   removedProviders: number
 }
 
-/** The primary Email row was verified, changed or replaced since it was read. Nothing was written. */
+/**
+ * The account is not (or no longer) one that never proved an address: its primary Email row was
+ * verified, changed or replaced since it was read, an email change is pending, or the account
+ * verified an address before. Nothing was written.
+ */
 export class UnprovenAccountChangedError extends Error {
   constructor() {
     super('The account changed while the sign-in was being completed')
@@ -30,7 +34,13 @@ export class UnprovenAccountChangedError extends Error {
 }
 
 /**
- * Hands an account whose primary address nobody had proven to the provider user who just did.
+ * Hands an account that has never proven any address to the provider user who just proved its
+ * primary one.
+ *
+ * ONLY for such an account, and the transaction checks it rather than trusting the caller:
+ * `accountVerifiedAt` is null, no Email row of the account is verified, and the primary row has
+ * no pending email change. An established account whose primary address is unverified right now
+ * (an email change does that) is never claimed; see OAuthService.signInToExistingAccount.
  *
  * Until now anyone could have set this account up under the address (a password signup with
  * verification off, or an email change to it), so every credential issued before this moment is
@@ -47,8 +57,8 @@ export function claimUnprovenAccount(
   return db.$transaction(async (tx: Prisma.TransactionClient) => {
     // User row first, like every other path that verifies or changes the primary address, so
     // they serialize on its lock instead of interleaving.
-    await tx.user.update({
-      where: { id: claim.userId },
+    const neverVerified = await tx.user.updateMany({
+      where: { id: claim.userId, accountVerifiedAt: null },
       data: {
         password: null,
         passwordResetToken: null,
@@ -69,14 +79,22 @@ export function claimUnprovenAccount(
         keepAccountTokenId: null,
       },
     })
+    if (neverVerified.count !== 1) throw new UnprovenAccountChangedError()
+    // An account that holds a verified address is somebody's, whatever its primary row says.
+    const verifiedAddresses = await tx.email.count({
+      where: { userId: claim.userId, verified: true },
+    })
+    if (verifiedAddresses > 0) throw new UnprovenAccountChangedError()
     // Only while the row is still what was read: this account's unproven primary, at this
-    // address. Anything else (it was verified, changed or replaced meanwhile) rolls back.
+    // address, with no email change pending. Anything else (it was verified, changed or replaced
+    // meanwhile) rolls back.
     const proven = await tx.email.updateMany({
       where: {
         id: claim.emailId,
         userId: claim.userId,
         primary: true,
         verified: false,
+        verifyToken: null,
         email: claim.email,
       },
       data: { verified: true, verifyToken: null, verifyExpires: null },

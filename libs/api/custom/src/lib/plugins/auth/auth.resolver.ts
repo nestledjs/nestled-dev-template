@@ -47,6 +47,7 @@ import {
   Verify2FAInput,
   OAuthProviderInfo,
   LinkOAuthInput,
+  AccountConfirmationInput,
   UnlinkOAuthInput,
   OAuthProvider,
   UserSessionOutput,
@@ -57,6 +58,7 @@ import {
   AuthStatus,
 } from './dto'
 import { ConfigService } from '@nestjs/config'
+import { ACCOUNT_CONFIRMATION_ARG, AccountConfirmationGuard } from './account-confirmation.guard'
 import { normalizeEmail } from './auth.helper'
 import { type AuthTokenClaims, isSessionCredential } from './auth-token-claims'
 
@@ -563,23 +565,33 @@ export class AuthResolver {
     return providers
   }
 
+  // The four mutations under AccountConfirmationGuard would each let a borrowed session keep the
+  // account or hand it on, so each asks for the password (or the mailed code) first.
   @Mutation(() => Boolean)
-  @UseGuards(GqlAuthGuard)
+  @UseGuards(GqlAuthGuard, AccountConfirmationGuard)
   @Authenticated()
   async linkOAuthAccount(
     @CtxUser() user: User,
     @Args('input') input: LinkOAuthInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
   ): Promise<boolean> {
     await this.oauthService.linkOAuthAccount(user.id, input.provider, input.token)
+    const provider = input.provider === OAuthProvider.GOOGLE ? 'Google' : 'GitHub'
+    await this.service.sendAccountSecurityNotice(
+      user.id,
+      `A ${provider} account can now sign in to your account`,
+      `A ${provider} account was linked to your account, and can sign in to it from now on. If you did not do this, unlink it in your security settings and change your password.`,
+    )
     return true
   }
 
   @Mutation(() => Boolean)
-  @UseGuards(GqlAuthGuard)
+  @UseGuards(GqlAuthGuard, AccountConfirmationGuard)
   @Authenticated()
   async unlinkOAuthAccount(
     @CtxUser() user: User,
     @Args('input') input: UnlinkOAuthInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
   ): Promise<boolean> {
     await this.oauthService.unlinkOAuthAccount(user.id, input.provider)
     return true
@@ -652,18 +664,22 @@ export class AuthResolver {
   }
 
   @Mutation(() => Boolean)
-  @UseGuards(GqlAuthGuard)
+  @UseGuards(GqlAuthGuard, AccountConfirmationGuard)
   @Authenticated()
-  async deleteUserAccount(@CtxUser() user: User): Promise<boolean> {
+  async deleteUserAccount(
+    @CtxUser() user: User,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
+  ): Promise<boolean> {
     return this.service.deleteUserAccount(user.id)
   }
 
   @Mutation(() => Boolean)
-  @UseGuards(GqlAuthGuard)
+  @UseGuards(GqlAuthGuard, AccountConfirmationGuard)
   @Authenticated()
   async transferOrganizationOwnership(
     @CtxUser() user: User,
     @Args('input') input: TransferOwnershipInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
   ): Promise<boolean> {
     return this.service.transferOrganizationOwnership(
       user.id,

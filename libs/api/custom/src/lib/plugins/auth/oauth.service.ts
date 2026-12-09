@@ -465,10 +465,16 @@ export class OAuthService {
    * - The provider did not verify the address: refused. It proves nothing about who owns it.
    * - The account proved the address itself (the Email row is verified): linked, as a second way
    *   in for the same owner.
-   * - The address is the account's primary and was never proven: the provider's verification is
-   *   the first proof anyone has given, so it goes to the provider user. See claimUnprovenAccount.
+   * - The address is the account's unproven primary, and the account has never proven ANY
+   *   address (see hasProvenAnAddress): the provider's verification is the first proof anyone has
+   *   given, so the account goes to the provider user. See claimUnprovenAccount.
+   * - The address is unproven but the account is an established one (it proved an address once,
+   *   holds a verified one, or is in the middle of an email change, which rewrites the primary
+   *   address as unverified): refused, and nothing is changed. Its owner verifies the address
+   *   from their own session or mailbox first. An email change to a mistyped address must never
+   *   hand the account to whoever owns that address.
    * - The address is an unproven secondary one: refused. It says nothing about who owns the
-   *   account, and the account's owner did prove another address.
+   *   account.
    */
   private async signInToExistingAccount(
     profile: OAuthUserProfile,
@@ -512,7 +518,33 @@ export class OAuthService {
       return user
     }
 
+    if (await this.hasProvenAnAddress(user, email)) {
+      this.logger.warn(
+        `Provider sign-in refused for user ${user.id}: its primary address is unverified, but the account is an established one`,
+      )
+      throw new OAuthSignInRefused(
+        'account_not_verified',
+        'This account has not verified this email address yet. Verify it from the account first.',
+      )
+    }
+
     return this.claimUnprovenAccount(profile, email, user)
+  }
+
+  /**
+   * Whether the account is an established one: it has proven control of some address, now or
+   * before. Only an account that never has may be handed to a provider user (claimUnprovenAccount
+   * re-checks all three inside its transaction):
+   *
+   * - `accountVerifiedAt` is set at the account's first verification and never cleared;
+   * - a verified Email row, for an account verified before that column recorded it;
+   * - a pending email change (`verifyToken`, which only changeEmail sets): changeEmail rewrites
+   *   the primary row in place as unverified, so the row alone looks like a never-proven signup.
+   */
+  private async hasProvenAnAddress(user: PrismaUser, email: PrismaEmail): Promise<boolean> {
+    if (user.accountVerifiedAt != null || email.verifyToken != null) return true
+    const verified = await this.data.email.count({ where: { userId: user.id, verified: true } })
+    return verified > 0
   }
 
   /**

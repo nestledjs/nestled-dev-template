@@ -2,6 +2,7 @@ import {
   issueOAuthState,
   OAUTH_STATE_TTL_MS,
   oauthNonceFor,
+  oauthStateCookieName,
   oauthStateCookieOptions,
   oauthStateMatches,
 } from './oauth-state'
@@ -81,13 +82,23 @@ describe('OAuth state', () => {
     expect(oauthNonceFor('a')).not.toBe('a')
   })
 
-  it('keeps the cookie from scripts, on the provider routes, host-only', () => {
+  it('keeps the cookie from scripts and host-only, as a __Host- cookie must be', () => {
+    // Path=/ and no Domain: a browser refuses a __Host- cookie set any other way.
     expect(oauthStateCookieOptions(true)).toEqual({
       httpOnly: true,
       sameSite: 'lax',
       secure: true,
-      path: '/api/auth',
+      path: '/',
     })
     expect(oauthStateCookieOptions(false).secure).toBe(false)
+  })
+
+  it('names the cookie with the __Host- prefix over HTTPS, one per provider', () => {
+    expect(oauthStateCookieName('google', true)).toBe('__Host-nestled_oauth_state_google')
+    expect(oauthStateCookieName('github', true)).toBe('__Host-nestled_oauth_state_github')
+  })
+
+  it('uses the bare name over plain HTTP, where a browser refuses the prefix', () => {
+    expect(oauthStateCookieName('google', false)).toBe('nestled_oauth_state_google')
   })
 })

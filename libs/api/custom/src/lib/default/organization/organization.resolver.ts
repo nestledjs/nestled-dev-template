@@ -19,6 +19,11 @@ import {
 } from '@nestled-template/api/core/models'
 import { OrganizationService } from './organization.service'
 import {
+  ACCOUNT_CONFIRMATION_ARG,
+  AccountConfirmationGuard,
+} from '../../plugins/auth/account-confirmation.guard'
+import { AccountConfirmationInput } from '../../plugins/auth/dto/account-confirmation.input'
+import {
   AddOrganizationMemberInput,
   RemoveOrganizationMemberInput,
   UpdateMemberRoleInput,
@@ -181,13 +186,17 @@ export class OrganizationResolver {
 
   // Organization Ownership Transfer
 
+  // AccountConfirmationGuard is listed above the permission decorator so it runs after its
+  // guards: the owner's password (or mailed code) is asked for once the request is authenticated.
   @Mutation(() => Boolean)
+  @UseGuards(AccountConfirmationGuard)
   @RequireOrganizationPermission(['organization:update'], {
     organizationIdPath: 'input.organizationId',
   })
   async transferOrganizationOwnership(
     @CtxUser() user: User,
     @Args('input') input: TransferOrganizationOwnershipInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
   ): Promise<boolean> {
     return this.customService.transferOrganizationOwnership(user.id, input)
   }

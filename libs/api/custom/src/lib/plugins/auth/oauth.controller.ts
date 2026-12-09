@@ -1,4 +1,4 @@
-import { Controller, Get, Query, Res, BadRequestException, Req } from '@nestjs/common'
+import { Controller, Get, Logger, Query, Res, BadRequestException, Req } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { Request, Response } from 'express'
 import { OAuthService, OAuthSignInRefused, type OAuthUserProfile } from './oauth.service'
@@ -25,6 +25,8 @@ import {
 @Public()
 @Controller('auth')
 export class OAuthController {
+  private readonly logger = new Logger(OAuthController.name)
+
   constructor(
     private readonly oauthService: OAuthService,
     private readonly authService: AuthService,
@@ -89,8 +91,8 @@ export class OAuthController {
 
     // Single use: the cookie is read once and cleared whatever happens next, so a callback URL
     // cannot be replayed in this browser.
-    const stateCookies = requestCookieValues(req, oauthStateCookieName(provider))
-    res.clearCookie(oauthStateCookieName(provider), this.stateCookieOptions())
+    const stateCookies = requestCookieValues(req, this.stateCookieName(provider))
+    res.clearCookie(this.stateCookieName(provider), this.stateCookieOptions())
 
     // `error` arrives from the provider redirect and is attacker-influenceable. Build the query
     // string with URLSearchParams so an `&`, `#` or `?` in it cannot append or truncate
@@ -106,6 +108,15 @@ export class OAuthController {
       }
 
       if (!oauthStateMatches(this.stateSecret(), provider, state, stateCookies)) {
+        if (stateCookies.length === 0) {
+          // The usual cause is a setup one, not an attack: the sign-in link does not go through
+          // this API's own /authorize route (which sets the cookie), or goes through another
+          // host than the callback URL registered with the provider.
+          this.logger.warn(
+            `${provider} sign-in callback arrived without its state cookie; refused. ` +
+              `Sign-in must start at /api/auth/${provider}/authorize on the host the callback returns to.`,
+          )
+        }
         return errorRedirect('invalid_state')
       }
 
@@ -208,16 +219,24 @@ export class OAuthController {
   }
 
   private setStateCookie(res: Response, provider: OAuthRedirectProvider, value: string): void {
-    res.cookie(oauthStateCookieName(provider), value, {
+    res.cookie(this.stateCookieName(provider), value, {
       ...this.stateCookieOptions(),
       maxAge: OAUTH_STATE_TTL_MS,
     })
   }
 
   /** `secure` follows the session cookie, so the state cookie works wherever sign-in does. */
-  private stateCookieOptions() {
+  private secureCookies(): boolean {
     const session = this.config.get<{ options?: { secure?: boolean } }>('api.cookie')
-    return oauthStateCookieOptions(session?.options?.secure === true)
+    return session?.options?.secure === true
+  }
+
+  private stateCookieOptions() {
+    return oauthStateCookieOptions(this.secureCookies())
+  }
+
+  private stateCookieName(provider: OAuthRedirectProvider): string {
+    return oauthStateCookieName(provider, this.secureCookies())
   }
 
   /** The key the state cookie is signed with: the API's signing secret. */

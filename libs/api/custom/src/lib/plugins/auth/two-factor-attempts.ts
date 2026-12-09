@@ -12,7 +12,8 @@ export const TWO_FACTOR_MAX_ATTEMPTS_PER_LOGIN = 5
 
 /**
  * Codes one account may try in TWO_FACTOR_ATTEMPT_WINDOW_MS, across pending sign-ins: passing the
- * first factor again does not buy a fresh run of guesses.
+ * first factor again does not buy a fresh run of guesses. Counted per auth generation, like the
+ * day's cap below.
  */
 export const TWO_FACTOR_ACCOUNT_ATTEMPT_LIMIT = 10
 export const TWO_FACTOR_ATTEMPT_WINDOW_MS = 15 * 60 * 1000
@@ -31,6 +32,18 @@ const THROTTLER_NAME = 'two-factor'
 export type TwoFactorAttempt = 'allowed' | 'pending-login-void' | 'account-limited'
 
 /**
+ * Whose attempts are counted. The account limits are kept per `authGeneration` and per
+ * `limitsResetAt`, so two things give the account a clean count at once: a password reset (it
+ * moves the generation on, and retires the password whoever was guessing held), and an admin's
+ * unlockAccount (it stamps User.twoFactorLimitsResetAt).
+ */
+export type TwoFactorAccount = {
+  id: string
+  authGeneration: number
+  limitsResetAt?: Date | null
+}
+
+/**
  * Attempt limits for the second factor (authenticator codes and backup codes alike), kept in the
  * throttler storage the rest of the sign-in limits use: Redis when REDIS_URL is set, so every
  * instance shares them and a deploy does not reset them.
@@ -45,10 +58,7 @@ export class TwoFactorAttemptLimiter {
    * arrive at once (aliased fields in one GraphQL document, parallel requests). `tempToken` is
    * absent for a signed-in check, which has no pending sign-in to void.
    */
-  async countAttempt(
-    account: { id: string; authGeneration: number },
-    tempToken?: string,
-  ): Promise<TwoFactorAttempt> {
+  async countAttempt(account: TwoFactorAccount, tempToken?: string): Promise<TwoFactorAttempt> {
     if (tempToken !== undefined) {
       // The token itself is never a storage key: its hash is.
       const tokenKey = createHash('sha256').update(tempToken).digest('base64url')
@@ -64,7 +74,7 @@ export class TwoFactorAttemptLimiter {
     }
 
     const window = await this.storage.increment(
-      `two-factor-account:${account.id}`,
+      `two-factor-account:${this.scope(account)}`,
       TWO_FACTOR_ATTEMPT_WINDOW_MS,
       TWO_FACTOR_ACCOUNT_ATTEMPT_LIMIT,
       TWO_FACTOR_ATTEMPT_WINDOW_MS,
@@ -84,8 +94,12 @@ export class TwoFactorAttemptLimiter {
     return day.isBlocked ? 'account-limited' : 'allowed'
   }
 
-  /** Counts a wrong code against the day; at the limit, refuses every code until the count expires. */
-  async countWrongCode(account: { id: string; authGeneration: number }): Promise<void> {
+  /**
+   * Counts a wrong code against the day; at the limit, refuses every code until the count expires.
+   * Returns true for the one wrong code that reaches the limit, so the caller can tell the
+   * account's owner once: whoever is entering codes got past the password first.
+   */
+  async countWrongCode(account: TwoFactorAccount): Promise<boolean> {
     const { totalHits, timeToExpire } = await this.storage.increment(
       this.dayKey('wrong', account),
       DAY_MS,
@@ -93,7 +107,7 @@ export class TwoFactorAttemptLimiter {
       DAY_MS,
       THROTTLER_NAME,
     )
-    if (totalHits < TWO_FACTOR_DAILY_WRONG_LIMIT) return
+    if (totalHits < TWO_FACTOR_DAILY_WRONG_LIMIT) return false
     // Until the day's count expires (timeToExpire is in seconds), at least a minute.
     const remaining = Math.max(60_000, (timeToExpire || 0) * 1000)
     await this.storage.increment(
@@ -103,9 +117,14 @@ export class TwoFactorAttemptLimiter {
       remaining,
       THROTTLER_NAME,
     )
+    return totalHits === TWO_FACTOR_DAILY_WRONG_LIMIT
   }
 
-  private dayKey(kind: 'wrong' | 'lock', account: { id: string; authGeneration: number }): string {
-    return `two-factor-day-${kind}:${account.id}:${account.authGeneration}`
+  private dayKey(kind: 'wrong' | 'lock', account: TwoFactorAccount): string {
+    return `two-factor-day-${kind}:${this.scope(account)}`
+  }
+
+  private scope(account: TwoFactorAccount): string {
+    return `${account.id}:${account.authGeneration}:${account.limitsResetAt?.getTime() ?? 0}`
   }
 }

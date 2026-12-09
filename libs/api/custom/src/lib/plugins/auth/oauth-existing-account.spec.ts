@@ -51,13 +51,15 @@ describe('OAuthService: provider sign-in to an existing account', () => {
   /** The Email row the address matches, held by `user`. */
   function addressHeldBy(
     user: Record<string, unknown>,
-    row: { primary?: boolean; verified?: boolean } = {},
+    row: { primary?: boolean; verified?: boolean; verifyToken?: string | null } = {},
   ) {
     const email = {
       id: 'email-1',
       email: 'owner@example.com',
       primary: row.primary ?? true,
       verified: row.verified ?? false,
+      // Set only by changeEmail: an email change waiting to be confirmed.
+      verifyToken: row.verifyToken ?? null,
       userId: user['id'],
       user,
     }
@@ -122,12 +124,14 @@ describe('OAuthService: provider sign-in to an existing account', () => {
         ),
         create: jest.fn(),
         update: jest.fn().mockResolvedValue({}),
-        updateMany: many(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         delete: jest.fn(),
         deleteMany: jest.fn(),
       },
       email: {
         findFirst: jest.fn().mockResolvedValue(null),
+        // Verified addresses the account holds.
+        count: jest.fn().mockResolvedValue(0),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         delete: jest.fn(),
         deleteMany: jest.fn(),
@@ -170,7 +174,7 @@ describe('OAuthService: provider sign-in to an existing account', () => {
     throw new Error('expected the sign-in to be refused')
   }
 
-  describe('the account never proved the address (its primary Email row is unverified)', () => {
+  describe('the account never proved any address', () => {
     it.each([[false], [true]])(
       'gives the account to the provider user and removes every earlier credential (REQUIRE_EMAIL_VERIFICATION=%s)',
       async required => {
@@ -181,11 +185,12 @@ describe('OAuthService: provider sign-in to an existing account', () => {
 
         // One transaction, User row first.
         expect(data.$transaction).toHaveBeenCalledTimes(1)
-        expect(data.user.update.mock.invocationCallOrder[0]).toBeLessThan(
+        expect(data.user.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
           data.email.updateMany.mock.invocationCallOrder[0],
         )
-        expect(data.user.update).toHaveBeenCalledWith({
-          where: { id: 'existing' },
+        // Only while the account has still never verified: the write is its own check.
+        expect(data.user.updateMany).toHaveBeenCalledWith({
+          where: { id: 'existing', accountVerifiedAt: null },
           data: expect.objectContaining({
             password: null,
             passwordResetToken: null,
@@ -201,13 +206,15 @@ describe('OAuthService: provider sign-in to an existing account', () => {
             keepAccountTokenId: null,
           }),
         })
-        // The address is proven only while the row is still this account's unverified primary.
+        // The address is proven only while the row is still this account's unverified primary,
+        // with no email change pending.
         expect(data.email.updateMany).toHaveBeenCalledWith({
           where: {
             id: email.id,
             userId: 'existing',
             primary: true,
             verified: false,
+            verifyToken: null,
             email: 'owner@example.com',
           },
           data: { verified: true, verifyToken: null, verifyExpires: null },
@@ -233,9 +240,10 @@ describe('OAuthService: provider sign-in to an existing account', () => {
           data: { provider: OAuthProvider.GOOGLE, providerUserId: 'g-1', userId: 'existing' },
         })
         // accountVerifiedAt is set, as by any first verification.
-        expect(data.user.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 'existing', accountVerifiedAt: null } }),
-        )
+        expect(data.user.updateMany).toHaveBeenCalledWith({
+          where: { id: 'existing', accountVerifiedAt: null },
+          data: { accountVerifiedAt: expect.any(Date) },
+        })
 
         // The caller signs in the row as it is AFTER the change: no 2FA, the new generation.
         expect(user).toMatchObject({
@@ -338,6 +346,79 @@ describe('OAuthService: provider sign-in to an existing account', () => {
       expect(data.oAuthAccount.create).not.toHaveBeenCalled()
       expect(data.auditLog.create).not.toHaveBeenCalled()
       expect(mailer.sendTemplate).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [
+        'the account verified meanwhile',
+        () => data.user.updateMany.mockResolvedValueOnce({ count: 0 }),
+      ],
+      [
+        'the account gained a verified address meanwhile',
+        // The first count is the decision's, the second the transaction's own.
+        () => data.email.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1),
+      ],
+    ])('refuses inside the transaction when %s', async (_case, arrange) => {
+      addressHeldBy(account())
+      arrange()
+
+      const reason = await refusal(service.findOrCreateUserFromOAuth(profile()))
+
+      expect(reason).toBe('account_not_verified')
+      expect(data.oAuthAccount.create).not.toHaveBeenCalled()
+      expect(data.oAuthAccount.deleteMany).not.toHaveBeenCalled()
+      expect(data.userSession.updateMany).not.toHaveBeenCalled()
+      expect(data.auditLog.create).not.toHaveBeenCalled()
+      expect(mailer.sendTemplate).not.toHaveBeenCalled()
+    })
+  })
+
+  // An email change rewrites the primary Email row in place as unverified, so the row alone looks
+  // like a signup that never verified. The account is somebody's all the same, and a provider
+  // sign-in at the new (possibly mistyped) address must not take it.
+  describe('an established account whose primary address is unverified right now', () => {
+    it.each([
+      [
+        'a verified account with an email change pending',
+        () =>
+          addressHeldBy(account({ accountVerifiedAt: new Date('2026-01-01') }), {
+            verifyToken: 'pending-change',
+          }),
+      ],
+      [
+        'a verified account whose changed address is unverified and has no pending token',
+        () => addressHeldBy(account({ accountVerifiedAt: new Date('2026-01-01') })),
+      ],
+      [
+        'an account that changed its address before its verification was recorded',
+        () => addressHeldBy(account(), { verifyToken: 'pending-change' }),
+      ],
+      [
+        'an account with an unverified primary address and a verified secondary one',
+        () => {
+          addressHeldBy(account())
+          data.email.count.mockResolvedValue(1)
+        },
+      ],
+    ])('refuses %s, and changes nothing', async (_case, arrange) => {
+      arrange()
+
+      const reason = await refusal(service.findOrCreateUserFromOAuth(profile()))
+
+      expect(reason).toBe('account_not_verified')
+      expect(writes()).toEqual([])
+      expect(data.$transaction).not.toHaveBeenCalled()
+      expect(mailer.sendTemplate).not.toHaveBeenCalled()
+    })
+
+    it('asks only about verified addresses of that account', async () => {
+      addressHeldBy(account())
+
+      await service.findOrCreateUserFromOAuth(profile())
+
+      expect(data.email.count).toHaveBeenCalledWith({
+        where: { userId: 'existing', verified: true },
+      })
     })
   })
 
