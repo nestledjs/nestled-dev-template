@@ -118,8 +118,10 @@ describe('an invited account (REQUIRE_EMAIL_VERIFICATION on)', () => {
       createOrganizationInvitation: string
     }>(INVITE, inviter, { input: { organizationId, roleId, email: invitee.email } })
     expect(invited.data.errors).toBeUndefined()
-    // As on develop, the inviter is handed the invitation token: why the invitee starts unverified.
-    const invitationToken = invited.data.data.createOrganizationInvitation
+    // The mutation answers with the invitation id; the token is only in the mailed link.
+    const invitationToken = TestHelpers.invitationTokenFor(
+      invited.data.data.createOrganizationInvitation,
+    )
 
     const registered = await TestHelpers.graphql<{
       registerWithInvitation: { token: string | null; status: string; email: string }

@@ -61,6 +61,7 @@ import {
 } from './twofa.helper'
 import { PlatformAccessControlService } from '../access-control'
 import { recordAuditLog } from '../../shared/audit-log'
+import { findOrganizationRole } from '../../shared/organization-role'
 import {
   bootstrapSignupOrganization,
   completeAccountVerification,
@@ -464,8 +465,8 @@ export class AuthService {
    * Register a new user via invitation (does not create an organization).
    *
    * The account starts out UNVERIFIED and gets the verification email (link and code), like any
-   * signup. The invitation link does not prove the address: createOrganizationInvitation hands the
-   * invite token to the inviter, who could register the invited address with it. It joins the
+   * signup. The invite token is only ever in the mailed link (no API returns it, not even to the
+   * inviter), but holding the link is still not treated as proof of the address. It joins the
    * inviting organization at once; with REQUIRE_EMAIL_VERIFICATION on it gets no session until it
    * verifies, as any other unverified account. Works whether or not public signup is open.
    */
@@ -501,6 +502,15 @@ export class AuthService {
       throw new BadRequestException('Email address does not match the invitation')
     }
 
+    // The invitation's role, only while it belongs to the inviting organization. Checked before
+    // the account exists, so a refused invitation leaves nothing behind.
+    const role = invite.roleId
+      ? await findOrganizationRole(this.data, invite.organizationId, invite.roleId)
+      : null
+    if (!role) {
+      throw new BadRequestException('Invitation is missing a role')
+    }
+
     // Create the user (no organization), unverified: see the doc comment.
     const user = await this.createUser({
       email: payload.email,
@@ -512,10 +522,7 @@ export class AuthService {
     })
 
     if (user) {
-      const roleId = invite.roleId ?? invite.role?.id
-      if (!roleId) {
-        throw new BadRequestException('Invitation is missing a role')
-      }
+      const roleId = role.id
 
       // Add user to the organization from the invitation
       await this.data.organizationMember.create({
@@ -2882,6 +2889,7 @@ export class AuthService {
         organizationId,
         role: {
           name: 'Owner',
+          organizationId,
         },
       },
       include: {

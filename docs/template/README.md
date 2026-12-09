@@ -216,8 +216,9 @@ login-provider accounts, accounts with a platform role or an API token, shared o
 `CLEANUP_EXCLUDED_EMAIL_DOMAINS`. The API refuses to start unless `UNVERIFIED_ACCOUNT_DELETE_DAYS` is
 at least `UNVERIFIED_ACCOUNT_DEACTIVATE_DAYS` + 7.
 
-Invited accounts start unverified and are sent the verification email, like any other: the
-invitation token is returned to the inviter, so it does not prove the invitee controls the address.
+Invited accounts start unverified and are sent the verification email, like any other. The
+invitation token is only in the mailed link (no API returns it, not even to the inviter), but
+holding the link is still not taken as proof that the invitee controls the address.
 With verification required, an invitee joins the organization but signs in only after verifying.
 
 **On by default, whatever the verification setting**, so check them before deploying:

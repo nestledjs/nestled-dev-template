@@ -30,6 +30,13 @@ import { EmailService } from '@nestled-template/api/integrations'
 import { ConfigService } from '@nestjs/config'
 import { randomBytes, randomInt } from 'node:crypto'
 import { AuthCacheService } from '@nestled-template/api/utils'
+import {
+  findOrganizationRole,
+  isOrganizationOwnerRole,
+  ORGANIZATION_MEMBER_USER_SELECT,
+  OWNER_ROLE_NAME,
+  type OrganizationRole,
+} from '../../shared/organization-role'
 
 @Injectable()
 export class OrganizationService {
@@ -134,7 +141,8 @@ export class OrganizationService {
   }
 
   /**
-   * Check if user is owner of organization
+   * Check if user is owner of organization: their membership carries this organization's own
+   * Owner role, not merely a role that is called Owner.
    */
   private async isOwner(userId: string, organizationId: string): Promise<boolean> {
     const member = await this.data.organizationMember.findFirst({
@@ -147,25 +155,55 @@ export class OrganizationService {
       },
     })
 
-    return member?.role.name === 'Owner'
+    return isOrganizationOwnerRole(member?.role, organizationId)
   }
 
+  /**
+   * The one gate for every path that puts a role on a member or on an invitation. The role must
+   * belong to the organization (an unknown id is refused, never waved through), only an owner
+   * hands out the Owner role, and nobody hands out a role holding permissions they lack.
+   */
   private async assertCanAssignRole(
     userId: string,
     organizationId: string,
     roleId: string,
-  ): Promise<void> {
-    const role = await this.data.role.findFirst({
-      where: { id: roleId, organizationId },
-      select: { name: true },
-    })
-
-    if (role?.name !== 'Owner') return
-
-    const inviterIsOwner = await this.isOwner(userId, organizationId)
-    if (!inviterIsOwner) {
-      throw new ForbiddenException('Only organization owners can assign the Owner role')
+  ): Promise<OrganizationRole> {
+    const role = await findOrganizationRole(this.data, organizationId, roleId)
+    if (!role) {
+      throw new BadRequestException('Role not found in this organization')
     }
+
+    if (role.name === OWNER_ROLE_NAME) {
+      const actorIsOwner = await this.isOwner(userId, organizationId)
+      if (!actorIsOwner) {
+        throw new ForbiddenException('Only organization owners can assign the Owner role')
+      }
+      return role
+    }
+
+    await this.assertOrganizationGrantCeiling(
+      userId,
+      organizationId,
+      role.permissions.map(permission => `${permission.subject}:${permission.action}`),
+    )
+    return role
+  }
+
+  /**
+   * An invitation is only usable while its role still belongs to its organization. Refuses one
+   * whose role was removed, or that was stored with another organization's role.
+   */
+  private async requireInvitationRole(invite: {
+    organizationId: string
+    roleId: string | null
+  }): Promise<OrganizationRole> {
+    const role = invite.roleId
+      ? await findOrganizationRole(this.data, invite.organizationId, invite.roleId)
+      : null
+    if (!role) {
+      throw new BadRequestException('Invitation is missing a role')
+    }
+    return role
   }
 
   /**
@@ -386,6 +424,8 @@ export class OrganizationService {
       throw new ForbiddenException('You do not have permission to add members to this organization')
     }
 
+    await this.assertCanAssignRole(userId, input.organizationId, input.roleId)
+
     // Check if user is already a member
     const existingMember = await this.data.organizationMember.findFirst({
       where: {
@@ -476,7 +516,8 @@ export class OrganizationService {
           id: member.id,
           userId: input.userId,
           organizationId: input.organizationId,
-          role: { name: { not: 'Owner' } },
+          // Never this organization's owner. A role merely called Owner does not protect a member.
+          NOT: { role: { name: OWNER_ROLE_NAME, organizationId: input.organizationId } },
         },
       })
       await tx.user.updateMany({
@@ -670,9 +711,9 @@ export class OrganizationService {
 
     Logger.log(`User ${userId} invited ${input.email} to organization ${input.organizationId}`)
 
-    // Return the token so it can be used to accept the invitation
-    // In production, users get this token from the email link
-    return token
+    // The invitation id, for resending or cancelling it. The token is a bearer secret that only
+    // the mailed link carries: it is never returned, not even to the inviter.
+    return invitation.id
   }
 
   /**
@@ -759,6 +800,12 @@ export class OrganizationService {
       throw new BadRequestException('Can only resend pending invitations')
     }
 
+    // Resending renews the offer of the role, so it needs what making the offer needed.
+    const role = await this.requireInvitationRole(invite)
+    if (role.name === OWNER_ROLE_NAME && !(await this.isOwner(userId, invite.organizationId))) {
+      throw new ForbiddenException('Only organization owners can resend Owner invitations')
+    }
+
     // Generate new invitation token
     const token = randomBytes(32).toString('hex')
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days
@@ -837,7 +884,7 @@ export class OrganizationService {
       )
     }
 
-    if (invite.role?.name === 'Owner') {
+    if (invite.role?.name === OWNER_ROLE_NAME) {
       const userIsOwner = await this.isOwner(userId, invite.organizationId)
       if (!userIsOwner) {
         throw new ForbiddenException('Only organization owners can cancel Owner invitations')
@@ -925,14 +972,11 @@ export class OrganizationService {
       throw new BadRequestException('You are already a member of this organization')
     }
 
-    // Add user to organization
+    // Add user to organization, with the invitation's role only while it is this organization's
+    const { id: roleId, name: roleName } = await this.requireInvitationRole(invite)
     Logger.log(
-      `Adding user ${userId} to organization ${invite.organizationId} with role ${invite.roleId} (${invite.role?.name})`,
+      `Adding user ${userId} to organization ${invite.organizationId} with role ${roleId} (${roleName})`,
     )
-    const roleId = invite.roleId ?? invite.role?.id
-    if (!roleId) {
-      throw new BadRequestException('Invitation is missing a role')
-    }
 
     const membership = await this.data.organizationMember.create({
       data: {
@@ -1119,11 +1163,8 @@ export class OrganizationService {
     const members = await this.data.organizationMember.findMany({
       where: { organizationId },
       include: {
-        user: {
-          include: {
-            emails: { where: { primary: true } },
-          },
-        },
+        // Members see who their colleagues are, not how their accounts are secured.
+        user: { select: ORGANIZATION_MEMBER_USER_SELECT },
         role: {
           include: {
             permissions: true,
@@ -1153,12 +1194,19 @@ export class OrganizationService {
         organizationId,
         status: 'PENDING',
       },
-      include: {
-        inviter: {
-          include: {
-            emails: { where: { primary: true } },
-          },
-        },
+      // An explicit list: the token is a bearer secret and never leaves the service, and the
+      // inviter is shown as a colleague, not as an account.
+      select: {
+        id: true,
+        createdAt: true,
+        updatedAt: true,
+        expiresAt: true,
+        email: true,
+        status: true,
+        organizationId: true,
+        inviterId: true,
+        roleId: true,
+        inviter: { select: ORGANIZATION_MEMBER_USER_SELECT },
         role: true,
       },
     })

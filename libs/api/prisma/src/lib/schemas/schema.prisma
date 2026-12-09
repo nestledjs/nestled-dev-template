@@ -204,6 +204,8 @@ model Invite {
   updatedAt      DateTime     @updatedAt
   expiresAt      DateTime
   email          String
+  // The bearer secret in the mailed invitation link. Never returned by the API.
+  /// @graphqlOmit
   token          String       @unique
   inviterId      String
   inviter        User         @relation("Invite_sentBy_User", fields: [inviterId], references: [id])

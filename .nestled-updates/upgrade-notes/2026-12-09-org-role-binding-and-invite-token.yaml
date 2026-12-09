@@ -1,0 +1,137 @@
+id: 2026-12-09-org-role-binding-and-invite-token
+title: >-
+  Organization role assignment is bound to the organization, the invitation token is never
+  returned by the API, and member lists return a colleague profile only
+priority: high
+area: auth
+type: security
+delivery: code-patch
+
+intent: >
+  Three fixes to organization membership, all in the organization module
+  (libs/api/custom/src/lib/default/organization) plus one shared helper
+  (libs/api/custom/src/lib/shared/organization-role.ts).
+
+  1. Role assignment is bound to the organization. Every path that puts a role on a member or on
+  an invitation now goes through `OrganizationService.assertCanAssignRole`: `addOrganizationMember`
+  (which had no role check), `updateOrganizationMemberRole` and `createOrganizationInvitation`. The
+  role is looked up with `{ id, organizationId }` (`findOrganizationRole`) and an id that is not
+  one of this organization's roles is refused with "Role not found in this organization"; before,
+  an unknown id was accepted. Only an owner may assign the Owner role. Any other role is checked
+  against the caller's own permissions with the existing `assertOrganizationGrantCeiling`, the
+  rule role editing already used: nobody assigns a role holding a permission they lack.
+  Invitation use re-checks the binding: `acceptOrganizationInvitation`, `registerWithInvitation`
+  (libs/api/custom/src/lib/plugins/auth/auth.service.ts) and `resendOrganizationInvitation` refuse
+  an invitation whose role is not a role of the invitation's organization, and resending an Owner
+  invitation needs an owner, as cancelling one already did. "Is an owner" now means the
+  membership's role is this organization's own Owner role (`isOrganizationOwnerRole`: name and
+  organizationId), not any role called Owner; `removeOrganizationMember` and the auth service's
+  `transferOrganizationOwnership` use the same test.
+  Migration 20261209120000_organization_role_binding adds a trigger on OrganizationMember and on
+  Invite that rejects an insert or a change of roleId/organizationId when the role does not belong
+  to the row's organization, whatever wrote it (generated CRUD and raw SQL included).
+
+  2. The invitation token never leaves the API. `Invite.token` is `/// @graphqlOmit` in
+  schema.prisma, so the regenerated model, CRUD inputs, filters, admin SDK documents and
+  DATABASE_MODELS (the data browser and the MCP admin data tools read that catalog) no longer
+  carry it. `getOrganizationInvitations` uses an explicit `select` without it.
+  `createOrganizationInvitation` still returns `String!`, but the value is now the invitation id
+  (usable with resend and cancel), not the token. The link is only in the invitation email, which
+  is unchanged.
+
+  3. Member lists return a colleague profile. `getOrganizationMembers` (the
+  `userOrganizationMembers` query and the `Organization.members` field) and the `inviter` of
+  `organizationInvitations` select only `ORGANIZATION_MEMBER_USER_SELECT`: id, firstName,
+  lastName, displayName, avatar (id, url, publicUrl, filename, mimeType, createdAt) and the
+  primary email (id, email, primary). The GraphQL type is still `User`, so a client that asks for
+  another field there gets null for a nullable field and an error for a non-null one
+  (`isSuperAdmin`, `twoFactorEnabled`, `twoFactorMethod`, `failedLoginCount`, `isActive`,
+  `emailValidated`, `createdAt`, `updatedAt`, `emails.verified`, ...). The template's
+  `OrganizationMemberList` fragment no longer asks for `emails.verified`. The superadmin CRUD
+  views are unchanged.
+
+why: >
+  A role id was never tied to the organization it was assigned in, one path assigned roles with no
+  check at all, and "owner" was decided by the role's name, so a member allowed to invite could
+  end up granting more than they held. The invitation token is a bearer secret for joining with
+  the invited role, and it was a readable field of every pending invitation. Member lists returned
+  each colleague's whole account row, including how the account is secured.
+
+affectedPaths:
+  - libs/api/prisma/src/lib/schemas/schema.prisma
+  - libs/api/prisma/src/lib/migrations/20261209120000_organization_role_binding/migration.sql
+  - libs/api/custom/src/lib/shared/organization-role.ts
+  - libs/api/custom/src/lib/shared/organization-role.spec.ts
+  - libs/api/custom/src/lib/default/organization/organization.service.ts
+  - libs/api/custom/src/lib/default/organization/organization.service.spec.ts
+  - libs/api/custom/src/lib/default/organization/organization.resolver.ts
+  - libs/api/custom/src/lib/plugins/auth/auth.service.ts
+  - libs/api/custom/src/lib/plugins/auth/auth.service.spec.ts
+  - libs/shared/sdk/src/graphql/organization-member/organization-member-fragments.graphql
+  - libs/shared/sdk/src/__admin/invite/invite-fragments.graphql
+  - libs/shared/sdk/src/generated/graphql.ts
+  - libs/shared/sdk/src/lib/database-models.ts
+  - libs/api/core/models/src/lib/models/models.ts
+  - libs/api/generated-crud/data-access/src/lib/database-models.ts
+  - libs/api/generated-crud/data-access/src/lib/dto/index.ts
+  - api-schema.graphql
+  - apps/api-e2e/src/security/organization-role-binding.spec.ts
+  - apps/api-e2e/src/security/permissions.spec.ts
+  - apps/api-e2e/src/auth/defaults-and-invitations.spec.ts
+  - apps/api-e2e/src/support/test-helpers.ts
+
+skipIf:
+  - >-
+    The app has no organizations or invitations (a single-user product that removed the
+    organization module): record `not-applicable`.
+
+agentHints:
+  - >-
+    The generated files in affectedPaths (models, CRUD DTOs, database-models, api-schema.graphql,
+    the SDK) are not patched by hand: add `/// @graphqlOmit` above `Invite.token` in
+    schema.prisma and run `pnpm db-update`.
+  - >-
+    End-to-end tests that played the invitee with the value `createOrganizationInvitation`
+    returned now read the token from the database by the returned invitation id
+    (`TestHelpers.invitationTokenFor`).
+  - >-
+    The generic superadmin `createInvite` can no longer supply a token, so it fails with
+    "Argument `token` is missing" (the data browser already reports that as a model created
+    through the application's own workflow). Invitations are created with
+    `createOrganizationInvitation`.
+  - >-
+    Behaviour change: `createOrganizationInvitation` returns the invitation id, not the token. A client that built
+    an invitation link from the return value must stop: there is no API that returns the token.
+    The template's web app never read it.
+  - >-
+    Behaviour change: `Invite.token` is gone from the GraphQL schema (type `Invite`, the admin Invite inputs and
+    filters). Queries that select it fail validation.
+  - >-
+    Behaviour change: Assigning a role by id now fails for an id that is not one of the organization's roles, for
+    the Owner role unless the caller is an owner, and for a role holding a permission the caller
+    lacks. With the default roles an Admin can still add or invite Admins and Members.
+  - >-
+    Behaviour change: Member and invitation lists expose only the colleague profile above. Custom screens that read
+    other `User` fields from `userOrganizationMembers`, `Organization.members` or
+    `organizationInvitations.inviter` must drop them or use a superadmin view.
+  - >-
+    Migration: 20261209120000_organization_role_binding (trigger only, no column change; `pnpm prisma:deploy`).
+    The trigger checks new and changed rows only. Existing rows that break the rule keep working as
+    stored, so look for them once and correct them by hand (a result of zero rows is the normal
+    case):
+    `SELECT m."id", m."organizationId", m."userId", m."roleId" FROM "OrganizationMember" m JOIN
+    "Role" r ON r."id" = m."roleId" WHERE r."organizationId" IS DISTINCT FROM m."organizationId";`
+    and
+    `SELECT i."id", i."organizationId", i."email", i."roleId" FROM "Invite" i JOIN "Role" r ON
+    r."id" = i."roleId" WHERE r."organizationId" IS DISTINCT FROM i."organizationId";`
+    A membership found by the first query grants the permissions of another organization's role
+    until its roleId is corrected; an invitation found by the second can no longer be accepted.
+    Seeds, fixtures and scripts that create a membership or an invitation must use a role of the
+    same organization, or the insert is rejected.
+
+verification:
+  - pnpm db-update
+  - pnpm exec nx test api-custom --skip-nx-cache
+  - pnpm exec nx test web --skip-nx-cache
+  - pnpm exec nx e2e api-e2e
+  - pnpm nestled-doctor
