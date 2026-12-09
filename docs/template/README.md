@@ -44,8 +44,8 @@ SITE_URL=http://localhost:4200
 API_URL=http://localhost:3000
 ```
 
-`JWT_SECRET`, `API_COOKIE_SECRET` and `TWO_FACTOR_ENCRYPTION_KEY` can stay empty for local
-development: under `NODE_ENV=development` or `test` the API uses a built-in development value. A
+`JWT_SECRET` and `API_COOKIE_SECRET` can stay empty, and `TWO_FACTOR_ENCRYPTION_KEY` commented
+out, for local development: under `NODE_ENV=development` or `test` the API uses a built-in development value. A
 deployment needs its own (`openssl rand -hex 32` for each): outside those two modes the API refuses
 to start without a `JWT_SECRET`, or with a placeholder value published with the template in any of
 the three, and warns at startup about one shorter than 32 characters.

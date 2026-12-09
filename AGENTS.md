@@ -587,7 +587,10 @@ value published with the template in any of the three; a value of the installati
 shorter than 32 characters is a startup warning, never a failure. Never add a fallback such as
 `?? 'secret'`; a new secret gets a rule in `secrets.ts`. `pnpm prisma:deploy` runs the same check
 first (`scripts/secrets-preflight.ts`), so a refused configuration stops a deploy before its
-migrations. To change the 2FA key (or `JWT_SECRET` where no 2FA key is set), set
+migrations; that preflight always enforces, and is skipped only where `NODE_ENV` is `development`
+or `test` and no hosting-platform variable (`RAILWAY_*`, `HOSTING_SIGNALS` in the script) is set.
+In `.env.example`, `TWO_FACTOR_ENCRYPTION_KEY` stays a commented-out line: set but empty is not
+the same as unset. To change the 2FA key (or `JWT_SECRET` where no 2FA key is set), set
 `TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY` to the old value alongside the new one, deploy, run
 `pnpm auth:rotate-two-factor-key`, then remove it: the previous key only ever decrypts.
 
