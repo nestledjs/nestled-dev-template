@@ -56,9 +56,9 @@ import {
   generateQRCode,
   generateBackupCodes,
   encryptSecret,
-  decryptSecret,
   hashBackupCode,
 } from './twofa.helper'
+import { readTwoFactorSecret, storeUnderCurrentKey, twoFactorKeys } from './twofa-key-rotation'
 import { PlatformAccessControlService } from '../access-control'
 import { recordAuditLog } from '../../shared/audit-log'
 import {
@@ -2293,15 +2293,16 @@ export class AuthService {
     }
 
     // Decrypt and verify the code
-    const encryptionKey = this.config.get('twoFactor.encryptionKey')
-    const secret = decryptSecret(user.twoFactorSecret, encryptionKey)
+    const stored = readTwoFactorSecret(user.twoFactorSecret, twoFactorKeys(this.config))
+    if (!stored) throw new Error('The stored 2FA secret could not be decrypted')
     const window = this.config.get('twoFactor.window')
 
-    const isValid = verify2FACode(secret, code, window)
+    const isValid = verify2FACode(stored.secret, code, window)
 
     if (!isValid) {
       throw new BadRequestException('Invalid 2FA code')
     }
+    await storeUnderCurrentKey(this.data, user, stored)
 
     // Generate backup codes
     const backupCodes = generateBackupCodes(10)
@@ -2408,14 +2409,15 @@ export class AuthService {
       throw new BadRequestException('2FA is not enabled for this account')
     }
 
-    // Decrypt secret and verify code
-    const encryptionKey = this.config.get('twoFactor.encryptionKey')
-    const secret = decryptSecret(user.twoFactorSecret, encryptionKey)
+    // Decrypt secret and verify code. A secret no key reads (undefined) fails the authenticator
+    // check only: a backup code still works below.
+    const stored = readTwoFactorSecret(user.twoFactorSecret, twoFactorKeys(this.config))
     const window = this.config.get('twoFactor.window')
 
-    const isValid = verify2FACode(secret, code, window)
+    const isValid = stored !== undefined && verify2FACode(stored.secret, code, window)
 
     if (isValid) {
+      await storeUnderCurrentKey(this.data, user, stored)
       await this.recordTwoFactorVerification(userId, 'totp')
       return true
     }
@@ -2444,6 +2446,7 @@ export class AuthService {
     `
 
     if (affected === 1) {
+      await storeUnderCurrentKey(this.data, user, stored)
       Logger.log(`Backup code used for 2FA login by user ${userId}`)
       await this.recordTwoFactorVerification(userId, 'backup_code')
       return true

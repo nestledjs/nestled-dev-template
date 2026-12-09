@@ -8,6 +8,7 @@ import {
   secretsReport,
   secretsStartupWarnings,
   twoFactorEncryptionKey,
+  twoFactorPreviousEncryptionKeys,
 } from './secrets'
 import { validationSchema } from './validation'
 
@@ -70,6 +71,36 @@ describe('isPlaceholderSecret', () => {
       true,
     )
     expect(isPlaceholderSecret('JWT_SECRET', 'changeme')).toBe(true)
+  })
+
+  it.each([
+    'test-jwt-secret-for-ci-only-not-production',
+    'e2e-only-jwt-secret-not-for-any-real-deployment',
+    'db-update-local-schema-refresh-only-000000000000000000000000',
+    'db-update-disabled',
+  ])('refuses %s, which the template’s own CI and tooling run with', value => {
+    expect(isPlaceholderSecret('JWT_SECRET', value)).toBe(true)
+  })
+
+  it.each([
+    ['in double quotes', '"JWT_SECRET"'],
+    ['in single quotes, with white space', " 'change-this-in-production' "],
+    ['in backticks', '`secret`'],
+    ['quoted and padded twice over', '"  \'replace-with-a-real-secret\'  "'],
+    ['repeated to reach a length', 'secretsecretsecretsecretsecretsecret'],
+    ['repeated with separators', 'secret-secret-secret-secret-secret-secret'],
+    ['its own name repeated', 'JWT_SECRET JWT_SECRET JWT_SECRET JWT_SECRET'],
+    ['an example value repeated', 'change-this-in-production,change-this-in-production'],
+    ['written without its separators', 'jwtsecret'],
+  ])('refuses a placeholder %s', (_case, value) => {
+    expect(isPlaceholderSecret('JWT_SECRET', value)).toBe(true)
+  })
+
+  it('does not take a real secret for a placeholder because it is quoted or contains one', () => {
+    expect(isPlaceholderSecret('JWT_SECRET', `"${REAL}"`)).toBe(false)
+    expect(isPlaceholderSecret('JWT_SECRET', `secret-${REAL}`)).toBe(false)
+    expect(isPlaceholderSecret('JWT_SECRET', 'secretsecrets')).toBe(false)
+    expect(isPlaceholderSecret('JWT_SECRET', '""')).toBe(false)
   })
 
   it('accepts a value of the installation’s own, short or long', () => {
@@ -153,14 +184,52 @@ describe('secretsReport', () => {
     expect(report.warnings.join(' ')).not.toContain(short)
   })
 
-  it('only warns when the two secrets that used to be optional are not set', () => {
+  it('says nothing about an unset API_COOKIE_SECRET, and only warns about an unset 2FA key', () => {
     const report = secretsReport(production({ JWT_SECRET: REAL }))
 
     expect(report.errors).toEqual([])
     expect(report.warnings).toEqual([
-      expect.stringContaining('API_COOKIE_SECRET is not set'),
       expect.stringContaining('TWO_FACTOR_ENCRYPTION_KEY is not set'),
     ])
+    expect(
+      secretsReport(production({ JWT_SECRET: REAL, TWO_FACTOR_ENCRYPTION_KEY: OTHER })),
+    ).toEqual({ errors: [], warnings: [] })
+  })
+
+  it('still refuses a placeholder API_COOKIE_SECRET', () => {
+    expect(
+      secretsReport(production({ JWT_SECRET: REAL, API_COOKIE_SECRET: '"secret"' })).errors,
+    ).toEqual([expect.stringContaining('API_COOKIE_SECRET is still a placeholder')])
+  })
+
+  it.each(['', '   ', '\t'])(
+    'warns specifically about a blank TWO_FACTOR_ENCRYPTION_KEY (%j)',
+    blank => {
+      const report = secretsReport(
+        production({ JWT_SECRET: REAL, TWO_FACTOR_ENCRYPTION_KEY: blank }),
+      )
+
+      expect(report.errors).toEqual([])
+      expect(report.warnings).toEqual([
+        expect.stringContaining('TWO_FACTOR_ENCRYPTION_KEY is set but blank'),
+      ])
+    },
+  )
+
+  it('never refuses TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY, and reminds the operator to remove it', () => {
+    const report = secretsReport(
+      production({
+        JWT_SECRET: REAL,
+        TWO_FACTOR_ENCRYPTION_KEY: OTHER,
+        TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY: 'change-this-to-a-random-32-character-key',
+      }),
+    )
+
+    expect(report.errors).toEqual([])
+    expect(report.warnings).toEqual([
+      expect.stringContaining('TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY is set'),
+    ])
+    expect(report.warnings.join(' ')).not.toContain('change-this')
   })
 })
 
@@ -216,14 +285,19 @@ describe('secretsStartupWarnings', () => {
   it('carries the report’s warnings in production', () => {
     expect(secretsStartupWarnings(production({ JWT_SECRET: 'short-but-ours' }), false)).toEqual([
       expect.stringContaining('JWT_SECRET is shorter than 32 characters'),
-      expect.stringContaining('API_COOKIE_SECRET is not set'),
       expect.stringContaining('TWO_FACTOR_ENCRYPTION_KEY is not set'),
     ])
   })
 })
 
 describe('the secrets configuration() hands out', () => {
-  const NAMES = ['NODE_ENV', 'JWT_SECRET', 'API_COOKIE_SECRET', 'TWO_FACTOR_ENCRYPTION_KEY']
+  const NAMES = [
+    'NODE_ENV',
+    'JWT_SECRET',
+    'API_COOKIE_SECRET',
+    'TWO_FACTOR_ENCRYPTION_KEY',
+    'TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY',
+  ]
   const saved = Object.fromEntries(NAMES.map(name => [name, process.env[name]]))
   afterEach(() => {
     for (const [name, value] of Object.entries(saved)) {
@@ -253,6 +327,36 @@ describe('the secrets configuration() hands out', () => {
     }
     process.env['TWO_FACTOR_ENCRYPTION_KEY'] = OTHER
     expect(configuration().twoFactor.encryptionKey).toBe(OTHER)
+  })
+
+  it('keeps the previous key, and a blank key earlier releases encrypted with, for decryption only', () => {
+    expect(twoFactorPreviousEncryptionKeys({})).toEqual([])
+    expect(twoFactorPreviousEncryptionKeys({ TWO_FACTOR_ENCRYPTION_KEY: OTHER })).toEqual([])
+    expect(
+      twoFactorPreviousEncryptionKeys({
+        TWO_FACTOR_ENCRYPTION_KEY: OTHER,
+        TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY: 'change-this-to-a-random-32-character-key',
+      }),
+    ).toEqual(['change-this-to-a-random-32-character-key'])
+    // Set but blank: the value itself was the key, so it is handed out exactly as it was given.
+    expect(twoFactorPreviousEncryptionKeys({ TWO_FACTOR_ENCRYPTION_KEY: '' })).toEqual([''])
+    expect(twoFactorPreviousEncryptionKeys({ TWO_FACTOR_ENCRYPTION_KEY: '  ' })).toEqual(['  '])
+    expect(
+      twoFactorPreviousEncryptionKeys({
+        TWO_FACTOR_ENCRYPTION_KEY: ' ',
+        TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY: 'older',
+      }),
+    ).toEqual(['older', ' '])
+    expect(twoFactorPreviousEncryptionKeys({ TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY: '  ' })).toEqual(
+      [],
+    )
+
+    process.env['TWO_FACTOR_ENCRYPTION_KEY'] = OTHER
+    process.env['TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY'] = 'older'
+    expect(configuration().twoFactor).toMatchObject({
+      encryptionKey: OTHER,
+      previousEncryptionKeys: ['older'],
+    })
   })
 
   it('has no 2FA key at all, rather than a built-in one, when neither variable is set', () => {
