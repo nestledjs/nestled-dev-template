@@ -14,7 +14,6 @@ export class ChangeEmailInput {
   })
   @IsOptional()
   @IsString()
-  @MaxLength(128)
   currentPassword?: string | null
 
   @Field(() => String, {

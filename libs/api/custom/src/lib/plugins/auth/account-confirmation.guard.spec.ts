@@ -78,14 +78,25 @@ describe('AccountConfirmationGuard', () => {
     },
   )
 
-  it('drops values that are not strings or are oversized: guards run before validation', async () => {
+  it('drops values that are not strings, and an oversized code: guards run before validation', async () => {
     await request(
       { id: 'user-1' },
-      { confirmation: { currentPassword: 'x'.repeat(129), emailCode: { $ne: '' } } },
+      { confirmation: { currentPassword: { $ne: '' }, emailCode: '1'.repeat(17) } },
     )
 
     expect(confirmAccountAction).toHaveBeenCalledWith('user-1', {
       currentPassword: undefined,
+      emailCode: undefined,
+    })
+  })
+
+  it('passes on a password longer than registration allows: sign-in accepts it too', async () => {
+    const longPassword = 'x'.repeat(200)
+
+    await request({ id: 'user-1' }, { confirmation: { currentPassword: longPassword } })
+
+    expect(confirmAccountAction).toHaveBeenCalledWith('user-1', {
+      currentPassword: longPassword,
       emailCode: undefined,
     })
   })

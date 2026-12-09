@@ -6,12 +6,19 @@ import { AuthService } from './auth.service'
 /** The GraphQL argument a mutation under AccountConfirmationGuard declares. */
 export const ACCOUNT_CONFIRMATION_ARG = 'confirmation'
 
-const MAX_PASSWORD_LENGTH = 128
 const MAX_CODE_LENGTH = 16
 
 /** Guards run before the validation pipe, so the argument is read as untrusted input. */
 function boundedString(value: unknown, maxLength: number): string | undefined {
   return typeof value === 'string' && value.length <= maxLength ? value : undefined
+}
+
+/**
+ * No length limit on the password: sign-in sets none, and password change and reset can store one
+ * longer than registration allows, so a limit here would lock those accounts out of confirming.
+ */
+function passwordString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
 }
 
 /**
@@ -42,7 +49,7 @@ export class AccountConfirmationGuard implements CanActivate {
     const given = gql.getArgs<Record<string, unknown>>()[ACCOUNT_CONFIRMATION_ARG]
     const fields = given && typeof given === 'object' ? (given as Record<string, unknown>) : {}
     await this.moduleRef.get(AuthService, { strict: false }).confirmAccountAction(userId, {
-      currentPassword: boundedString(fields['currentPassword'], MAX_PASSWORD_LENGTH),
+      currentPassword: passwordString(fields['currentPassword']),
       emailCode: boundedString(fields['emailCode'], MAX_CODE_LENGTH),
     })
     return true
