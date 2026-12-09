@@ -34,4 +34,8 @@ RUN pnpm build:api
 RUN mkdir -p uploads && chown node:node uploads api-schema.graphql
 USER node
 
+# Listen on every interface of the container, or a published port reaches nothing (the API binds
+# to localhost when HOST is unset). Override with `docker run -e HOST=...`.
+ENV HOST=0.0.0.0
+
 CMD ["pnpm", "start:api"]

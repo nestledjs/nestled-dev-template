@@ -9,9 +9,17 @@ export interface StoredTwoFactorSecret {
   twoFactorSecret: string
 }
 
+export interface RotatedTwoFactorSecret extends StoredTwoFactorSecret {
+  /**
+   * What was stored when the plan was made. Write only where this is still the stored value, so a
+   * secret the running API changed in the meantime (a new enrollment) is never overwritten.
+   */
+  previous: string
+}
+
 export interface TwoFactorKeyRotationPlan {
   /** Rows to write: the same secret, encrypted with the new key. */
-  rotate: StoredTwoFactorSecret[]
+  rotate: RotatedTwoFactorSecret[]
   /** Ids whose secret the new key already reads: left as they are, so a second run is harmless. */
   alreadyCurrent: string[]
   /** Ids whose secret neither key reads: left as they are, for the operator to look at. */
@@ -45,7 +53,13 @@ export function planTwoFactorKeyRotation(
     }
     const secret = readable(user.twoFactorSecret, oldKey)
     if (secret === undefined) plan.unreadable.push(user.id)
-    else plan.rotate.push({ id: user.id, twoFactorSecret: encryptSecret(secret, newKey) })
+    else {
+      plan.rotate.push({
+        id: user.id,
+        twoFactorSecret: encryptSecret(secret, newKey),
+        previous: user.twoFactorSecret,
+      })
+    }
   }
   return plan
 }

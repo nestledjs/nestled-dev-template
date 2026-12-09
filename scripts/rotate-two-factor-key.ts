@@ -17,9 +17,20 @@
  *   TWO_FACTOR_OLD_ENCRYPTION_KEY=<old key> pnpm auth:rotate-two-factor-key --apply
  *
  * The old key is the old TWO_FACTOR_ENCRYPTION_KEY, or the old JWT_SECRET if that variable was not
- * set. Dry run by default: it counts and changes nothing. With --apply, deploy the API with the new
- * settings straight afterwards: until then the running API still holds the old key and refuses 2FA
- * sign-ins. Running it again is harmless; secrets the new key already reads are left alone.
+ * set. Dry run by default: it counts and changes nothing.
+ *
+ * Cutover, in this order:
+ *
+ *   1. Run it with --apply.
+ *   2. Deploy the API with the new settings straight away. Until it is live the running API still
+ *      holds the old key: it refuses 2FA sign-ins for the secrets just re-encrypted, and a user
+ *      who sets up 2FA in that window gets a secret stored under the old key.
+ *   3. Once the new release is live, run it with --apply AGAIN. It picks up the secrets the old
+ *      API stored in between; the ones already under the new key are left alone.
+ *
+ * A write happens only where the stored secret is still the one that was read, so a secret a user
+ * changed during the run is never overwritten; it is counted as skipped and the next run handles
+ * it. Running it any number of times is harmless.
  *
  * Runs against DATABASE_URL (DATABASE_SSL honored, as the API does). Prints user ids only, never a
  * key or a secret.
@@ -91,16 +102,25 @@ async function main(): Promise<void> {
       console.log('\nDry run: nothing changed. Run again with --apply.')
       return
     }
-    await db.$transaction(
+    // Only where the stored value is still the one this run read: the API may have replaced a
+    // secret (a new enrollment) since, and that one must survive.
+    const written = await db.$transaction(
       plan.rotate.map(user =>
-        db.user.update({
-          where: { id: user.id },
+        db.user.updateMany({
+          where: { id: user.id, twoFactorSecret: user.previous },
           data: { twoFactorSecret: user.twoFactorSecret },
         }),
       ),
     )
+    const rotated = written.filter(result => result.count === 1).length
+    const skipped = plan.rotate.length - rotated
+    console.log(`\nRe-encrypted ${rotated} secret(s).`)
+    if (skipped > 0) {
+      console.log(`${skipped} changed while this ran and were left as they are.`)
+    }
     console.log(
-      `\nRe-encrypted ${plan.rotate.length} secret(s). Deploy the API with the new settings now.`,
+      'Deploy the API with the new settings now, then run this again with --apply once it is ' +
+        'live: it picks up anything the old release stored in between.',
     )
   } finally {
     await db.$disconnect()
