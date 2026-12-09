@@ -6106,12 +6106,6 @@ export class CreateStoredFileInput {
   @Field(() => GraphQLISODateTime, { nullable: true })
   updatedAt?: Date
 
-  @Field(() => StorageProvider, { nullable: false })
-  provider!: StorageProvider
-
-  @Field({ nullable: false })
-  providerFileId!: string
-
   @Field({ nullable: true })
   folder?: string
 
@@ -6126,12 +6120,6 @@ export class CreateStoredFileInput {
 
   @Field(() => Int, { nullable: false })
   size!: number
-
-  @Field({ nullable: false })
-  url!: string
-
-  @Field({ nullable: true })
-  publicUrl?: string
 
   @Field(() => Int, { nullable: true })
   width?: number
@@ -6166,12 +6154,6 @@ export class UpdateStoredFileInput {
   @Field(() => GraphQLISODateTime, { nullable: true })
   updatedAt?: Date
 
-  @Field(() => StorageProvider, { nullable: true })
-  provider?: StorageProvider
-
-  @Field({ nullable: true })
-  providerFileId?: string
-
   @Field({ nullable: true })
   folder?: string
 
@@ -6186,12 +6168,6 @@ export class UpdateStoredFileInput {
 
   @Field(() => Int, { nullable: true })
   size?: number
-
-  @Field({ nullable: true })
-  url?: string
-
-  @Field({ nullable: true })
-  publicUrl?: string
 
   @Field(() => Int, { nullable: true })
   width?: number

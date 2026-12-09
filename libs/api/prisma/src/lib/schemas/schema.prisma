@@ -463,8 +463,12 @@ model StoredFile {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Storage info
+  // Storage info. Where a file lives is written only by the storage plugin's upload: a row that
+  // names another provider or key would point the plugin's delete and signed-URL paths at an
+  // object the row's owner never uploaded.
+  /// @crudReadOnly
   provider       StorageProvider
+  /// @crudReadOnly
   providerFileId String // Provider-specific ID/key
   folder         String?
 
@@ -475,7 +479,9 @@ model StoredFile {
   size         Int
 
   // URLs
+  /// @crudReadOnly
   url       String
+  /// @crudReadOnly
   publicUrl String?
 
   // Image metadata (if applicable)
