@@ -56,9 +56,9 @@ import {
   generateQRCode,
   generateBackupCodes,
   encryptSecret,
-  decryptSecret,
   hashBackupCode,
 } from './twofa.helper'
+import { readTwoFactorSecret, storeUnderCurrentKey, twoFactorKeys } from './twofa-key-rotation'
 import { PlatformAccessControlService } from '../access-control'
 import { recordAuditLog } from '../../shared/audit-log'
 import {
@@ -2596,11 +2596,11 @@ export class AuthService {
     // The authenticator code first: it is checked against the secret this caller was just shown
     // (setup2FA), so it proves nothing and guards nothing, and a typo here must not use up the
     // single-use mailed confirmation code checked next.
-    const encryptionKey = this.config.get('twoFactor.encryptionKey')
-    const secret = decryptSecret(user.twoFactorSecret, encryptionKey)
+    const stored = readTwoFactorSecret(user.twoFactorSecret, twoFactorKeys(this.config))
+    if (!stored) throw new Error('The stored 2FA secret could not be decrypted')
     const window = this.config.get('twoFactor.window')
 
-    const isValid = verify2FACode(secret, code, window)
+    const isValid = verify2FACode(stored.secret, code, window)
 
     if (!isValid) {
       throw new BadRequestException('Invalid 2FA code')
@@ -2609,6 +2609,7 @@ export class AuthService {
     // A session alone must not be able to enrol an authenticator: whoever enrols it owns the
     // account's second factor, and the owner is locked out.
     await this.assertAccountConfirmed(user, confirmation)
+    await storeUnderCurrentKey(this.data, user, stored)
 
     // Generate backup codes
     const backupCodes = generateBackupCodes(10)
@@ -2749,14 +2750,15 @@ export class AuthService {
           )
     }
 
-    // Decrypt secret and verify code
-    const encryptionKey = this.config.get('twoFactor.encryptionKey')
-    const secret = decryptSecret(user.twoFactorSecret, encryptionKey)
+    // Decrypt secret and verify code. A secret no key reads (undefined) fails the authenticator
+    // check only: a backup code still works below.
+    const stored = readTwoFactorSecret(user.twoFactorSecret, twoFactorKeys(this.config))
     const window = this.config.get('twoFactor.window')
 
-    const isValid = verify2FACode(secret, code, window)
+    const isValid = stored !== undefined && verify2FACode(stored.secret, code, window)
 
     if (isValid) {
+      await storeUnderCurrentKey(this.data, user, stored)
       await this.recordTwoFactorVerification(userId, 'totp')
       return true
     }
@@ -2785,6 +2787,7 @@ export class AuthService {
     `
 
     if (affected === 1) {
+      await storeUnderCurrentKey(this.data, user, stored)
       Logger.log(`Backup code used for 2FA login by user ${userId}`)
       await this.recordTwoFactorVerification(userId, 'backup_code')
       return true
