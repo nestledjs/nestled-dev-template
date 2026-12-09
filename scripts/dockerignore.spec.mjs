@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -20,19 +21,15 @@ describe('.dockerignore', () => {
     '**/.env',
     '**/.env.*',
     '.git',
-    'tmp',
-    '**/tmp',
+    '.dev/tmp',
     'node_modules',
     '**/node_modules',
-    'uploads',
-    'dist',
-    '.nx',
-    'coverage',
     '.nestled-local',
-    '*.pem',
-    '*.key',
-    '*.sqlite',
-    '*.dump',
+    '**/*.pem',
+    '**/*.key',
+    '**/*.p12',
+    '**/*.pfx',
+    '**/service-account.json',
   ]) {
     it(`keeps ${pattern} out of the build context`, () => {
       assert.ok(patterns.includes(pattern), `.dockerignore has no "${pattern}" entry`)
@@ -52,11 +49,44 @@ describe('.dockerignore', () => {
     )
   })
 
-  it('covers every data directory the dev compose file mounts', () => {
-    // ${NESTLED_DEV_DATA_DIR:-./tmp}/<service>, relative to .dev: `**/tmp` in the context.
+  it('covers the data directory the dev compose file mounts', () => {
+    // ${NESTLED_DEV_DATA_DIR:-./tmp}/<service>, relative to .dev: `.dev/tmp` in the context.
     const mounts = read('.dev/docker-compose.yml').match(/\$\{NESTLED_DEV_DATA_DIR:-([^}]+)\}/g)
     assert.ok(mounts && mounts.length > 0)
     for (const mount of mounts) assert.equal(mount, '${NESTLED_DEV_DATA_DIR:-./tmp}')
+  })
+
+  // Railway's builder (Railpack) honours this file for the api and web builds, so a pattern that
+  // matches a file the app needs removes it from production.
+  it('has no broad pattern that could remove source, build input or runtime data', () => {
+    for (const broad of [
+      'tmp',
+      '**/tmp',
+      'uploads',
+      '**/uploads',
+      'dist',
+      'coverage',
+      '*.db',
+      '**/*.db',
+      '*.dump',
+      '*.sql.gz',
+      '*.log',
+      '*.json',
+    ]) {
+      assert.ok(!patterns.includes(broad), `.dockerignore must not carry the broad "${broad}"`)
+    }
+  })
+
+  it('matches no tracked file', () => {
+    // git reads the file with .gitignore rules, close enough to Docker's for these patterns.
+    const matched = execFileSync(
+      'git',
+      ['ls-files', '--cached', '--ignored', '--exclude-from=.dockerignore'],
+      { cwd: root, encoding: 'utf8' },
+    )
+      .split('\n')
+      .filter(Boolean)
+    assert.deepEqual(matched, [], `.dockerignore would remove tracked files: ${matched.join(', ')}`)
   })
 })
 

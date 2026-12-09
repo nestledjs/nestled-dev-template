@@ -585,12 +585,21 @@ generated CRUD root fields.
 else (a production build always counts) startup stops on a missing `JWT_SECRET` or on a placeholder
 value published with the template in any of the three; a value of the installation's own that is
 shorter than 32 characters is a startup warning, never a failure. Never add a fallback such as
-`?? 'secret'`; a new secret gets a rule in `secrets.ts`.
+`?? 'secret'`; a new secret gets a rule in `secrets.ts`. `pnpm prisma:deploy` runs the same check
+first (`scripts/secrets-preflight.ts`), so a refused configuration stops a deploy before its
+migrations. To change the 2FA key (or `JWT_SECRET` where no 2FA key is set), set
+`TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY` to the old value alongside the new one, deploy, run
+`pnpm auth:rotate-two-factor-key`, then remove it: the previous key only ever decrypts.
+
+**`.dockerignore` is read by Railway's builds too** (Railpack), not only by `docker build`. Keep
+it to secrets and local-only paths; `git ls-files -ci --exclude-from=.dockerignore` must print
+nothing (`scripts/dockerignore.spec.mjs`).
 
 ## Production Migrations
 
 Committed migrations reach production on their own. The `api` service's Railway pre-deploy
-command is `pnpm prisma:deploy` (`prisma migrate deploy`), which runs between build and start —
+command is `pnpm prisma:deploy` (the secrets preflight, `pnpm secrets:preflight`, then
+`prisma migrate deploy`), which runs between build and start —
 in the built image, with the service's runtime variables, before the new container serves
 traffic. A failing migration aborts the deploy and the previous version keeps running. The `api`
 service also carries a Railway health check on `/api/uptime` (300s) so a container that fails to

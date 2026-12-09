@@ -1,7 +1,7 @@
 import { defaultOrigin, normalizeApiOrigin } from './api-url'
 import { cookieDomainFromSetting } from './cookie-domain'
 import { sessionCookieName } from './cookie-name'
-import { cookieSecret, twoFactorEncryptionKey } from './secrets'
+import { cookieSecret, twoFactorEncryptionKey, twoFactorPreviousEncryptionKeys } from './secrets'
 
 // Treat unset OR `.env.example` placeholder values (e.g. `your-google-client-id`) as "not
 // configured", so a plain `cp .env.example .env` does not falsely report OAuth as enabled. Trim
@@ -240,6 +240,9 @@ export const configuration = () => ({
     // Encryption key for stored 2FA secrets: TWO_FACTOR_ENCRYPTION_KEY, or JWT_SECRET when that is
     // empty (secrets.ts). Never a built-in value.
     encryptionKey: twoFactorEncryptionKey(),
+    // Decrypt-only keys for secrets the current key cannot read while a key change is rolled out
+    // (TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY; secrets.ts). Never used to encrypt.
+    previousEncryptionKeys: twoFactorPreviousEncryptionKeys(),
   },
   oauth: {
     google: {

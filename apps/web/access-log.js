@@ -10,6 +10,7 @@ export const REDACTED = '[redacted]'
 
 // Parameters whose value is a credential on some route of the web app or of an OAuth flow.
 const SECRET_PARAMETERS = new Set([
+  'assertion',
   'code',
   'key',
   'nonce',
@@ -21,63 +22,82 @@ const SECRET_PARAMETERS = new Set([
   'ticket',
 ])
 
-// ...and any name that says so itself: token, access_token, id_token, client_secret, password,
-// signature, code_verifier, code_challenge, otp.
-const SECRET_NAME = /token|secret|passw|signature|code_|otp/i
+// ...and any name that says so itself: token, access_token, client_secret, password, signature,
+// code_verifier, code_challenge, otp, api_key, jwt, auth, authorization, session, assertion,
+// SAMLResponse.
+const SECRET_NAME = /token|secret|passw|signature|code_|otp|key$|jwt|auth|session|assertion|saml/i
 
 // A URL inside a parameter (`return_url=/accept-invitation?token=...`) is read this deep; past
 // that the whole value is replaced.
 const MAX_DEPTH = 3
 
-/** @param {string} text */
-function decode(text) {
-  try {
-    return decodeURIComponent(text.replaceAll('+', ' '))
-  } catch {
-    return text
+// A value encoded more often than this (a URL in a URL in a URL...) is replaced whole.
+const MAX_DECODES = 4
+
+/**
+ * The value with every layer of percent-encoding removed, so a nested URL that was encoded twice
+ * (`return_url=%252Fx%253Ftoken%253D...`) is read like one encoded once. Undefined when it cannot
+ * be decoded, or is encoded deeper than MAX_DECODES: what cannot be read is not printed.
+ */
+function fullyDecoded(text) {
+  let value = text
+  for (let pass = 0; pass <= MAX_DECODES; pass++) {
+    let next
+    try {
+      next = decodeURIComponent(value.replaceAll('+', ' '))
+    } catch {
+      return undefined
+    }
+    if (next === value) return value
+    value = next
   }
+  return undefined
 }
 
-/** @param {string} name */
 function isSecretParameter(name) {
   const lowered = name.toLowerCase()
   return SECRET_PARAMETERS.has(lowered) || SECRET_NAME.test(lowered)
 }
 
-/**
- * @param {string} pair one `name=value` of a query string, still encoded
- * @param {number} depth
- */
+// What a decoded value is read as: a URL (it has a query or a fragment), a bare query string
+// (`token=...&x=1`), or plain text, which is returned as it is.
+function redactNested(value, depth) {
+  if (value.includes('?') || value.includes('#')) return redact(value, depth)
+  if (value.includes('=')) return redactQuery(value, depth)
+  return value
+}
+
 function redactPair(pair, depth) {
   const equals = pair.indexOf('=')
   if (equals === -1) return pair
   const rawName = pair.slice(0, equals)
   const rawValue = pair.slice(equals + 1)
   if (rawValue.length === 0) return pair
-  if (isSecretParameter(decode(rawName))) return `${rawName}=${REDACTED}`
+  const name = fullyDecoded(rawName)
+  if (name === undefined || isSecretParameter(name)) return `${rawName}=${REDACTED}`
 
-  // A URL carried as a value: redact its own query, and keep the rest readable.
-  const value = decode(rawValue)
-  if (!value.includes('?')) return pair
+  const value = fullyDecoded(rawValue)
+  if (value === undefined) return `${rawName}=${REDACTED}`
+  if (!/[?#=]/.test(value)) return pair
   if (depth >= MAX_DEPTH) return `${rawName}=${REDACTED}`
-  const inner = redact(value, depth + 1)
+  const inner = redactNested(value, depth + 1)
   return inner === value ? pair : `${rawName}=${encodeURIComponent(inner)}`
 }
 
-/**
- * @param {string} url
- * @param {number} depth
- */
-function redact(url, depth) {
-  const queryStart = url.indexOf('?')
-  if (queryStart === -1) return url
-  const hashStart = url.indexOf('#', queryStart)
-  const query = url.slice(queryStart + 1, hashStart === -1 ? undefined : hashStart)
-  // A fragment is never sent to a server; one that shows up here is dropped, not printed.
-  return `${url.slice(0, queryStart)}?${query
+function redactQuery(query, depth) {
+  return query
     .split('&')
     .map(pair => redactPair(pair, depth))
-    .join('&')}`
+    .join('&')
+}
+
+function redact(url, depth) {
+  // A fragment is never sent to a server; one that shows up here is dropped, not printed.
+  const hashStart = url.indexOf('#')
+  const beforeHash = hashStart === -1 ? url : url.slice(0, hashStart)
+  const queryStart = beforeHash.indexOf('?')
+  if (queryStart === -1) return beforeHash
+  return `${beforeHash.slice(0, queryStart)}?${redactQuery(beforeHash.slice(queryStart + 1), depth)}`
 }
 
 /**
@@ -92,11 +112,18 @@ export function redactUrl(url) {
 }
 
 /**
- * Make every morgan format print the redacted URL: morgan's own `:url` token, which `dev`, `tiny`
- * and the other built-in formats use, is replaced. Call it before `morgan(format)`.
+ * The access-log middleware: morgan with the given format, printing the redacted URL. Morgan's own
+ * `:url` token, which `dev`, `tiny` and the other built-in formats use, is replaced first, so no
+ * format can print the raw one. server.js builds its logger with this and never calls morgan
+ * itself.
  *
- * @param {{ token: (name: string, callback: (req: { originalUrl?: string, url?: string }) => string) => unknown }} morgan
+ * @template T
+ * @param {{ token: (name: string, callback: (req: { originalUrl?: string, url?: string }) => string) => unknown } & ((format: string, options?: object) => T)} morgan
+ * @param {string} format
+ * @param {object} [options]
+ * @returns {T}
  */
-export function redactAccessLogUrls(morgan) {
+export function accessLog(morgan, format, options) {
   morgan.token('url', req => redactUrl(req.originalUrl || req.url))
+  return morgan(format, options)
 }

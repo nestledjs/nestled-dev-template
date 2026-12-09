@@ -21,9 +21,11 @@ COPY package.json pnpm-lock.yaml ./
 
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
-# The build context is filtered by the root .dockerignore: no .env, no .git, no local database
-# data (.dev/tmp), no node_modules. Do not copy from outside that filter, and pass secrets at run
-# time (`docker run -e ...`), never with ARG or ENV here: both stay readable in the image.
+# The build context is filtered by the root .dockerignore: no .env, no key files, no .git, no local
+# database data (.dev/tmp), no node_modules. It does not filter everything that is gitignored
+# (Railway's builds read the same file, so it stays narrow): build from a clean checkout, or check
+# what an untracked folder such as ./uploads holds first. Pass secrets at run time
+# (`docker run -e ...`), never with ARG or ENV here: both stay readable in the image.
 COPY . .
 
 # The API. (`pnpm build` and `pnpm start` do not exist: the scripts are per app.)

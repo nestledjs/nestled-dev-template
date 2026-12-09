@@ -65,8 +65,49 @@ describe('redactUrl', () => {
     }
   })
 
+  it.each([
+    'api_key',
+    'apikey',
+    'key',
+    'jwt',
+    'auth',
+    'authorization',
+    'session',
+    'sessionid',
+    'assertion',
+    'client_assertion',
+    'SAMLResponse',
+    'SAMLRequest',
+  ])('redacts a parameter named %s', name => {
+    expect(redactUrl(`/x?${name}=${SECRET}&page=2`)).toBe(`/x?${name}=[redacted]&page=2`)
+  })
+
+  it('redacts a secret inside a nested URL that was encoded twice', () => {
+    const twice = encodeURIComponent(encodeURIComponent(`/accept-invitation?token=${SECRET}`))
+
+    expect(redactUrl(`/login?return_url=${twice}`)).toBe(
+      `/login?return_url=${encodeURIComponent('/accept-invitation?token=[redacted]')}`,
+    )
+  })
+
+  it('redacts a secret in a bare query string or a fragment carried as a parameter', () => {
+    expect(redactUrl(`/login?next=${encodeURIComponent(`token=${SECRET}&x=1`)}`)).toBe(
+      `/login?next=${encodeURIComponent('token=[redacted]&x=1')}`,
+    )
+    expect(redactUrl(`/login?next=${encodeURIComponent(`/app#access_token=${SECRET}`)}`)).toBe(
+      `/login?next=${encodeURIComponent('/app')}`,
+    )
+  })
+
+  it('redacts the whole value when it cannot be decoded: what cannot be read is not printed', () => {
+    expect(redactUrl(`/login?return_url=%2Fx%3Ftoken%3D${SECRET}%E0%A4%A&y=%zz&ok=1`)).toBe(
+      '/login?return_url=[redacted]&y=[redacted]&ok=1',
+    )
+    expect(redactUrl(`/login?%E0%A4%A=${SECRET}`)).toBe('/login?%E0%A4%A=[redacted]')
+  })
+
   it('copes with a malformed escape, an empty secret, a fragment and a missing URL', () => {
-    expect(redactUrl('/x?token=%E0%A4%A&y=%zz')).toBe('/x?token=[redacted]&y=%zz')
+    expect(redactUrl('/x?token=%E0%A4%A&y=%zz')).toBe('/x?token=[redacted]&y=[redacted]')
     expect(redactUrl('/x?token=')).toBe('/x?token=')
     expect(redactUrl(`/x?a=1#access_token=${SECRET}`)).toBe('/x?a=1')
     expect(redactUrl(undefined)).toBe('')
