@@ -1,4 +1,4 @@
-import { Parent, ResolveField, Resolver } from '@nestjs/graphql'
+import { Context, Parent, ResolveField, Resolver } from '@nestjs/graphql'
 import { User } from '@nestled-template/api/core/models'
 import {
   Authenticated,
@@ -6,6 +6,7 @@ import {
   InheritedParentAuthorization,
   Public,
 } from '@nestled-template/api/utils'
+import type { NestContextType } from '@nestled-template/api/utils'
 import { UseGuards } from '@nestjs/common'
 import { AuthService } from './auth.service'
 
@@ -32,6 +33,25 @@ export class UserExtensionResolver {
   emailVerificationPending(@Parent() user: User & { isEmulating?: boolean }): boolean | null {
     if (user.accountVerifiedAt === undefined && !user.isEmulating) return null
     return this.auth.emailVerificationRefusal(user) !== null
+  }
+
+  /**
+   * Whether the signed-in account has a password, so its settings pages know how a sensitive
+   * change is confirmed: with the password, or (an account that signs in through a provider only)
+   * with a code mailed to its address. Answered for the caller's own account only, and only from a
+   * row that carries the credential column; null for anyone else's and in the sign-in response.
+   * Never the hash.
+   */
+  @ResolveField(() => Boolean, { nullable: true })
+  @Public()
+  @InheritedParentAuthorization()
+  hasPassword(
+    @Parent() user: User & { password?: string | null },
+    @Context() context: NestContextType,
+  ): boolean | null {
+    const callerId = context?.req?.user?.id
+    if (!callerId || callerId !== user.id || !('password' in user)) return null
+    return typeof user.password === 'string' && user.password.length > 0
   }
 
   /**

@@ -32,6 +32,13 @@ export type AcceptInvitationInput = {
   token: Scalars['String']['input']
 }
 
+export type AccountConfirmationInput = {
+  /** The current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
+}
+
 export type AddOrganizationMemberInput = {
   organizationId: Scalars['String']['input']
   roleId: Scalars['String']['input']
@@ -275,6 +282,7 @@ export type AdminUserDetails = {
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
+  hasPassword?: Maybe<Scalars['Boolean']['output']>
   id: Scalars['String']['output']
   images?: Maybe<Array<StoredFile>>
   invitesSent?: Maybe<Array<Invite>>
@@ -445,6 +453,10 @@ export type CancelInvitationInput = {
 }
 
 export type ChangeEmailInput = {
+  /** The current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
   newEmail: Scalars['String']['input']
 }
 
@@ -906,7 +918,10 @@ export type DeleteOrganizationRoleInput = {
 }
 
 export type Disable2FaInput = {
-  password: Scalars['String']['input']
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
+  /** The current password. Required for an account that has one. */
+  password?: InputMaybe<Scalars['String']['input']>
 }
 
 export type Email = {
@@ -1858,6 +1873,7 @@ export type Mutation = {
   removeOrganizationLogo: Scalars['Boolean']['output']
   removeOrganizationMember: Scalars['Boolean']['output']
   removeUserAvatar: Scalars['Boolean']['output']
+  requestAccountConfirmationCode: Scalars['Boolean']['output']
   resendMyVerificationEmail: Scalars['Boolean']['output']
   resendOrganizationInvitation: Scalars['Boolean']['output']
   resendVerificationEmail: Scalars['Boolean']['output']
@@ -1925,6 +1941,7 @@ export type MutationAcceptOrganizationInvitationArgs = {
 }
 
 export type MutationAddOrganizationMemberArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: AddOrganizationMemberInput
 }
 
@@ -2011,6 +2028,7 @@ export type MutationCreateOrganizationArgs = {
 }
 
 export type MutationCreateOrganizationInvitationArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: CreateInvitationInput
 }
 
@@ -2154,6 +2172,10 @@ export type MutationDeleteUserArgs = {
   userId: Scalars['String']['input']
 }
 
+export type MutationDeleteUserAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
+}
+
 export type MutationDeleteUserPreferenceArgs = {
   userPreferenceId: Scalars['String']['input']
 }
@@ -2175,6 +2197,7 @@ export type MutationForgotPasswordArgs = {
 }
 
 export type MutationGenerateApiTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: GenerateApiTokenInput
 }
 
@@ -2187,6 +2210,7 @@ export type MutationKeepAccountArgs = {
 }
 
 export type MutationLinkOAuthAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: LinkOAuthInput
 }
 
@@ -2195,6 +2219,7 @@ export type MutationLoginArgs = {
 }
 
 export type MutationMintAdminDataTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: MintAdminDataTokenInput
 }
 
@@ -2215,6 +2240,7 @@ export type MutationRemoveOrganizationMemberArgs = {
 }
 
 export type MutationResendOrganizationInvitationArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: ResendInvitationInput
 }
 
@@ -2236,6 +2262,7 @@ export type MutationRevokePlatformAccessRoleArgs = {
 }
 
 export type MutationRotateApiTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: RotateApiTokenInput
 }
 
@@ -2265,10 +2292,12 @@ export type MutationSyncStripeSubscriptionArgs = {
 }
 
 export type MutationTransferOrganizationOwnershipArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: TransferOwnershipInput
 }
 
 export type MutationUnlinkOAuthAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: UnlinkOAuthInput
 }
 
@@ -2331,6 +2360,7 @@ export type MutationUpdateOrganizationMemberArgs = {
 }
 
 export type MutationUpdateOrganizationMemberRoleArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: UpdateMemberRoleInput
 }
 
@@ -4593,6 +4623,7 @@ export type User = {
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
+  hasPassword?: Maybe<Scalars['Boolean']['output']>
   id: Scalars['String']['output']
   images?: Maybe<Array<StoredFile>>
   invitesSent?: Maybe<Array<Invite>>
@@ -4897,6 +4928,10 @@ export type UserUpdateOrganizationInput = {
 
 export type Verify2FaInput = {
   code: Scalars['String']['input']
+  /** enable2FA: the current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** enable2FA: the code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
 }
 
 export type VerifyEmailCodeInput = {
@@ -8917,6 +8952,7 @@ export type GeneratedApiTokenFragment = {
 
 export type GenerateApiTokenMutationVariables = Exact<{
   input: GenerateApiTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type GenerateApiTokenMutation = {
@@ -8942,6 +8978,7 @@ export type GenerateApiTokenMutation = {
 
 export type RotateApiTokenMutationVariables = Exact<{
   input: RotateApiTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type RotateApiTokenMutation = {
@@ -8988,6 +9025,7 @@ export type RevokeApiTokenMutation = {
 
 export type MintAdminDataTokenMutationVariables = Exact<{
   input: MintAdminDataTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type MintAdminDataTokenMutation = {
@@ -9084,12 +9122,15 @@ export type ExportUserDataQuery = {
   }
 }
 
-export type DeleteUserAccountMutationVariables = Exact<{ [key: string]: never }>
+export type DeleteUserAccountMutationVariables = Exact<{
+  confirmation?: InputMaybe<AccountConfirmationInput>
+}>
 
 export type DeleteUserAccountMutation = { __typename?: 'Mutation'; deleteUserAccount: boolean }
 
 export type TransferOrganizationOwnershipMutationVariables = Exact<{
   input: TransferOwnershipInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type TransferOrganizationOwnershipMutation = {
@@ -9115,6 +9156,7 @@ export type UserTokenDetailsFragment = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9167,6 +9209,7 @@ export type AuthUserDetailsFragment = {
   emailValidated: boolean
   emailVerificationPending?: boolean | null
   twoFactorEnabled: boolean
+  hasPassword?: boolean | null
   createdAt: any
   updatedAt: any
   isEmulating?: boolean | null
@@ -9231,6 +9274,7 @@ export type LoginMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9297,6 +9341,7 @@ export type RegisterMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9363,6 +9408,7 @@ export type RegisterWithInvitationMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9432,6 +9478,7 @@ export type ResetPasswordMutation = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9490,6 +9537,7 @@ export type VerifyEmailMutation = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9571,6 +9619,7 @@ export type VerifyMyEmailCodeMutation = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9642,6 +9691,7 @@ export type EmulateUserMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9706,6 +9756,7 @@ export type EndEmulationMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9754,6 +9805,13 @@ export type ChangeEmailMutationVariables = Exact<{
 
 export type ChangeEmailMutation = { __typename?: 'Mutation'; changeEmail: boolean }
 
+export type RequestAccountConfirmationCodeMutationVariables = Exact<{ [key: string]: never }>
+
+export type RequestAccountConfirmationCodeMutation = {
+  __typename?: 'Mutation'
+  requestAccountConfirmationCode: boolean
+}
+
 export type VerifyEmailChangeMutationVariables = Exact<{
   token: Scalars['String']['input']
 }>
@@ -9771,6 +9829,7 @@ export type VerifyEmailChangeMutation = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9820,12 +9879,14 @@ export type ChangePasswordMutation = { __typename?: 'Mutation'; changePassword: 
 
 export type LinkOAuthAccountMutationVariables = Exact<{
   input: LinkOAuthInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type LinkOAuthAccountMutation = { __typename?: 'Mutation'; linkOAuthAccount: boolean }
 
 export type UnlinkOAuthAccountMutationVariables = Exact<{
   input: UnlinkOAuthInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type UnlinkOAuthAccountMutation = { __typename?: 'Mutation'; unlinkOAuthAccount: boolean }
@@ -9858,6 +9919,7 @@ export type MeQuery = {
     emailValidated: boolean
     emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -10007,6 +10069,7 @@ export type Complete2FaLoginMutation = {
       emailValidated: boolean
       emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -10388,6 +10451,7 @@ export type UserUpdateOrganizationMutation = {
 
 export type CreateOrganizationInvitationMutationVariables = Exact<{
   input: CreateInvitationInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type CreateOrganizationInvitationMutation = {
@@ -10397,6 +10461,7 @@ export type CreateOrganizationInvitationMutation = {
 
 export type ResendOrganizationInvitationMutationVariables = Exact<{
   input: ResendInvitationInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type ResendOrganizationInvitationMutation = {
@@ -10489,6 +10554,7 @@ export type RejectOrganizationInvitationMutation = {
 
 export type AddOrganizationMemberMutationVariables = Exact<{
   input: AddOrganizationMemberInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type AddOrganizationMemberMutation = {
@@ -10507,6 +10573,7 @@ export type RemoveOrganizationMemberMutation = {
 
 export type UpdateOrganizationMemberRoleMutationVariables = Exact<{
   input: UpdateMemberRoleInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type UpdateOrganizationMemberRoleMutation = {
@@ -13291,6 +13358,7 @@ export const AuthUserDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -13402,6 +13470,7 @@ export const UserTokenDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -26081,6 +26150,11 @@ export const GenerateApiToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'GenerateApiTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26093,6 +26167,11 @@ export const GenerateApiToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -26173,6 +26252,11 @@ export const RotateApiToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'RotateApiTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26185,6 +26269,11 @@ export const RotateApiToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -26336,6 +26425,11 @@ export const MintAdminDataToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'MintAdminDataTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26348,6 +26442,11 @@ export const MintAdminDataToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -26624,9 +26723,28 @@ export const DeleteUserAccount = {
       kind: 'OperationDefinition',
       operation: 'mutation',
       name: { kind: 'Name', value: 'DeleteUserAccount' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
+      ],
       selectionSet: {
         kind: 'SelectionSet',
-        selections: [{ kind: 'Field', name: { kind: 'Name', value: 'deleteUserAccount' } }],
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'deleteUserAccount' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+              },
+            ],
+          },
+        ],
       },
     },
   ],
@@ -26647,6 +26765,11 @@ export const TransferOrganizationOwnership = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'TransferOwnershipInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26659,6 +26782,11 @@ export const TransferOrganizationOwnership = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -26751,6 +26879,7 @@ export const Login = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -26899,6 +27028,7 @@ export const Register = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27050,6 +27180,7 @@ export const RegisterWithInvitation = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27226,6 +27357,7 @@ export const ResetPassword = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27349,6 +27481,7 @@ export const VerifyEmail = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27574,6 +27707,7 @@ export const VerifyMyEmailCode = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27758,6 +27892,7 @@ export const EmulateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27889,6 +28024,7 @@ export const EndEmulation = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27992,6 +28128,25 @@ export const ChangeEmail = {
     },
   ],
 } as unknown as DocumentNode<ChangeEmailMutation, ChangeEmailMutationVariables>
+export const RequestAccountConfirmationCode = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'RequestAccountConfirmationCode' },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'requestAccountConfirmationCode' } },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<
+  RequestAccountConfirmationCodeMutation,
+  RequestAccountConfirmationCodeMutationVariables
+>
 export const VerifyEmailChange = {
   kind: 'Document',
   definitions: [
@@ -28048,6 +28203,7 @@ export const VerifyEmailChange = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -28167,6 +28323,11 @@ export const LinkOAuthAccount = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'LinkOAuthInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -28179,6 +28340,11 @@ export const LinkOAuthAccount = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -28203,6 +28369,11 @@ export const UnlinkOAuthAccount = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'UnlinkOAuthInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -28215,6 +28386,11 @@ export const UnlinkOAuthAccount = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -28312,6 +28488,7 @@ export const Me = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -28714,6 +28891,7 @@ export const Complete2FaLogin = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -29344,6 +29522,11 @@ export const CreateOrganizationInvitation = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'CreateInvitationInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29356,6 +29539,11 @@ export const CreateOrganizationInvitation = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29383,6 +29571,11 @@ export const ResendOrganizationInvitation = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'ResendInvitationInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29395,6 +29588,11 @@ export const ResendOrganizationInvitation = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29665,6 +29863,11 @@ export const AddOrganizationMember = {
             },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29677,6 +29880,11 @@ export const AddOrganizationMember = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29743,6 +29951,11 @@ export const UpdateOrganizationMemberRole = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'UpdateMemberRoleInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29755,6 +29968,11 @@ export const UpdateOrganizationMemberRole = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },

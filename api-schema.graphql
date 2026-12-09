@@ -6,6 +6,16 @@ input AcceptInvitationInput {
   token: String!
 }
 
+input AccountConfirmationInput {
+  """The current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
+}
+
 input AddOrganizationMemberInput {
   organizationId: String!
   roleId: String!
@@ -238,6 +248,7 @@ type AdminUserDetails {
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
+  hasPassword: Boolean
   id: String!
   images: [StoredFile!]
   invitesSent: [Invite!]
@@ -406,6 +417,13 @@ input CancelInvitationInput {
 }
 
 input ChangeEmailInput {
+  """The current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
   newEmail: String!
 }
 
@@ -873,7 +891,13 @@ input DeleteOrganizationRoleInput {
 }
 
 input Disable2FAInput {
-  password: String!
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
+
+  """The current password. Required for an account that has one."""
+  password: String
 }
 
 type Email {
@@ -1746,7 +1770,7 @@ input MintAdminDataTokenInput {
 
 type Mutation {
   acceptOrganizationInvitation(input: AcceptInvitationInput!): Organization!
-  addOrganizationMember(input: AddOrganizationMemberInput!): Boolean!
+  addOrganizationMember(confirmation: AccountConfirmationInput, input: AddOrganizationMemberInput!): Boolean!
   adminActivateUser(userId: String!): User!
   adminDeactivateUser(userId: String!): User!
   adminForcePasswordReset(userId: String!): User!
@@ -1772,7 +1796,7 @@ type Mutation {
   """
   Creates the invitation and mails its link. Returns the invitation id, never the token.
   """
-  createOrganizationInvitation(input: CreateInvitationInput!): String!
+  createOrganizationInvitation(confirmation: AccountConfirmationInput, input: CreateInvitationInput!): String!
   createOrganizationMember(input: CreateOrganizationMemberInput!): OrganizationMember
   createPermission(input: CreatePermissionInput!): Permission
   createPhoneNumber(input: CreatePhoneNumberInput!): PhoneNumber
@@ -1809,34 +1833,35 @@ type Mutation {
   deleteTeam(teamId: String!): Team
   deleteTeamMember(teamMemberId: String!): TeamMember
   deleteUser(userId: String!): User
-  deleteUserAccount: Boolean!
+  deleteUserAccount(confirmation: AccountConfirmationInput): Boolean!
   deleteUserPreference(userPreferenceId: String!): UserPreference
   disable2FA(input: Disable2FAInput!): Boolean!
   emulateUser(input: EmulateUserInput!): UserToken
   enable2FA(input: Verify2FAInput!): Enable2FAOutput!
   endEmulation: UserToken
   forgotPassword(input: ForgotPasswordInput!): Boolean
-  generateApiToken(input: GenerateApiTokenInput!): GenerateApiTokenOutput!
+  generateApiToken(confirmation: AccountConfirmationInput, input: GenerateApiTokenInput!): GenerateApiTokenOutput!
   invalidateAllSessions: Float!
   invalidateSession(sessionId: String!): Boolean!
   keepAccount(token: String!): Boolean!
-  linkOAuthAccount(input: LinkOAuthInput!): Boolean!
+  linkOAuthAccount(confirmation: AccountConfirmationInput, input: LinkOAuthInput!): Boolean!
   login(input: LoginInput!): UserToken
   logout: Boolean
-  mintAdminDataToken(input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
+  mintAdminDataToken(confirmation: AccountConfirmationInput, input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
   register(input: RegisterInput!): UserToken
   registerWithInvitation(input: RegisterWithInvitationInput!): UserToken
   rejectOrganizationInvitation(input: RejectInvitationInput!): Boolean!
   removeOrganizationLogo: Boolean!
   removeOrganizationMember(input: RemoveOrganizationMemberInput!): Boolean!
   removeUserAvatar: Boolean!
+  requestAccountConfirmationCode: Boolean!
   resendMyVerificationEmail: Boolean!
-  resendOrganizationInvitation(input: ResendInvitationInput!): Boolean!
+  resendOrganizationInvitation(confirmation: AccountConfirmationInput, input: ResendInvitationInput!): Boolean!
   resendVerificationEmail(captchaToken: String, email: String!): Boolean!
   resetPassword(input: ResetPasswordInput!): User
   revokeApiToken(tokenId: String!): ApiToken!
   revokePlatformAccessRole(input: PlatformAccessRoleAssignmentInput!): PlatformAccessRole!
-  rotateApiToken(input: RotateApiTokenInput!): GenerateApiTokenOutput!
+  rotateApiToken(confirmation: AccountConfirmationInput, input: RotateApiTokenInput!): GenerateApiTokenOutput!
   setup2FA: Setup2FAOutput!
   staffDeleteEmail(emailId: String!): Email
   staffUpdateEmail(emailId: String!, input: StaffUpdateEmailInput!): Email
@@ -1846,8 +1871,8 @@ type Mutation {
   syncStripeProduct(productId: String!): Boolean!
   syncStripeProducts: Boolean!
   syncStripeSubscription(subscriptionId: String!): Boolean!
-  transferOrganizationOwnership(input: TransferOwnershipInput!): Boolean!
-  unlinkOAuthAccount(input: UnlinkOAuthInput!): Boolean!
+  transferOrganizationOwnership(confirmation: AccountConfirmationInput, input: TransferOwnershipInput!): Boolean!
+  unlinkOAuthAccount(confirmation: AccountConfirmationInput, input: UnlinkOAuthInput!): Boolean!
   unlockAccount(userId: String!): User!
   updateAddress(addressId: String!, input: UpdateAddressInput!): Address
   updateAuditLog(auditLogId: String!, input: UpdateAuditLogInput!): AuditLog
@@ -1860,7 +1885,7 @@ type Mutation {
   updateOAuthAccount(input: UpdateOAuthAccountInput!, oAuthAccountId: String!): OAuthAccount
   updateOrganization(input: UpdateOrganizationInput!, organizationId: String!): Organization
   updateOrganizationMember(input: UpdateOrganizationMemberInput!, organizationMemberId: String!): OrganizationMember
-  updateOrganizationMemberRole(input: UpdateMemberRoleInput!): Boolean!
+  updateOrganizationMemberRole(confirmation: AccountConfirmationInput, input: UpdateMemberRoleInput!): Boolean!
   updatePermission(input: UpdatePermissionInput!, permissionId: String!): Permission
   updatePhoneNumber(input: UpdatePhoneNumberInput!, phoneNumberId: String!): PhoneNumber
   updatePlan(input: UpdatePlanInput!, planId: String!): Plan
@@ -3682,6 +3707,7 @@ type User {
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
+  hasPassword: Boolean
   id: String!
   images: [StoredFile!]
   invitesSent: [Invite!]
@@ -3991,6 +4017,14 @@ input UserUpdateOrganizationInput {
 
 input Verify2FAInput {
   code: String!
+
+  """enable2FA: the current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  enable2FA: the code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
 }
 
 input VerifyEmailCodeInput {

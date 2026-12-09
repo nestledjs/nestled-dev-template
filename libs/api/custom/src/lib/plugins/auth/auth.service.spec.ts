@@ -528,7 +528,7 @@ describe('AuthService', () => {
       expect(result).toMatchObject({ requires2FA: true, tempToken: 'temp-token' })
       expect(mockJwtService.sign).toHaveBeenCalledWith(
         expect.objectContaining({ userId: 'user-123', temp2FA: true, authGeneration: 2 }),
-        { expiresIn: '5m', audience: 'nestled:2fa-challenge' },
+        { expiresIn: 300, audience: 'nestled:2fa-challenge' },
       )
       expect(mockSessionService.createSession).not.toHaveBeenCalled()
     })
@@ -663,8 +663,8 @@ describe('AuthService', () => {
         token: null,
       })
       expect(mockJwtService.sign).toHaveBeenCalledWith(
-        { userId: 'user-123', temp2FA: true, remember: true },
-        { expiresIn: '5m', audience: 'nestled:2fa-challenge' },
+        { userId: 'user-123', temp2FA: true, remember: true, jti: expect.any(String) },
+        { expiresIn: 300, audience: 'nestled:2fa-challenge' },
       )
     })
     it('should lock account after 5 failed attempts', async () => {
@@ -767,9 +767,29 @@ describe('AuthService', () => {
 
       expect(token).toBe('temp-2fa-token')
       expect(mockJwtService.sign).toHaveBeenCalledWith(
-        { userId: 'user-123', temp2FA: true, remember: true, authGeneration: 3 },
-        { expiresIn: '5m', audience: 'nestled:2fa-challenge' },
+        {
+          userId: 'user-123',
+          temp2FA: true,
+          remember: true,
+          authGeneration: 3,
+          jti: expect.any(String),
+        },
+        { expiresIn: 300, audience: 'nestled:2fa-challenge' },
       )
+    })
+
+    it('gives every pending sign-in its own token, also two issued in the same second', () => {
+      // The attempts at the code are counted per token: two sign-ins must never share one.
+      mockJwtService.sign.mockReturnValue('temp-2fa-token')
+
+      service.createTemp2FAToken({ id: 'user-123', authGeneration: 0 })
+      service.createTemp2FAToken({ id: 'user-123', authGeneration: 0 })
+
+      const [first, second] = mockJwtService.sign.mock.calls.map(
+        call => (call[0] as { jti: string }).jti,
+      )
+      expect(first).toMatch(/^[0-9a-f-]{36}$/)
+      expect(second).not.toBe(first)
     })
 
     it('defaults remember to false when not supplied', () => {
@@ -779,8 +799,14 @@ describe('AuthService', () => {
       service.createTemp2FAToken({ id: 'user-123', authGeneration: 0 })
 
       expect(mockJwtService.sign).toHaveBeenCalledWith(
-        { userId: 'user-123', temp2FA: true, remember: false, authGeneration: 0 },
-        { expiresIn: '5m', audience: 'nestled:2fa-challenge' },
+        {
+          userId: 'user-123',
+          temp2FA: true,
+          remember: false,
+          authGeneration: 0,
+          jti: expect.any(String),
+        },
+        { expiresIn: 300, audience: 'nestled:2fa-challenge' },
       )
     })
   })
@@ -1891,8 +1917,10 @@ describe('AuthService', () => {
       const mockUser = {
         id: userId,
         firstName: 'Test',
+        password: 'hashedPassword',
         emails: [{ email: 'old@example.com', primary: true }],
       }
+      ;(validatePassword as jest.Mock).mockReturnValue(true)
       ;(require('./auth.helper').generateToken as jest.Mock).mockReturnValue('email-verify-token')
       ;(require('./auth.helper').generateExpireDate as jest.Mock).mockReturnValue(new Date())
       mockData.user.findUnique.mockResolvedValue(mockUser as any)
@@ -1903,13 +1931,15 @@ describe('AuthService', () => {
         verified: false,
         verifyToken: 'email-verify-token',
       } as any)
-      mockData.user.update.mockResolvedValue(mockUser as any)
-      const result = await service.changeEmail(userId, newEmail, {} as any)
+      const result = await service.changeEmail(userId, newEmail, {} as any, {
+        currentPassword: 'current-password',
+      })
       expect(result).toBe(true)
+      expect(validatePassword).toHaveBeenCalledWith('current-password', 'hashedPassword')
       // Implementation updates the email record, not user with pendingEmail
       expect(mockData.email.update).toHaveBeenCalled()
       // The signup token was minted for the old address; redeeming it would verify the new one.
-      expect(mockData.user.update).toHaveBeenCalledWith(
+      expect(mockData.user.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             emailValidated: false,
@@ -1920,7 +1950,7 @@ describe('AuthService', () => {
       )
       // Same transaction, User row locked first — the order every token path uses.
       expect(mockData.$transaction).toHaveBeenCalledTimes(1)
-      expect(mockData.user.update.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockData.user.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
         mockData.email.update.mock.invocationCallOrder[0],
       )
       expect(mockEmailService.sendTemplate).toHaveBeenCalledWith(
@@ -1935,14 +1965,16 @@ describe('AuthService', () => {
       const newEmail = 'taken@example.com'
       const mockUser = {
         id: userId,
+        password: 'hashedPassword',
         emails: [{ email: 'old@example.com', primary: true }],
       }
+      ;(validatePassword as jest.Mock).mockReturnValue(true)
       mockData.user.findUnique.mockResolvedValue(mockUser as any)
       mockData.email.findFirst.mockResolvedValue({ email: 'old@example.com', primary: true } as any)
       mockData.email.findUnique.mockResolvedValue({ email: newEmail, userId: 'other-user' } as any)
-      await expect(service.changeEmail(userId, newEmail, {} as any)).rejects.toThrow(
-        BadRequestException,
-      )
+      await expect(
+        service.changeEmail(userId, newEmail, {} as any, { currentPassword: 'current-password' }),
+      ).rejects.toThrow('This email is already in use')
     })
   })
   describe('Email Change Verification', () => {

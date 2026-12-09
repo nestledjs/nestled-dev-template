@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnauthorizedException,
   Optional,
 } from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
@@ -30,7 +31,7 @@ import {
 } from './dto'
 import { CookieOptions, Response } from 'express'
 import { PrismaClientKnownRequestError } from '@nestled-template/api/prisma'
-import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler'
+import { ThrottlerException, ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler'
 import { API_ERROR_CODES, forbiddenWithCode } from '@nestled-template/api/utils'
 import { trappedSignupAnswer, UserToken } from './models'
 import { EmailService } from '@nestled-template/api/integrations'
@@ -46,7 +47,7 @@ import {
   validatePassword,
 } from './auth.helper'
 import { ConfigService } from '@nestjs/config'
-import { randomInt } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { SecurityEventsService } from '../security'
 import { SessionService, SessionInfo } from './session.service'
 import { EmailHygieneService, SignupFormTrapService, TurnstileService } from './signup-protection'
@@ -86,10 +87,14 @@ import {
   EMAIL_VERIFICATION_CODE_TTL_MINUTES,
   EMAIL_VERIFICATION_CODE_WINDOW_MS,
   generateVerificationCode,
+  hashAccountConfirmationCode,
   hashVerificationCode,
+  isAccountConfirmationCodeHash,
   normalizeVerificationCode,
+  verificationCodeExpiry,
   verificationCodeHashesMatch,
 } from './email-verification-code'
+import { TEMP_2FA_TOKEN_TTL_SECONDS, TwoFactorAttemptLimiter } from './two-factor-attempts'
 import {
   AuthTokenClaims,
   claimedAuthGeneration,
@@ -148,6 +153,21 @@ const EMAIL_VERIFIED_FIELDS = {
 
 type VerificationMethod = 'link' | 'code' | 'keep-link'
 
+/**
+ * Confirmations of a sensitive account change (a password check or a mailed code, right or wrong)
+ * one account may attempt per window, across changeEmail, changePassword and the two-factor
+ * settings. Counted before the check, so a signed-in caller can neither guess the password without
+ * limit nor queue thousands of bcrypt comparisons in one request.
+ */
+const ACCOUNT_CONFIRMATION_ATTEMPT_LIMIT = 10
+const ACCOUNT_CONFIRMATION_WINDOW_MS = 15 * 60 * 1000
+/** Confirmation codes one account may have mailed to it per window, and per day. */
+const ACCOUNT_CONFIRMATION_CODE_SEND_LIMIT = 3
+const ACCOUNT_CONFIRMATION_CODE_DAILY_SEND_LIMIT = 10
+
+/** What a sensitive change is confirmed with: see AuthService.assertAccountConfirmed. */
+type AccountConfirmation = { currentPassword?: string | null; emailCode?: string | null }
+
 const ACCOUNT_PAUSED_UNUSED_MESSAGE =
   'We paused this unused account. Enter the code we just emailed, or click the link in that email, to keep it.'
 
@@ -204,7 +224,11 @@ export class AuthService {
     @Optional()
     @Inject(ThrottlerStorage)
     private readonly throttlerStorage: ThrottlerStorage = new ThrottlerStorageService(),
-  ) {}
+  ) {
+    this.twoFactorAttempts = new TwoFactorAttemptLimiter(this.throttlerStorage)
+  }
+
+  private readonly twoFactorAttempts: TwoFactorAttemptLimiter
 
   /** REQUIRE_EMAIL_VERIFICATION: off unless the installation turned it on. */
   isEmailVerificationRequired(): boolean {
@@ -1164,8 +1188,11 @@ export class AuthService {
       },
     })
     const storedHash = stored?.emailVerificationCodeHash
+    // A stored confirmation code (see hashAccountConfirmationCode) is not this path's: it is
+    // neither tried nor counted against, so guesses here cannot use it up.
     const usable =
       !!storedHash &&
+      !isAccountConfirmationCodeHash(storedHash) &&
       !!stored.emailVerificationCodeExpires &&
       stored.emailVerificationCodeExpires.getTime() > Date.now() &&
       stored.emailVerificationCodeAttempts < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS
@@ -1433,17 +1460,266 @@ export class AuthService {
     return updatedUser
   }
 
-  async changeEmail(userId: string, newEmail: string, sessionInfo?: SessionInfo): Promise<boolean> {
-    const cleanEmail = newEmail?.trim()?.toLowerCase()
-
-    // Check if email is already in use
-    const existingEmail = await this.data.email.findUnique({
-      where: { email: cleanEmail },
-    })
-
-    if (existingEmail) {
-      throw new BadRequestException('This email is already in use')
+  /**
+   * Confirms that whoever holds this session is the account's owner, before a change that would
+   * otherwise let a borrowed or stolen session keep the account: changing the email address, the
+   * password, or the two-factor settings.
+   *
+   * - An account with a password confirms with that password.
+   * - An account without one (it signs in through a provider) confirms with a 6-digit code mailed
+   *   to its CURRENT primary address (requestAccountConfirmationCode), single use.
+   *
+   * Every attempt counts against one per-account limit before anything is checked, so neither the
+   * password nor the code can be guessed without limit from inside a session.
+   */
+  private async assertAccountConfirmed(
+    user: PrismaUser,
+    confirmation: AccountConfirmation,
+    wrongPasswordMessage = 'Current password is incorrect',
+  ): Promise<void> {
+    const { isBlocked } = await this.throttlerStorage.increment(
+      `account-confirmation:${user.id}`,
+      ACCOUNT_CONFIRMATION_WINDOW_MS,
+      ACCOUNT_CONFIRMATION_ATTEMPT_LIMIT,
+      ACCOUNT_CONFIRMATION_WINDOW_MS,
+      'account-confirmation',
+    )
+    if (isBlocked) {
+      throw new ThrottlerException(
+        'Too many attempts to confirm this account. Please wait a while and try again.',
+      )
     }
+
+    if (user.password) {
+      if (!confirmation.currentPassword) {
+        throw forbiddenWithCode(
+          API_ERROR_CODES.REAUTHENTICATION_REQUIRED,
+          'Enter your current password to confirm this change.',
+        )
+      }
+      if (!validatePassword(confirmation.currentPassword, user.password)) {
+        await this.addBruteForceDelay()
+        throw new BadRequestException(wrongPasswordMessage)
+      }
+      return
+    }
+
+    const digits = normalizeVerificationCode(confirmation.emailCode)
+    if (!digits) {
+      throw forbiddenWithCode(
+        API_ERROR_CODES.REAUTHENTICATION_REQUIRED,
+        'Enter the confirmation code we emailed to your current address to confirm this change.',
+      )
+    }
+    await this.redeemAccountConfirmationCode(user.id, digits)
+  }
+
+  /**
+   * assertAccountConfirmed for a caller that has only the account's id: what
+   * AccountConfirmationGuard runs before linking or unlinking a sign-in provider, issuing an API
+   * token, deleting the account or transferring an organization.
+   */
+  async confirmAccountAction(userId: string, confirmation: AccountConfirmation): Promise<void> {
+    const user = await this.data.user.findUnique({ where: { id: userId } })
+    if (!user) {
+      throw new NotFoundException('User not found')
+    }
+    await this.assertAccountConfirmed(user, confirmation)
+  }
+
+  /**
+   * Tells the account's primary address that a way into the account was added (a sign-in
+   * provider, an API token), so an owner whose session someone else used finds out. Never fails
+   * the change it reports.
+   */
+  async sendAccountSecurityNotice(
+    userId: string,
+    noticeTitle: string,
+    noticeBody: string,
+  ): Promise<void> {
+    try {
+      const user = await this.data.user.findUnique({
+        where: { id: userId },
+        select: { firstName: true, emails: { where: { primary: true }, select: { email: true } } },
+      })
+      const email = user?.emails?.[0]?.email
+      if (!user || !email) return
+      await this.sendSecurityNotice(email, user, noticeTitle, noticeBody)
+    } catch (error) {
+      Logger.warn(
+        `Security notice for user ${userId} was not sent: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      )
+    }
+  }
+
+  /**
+   * Mails the signed-in account a 6-digit code that confirms one sensitive change (see
+   * assertAccountConfirmed). Only for an account with no password: one that has a password confirms
+   * with it, and is never mailed a code that could stand in for it. The code goes to the account's
+   * current primary address, never to one the caller names.
+   */
+  async requestAccountConfirmationCode(userId: string): Promise<boolean> {
+    const user = await this.data.user.findUnique({
+      where: { id: userId },
+      include: { emails: true },
+    })
+    const primary = user?.emails.find(entry => entry.primary)?.email
+    if (!user || !primary) {
+      throw new BadRequestException('No primary email found for this account')
+    }
+    if (user.password) {
+      throw new BadRequestException('This account confirms changes with its password.')
+    }
+    const { isBlocked } = await this.throttlerStorage.increment(
+      `account-confirmation-code:${user.id}`,
+      ACCOUNT_CONFIRMATION_WINDOW_MS,
+      ACCOUNT_CONFIRMATION_CODE_SEND_LIMIT,
+      ACCOUNT_CONFIRMATION_WINDOW_MS,
+      'account-confirmation',
+    )
+    const today = await this.throttlerStorage.increment(
+      `account-confirmation-code-day:${user.id}`,
+      DAY_MS,
+      ACCOUNT_CONFIRMATION_CODE_DAILY_SEND_LIMIT,
+      DAY_MS,
+      'account-confirmation',
+    )
+    if (isBlocked || today.isBlocked) {
+      throw new ThrottlerException(
+        'Too many confirmation codes requested. Please wait a while and try again.',
+      )
+    }
+
+    const email = normalizeEmail(primary)
+    const code = generateVerificationCode()
+    const stored = await this.storeForPrimary(user.id, email, {
+      emailVerificationCodeHash: hashAccountConfirmationCode(
+        this.signingSecret(),
+        user.id,
+        email,
+        code,
+      ),
+      emailVerificationCodeExpires: verificationCodeExpiry(),
+      emailVerificationCodeAttempts: 0,
+    })
+    if (!stored) {
+      throw new BadRequestException('Your email address just changed. Please try again.')
+    }
+    // Never the code. Recorded once it is stored: the previous code is dead from here on.
+    await recordAuditLog(this.data, {
+      actorUserId: user.id,
+      entityId: user.id,
+      entityType: 'User',
+      action: 'ACCOUNT_CONFIRMATION_CODE_SENT',
+    })
+    await this.emailService.sendTemplate(email, {
+      templateId: 'account-confirmation-code',
+      variables: {
+        userName: user.firstName || 'there',
+        appName: this.config.get('app.name'),
+        confirmationCode: code,
+        codeExpirationMinutes: EMAIL_VERIFICATION_CODE_TTL_MINUTES,
+      },
+    })
+    return true
+  }
+
+  /**
+   * Spends the account's confirmation code. The code is bound to the account and the primary
+   * address it was mailed to; a wrong one counts against it, and it is thrown away after
+   * EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS. Consumed by compare-and-set, so it confirms one change.
+   *
+   * Wrong codes also count against the account's day, the cap the verification code has
+   * (EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT, shared with it): asking for a new code does not
+   * buy a fresh run of guesses. A stored verification code is not this path's and is left alone.
+   */
+  private async redeemAccountConfirmationCode(userId: string, code: string): Promise<void> {
+    if (await this.dailyWrongCodeCapReached(userId)) return this.refuseVerificationCode()
+    const stored = await this.data.user.findUnique({
+      where: { id: userId },
+      select: {
+        emailVerificationCodeHash: true,
+        emailVerificationCodeExpires: true,
+        emailVerificationCodeAttempts: true,
+        emails: { where: { primary: true }, select: { email: true } },
+      },
+    })
+    const storedHash = stored?.emailVerificationCodeHash
+    const primary = stored?.emails?.[0]?.email
+    const usable =
+      !!storedHash &&
+      isAccountConfirmationCodeHash(storedHash) &&
+      !!primary &&
+      !!stored.emailVerificationCodeExpires &&
+      stored.emailVerificationCodeExpires.getTime() > Date.now() &&
+      stored.emailVerificationCodeAttempts < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS
+    if (!usable) return this.refuseVerificationCode()
+
+    const given = hashAccountConfirmationCode(
+      this.signingSecret(),
+      userId,
+      normalizeEmail(primary),
+      code,
+    )
+    if (!verificationCodeHashesMatch(storedHash, given)) {
+      await this.recordWrongVerificationCode(userId, storedHash)
+      await this.countWrongCodeToday(userId)
+      return this.refuseVerificationCode()
+    }
+    const consumed = await this.data.user.updateMany({
+      where: {
+        id: userId,
+        emailVerificationCodeHash: storedHash,
+        emailVerificationCodeExpires: { gt: new Date() },
+        emailVerificationCodeAttempts: { lt: EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS },
+      },
+      data: {
+        emailVerificationCodeHash: null,
+        emailVerificationCodeExpires: null,
+        emailVerificationCodeAttempts: 0,
+      },
+    })
+    if (consumed.count === 0) return this.refuseVerificationCode()
+  }
+
+  /** Tells the account's address about a security-relevant change. Never fails the change. */
+  private async sendSecurityNotice(
+    email: string,
+    user: { firstName?: string | null },
+    noticeTitle: string,
+    noticeBody: string,
+  ): Promise<void> {
+    await this.sendWithoutRevealing(
+      () =>
+        this.emailService.sendTemplate(email, {
+          templateId: 'account-security-notice',
+          variables: {
+            userName: user.firstName || 'there',
+            appName: this.config.get('app.name'),
+            noticeTitle,
+            noticeBody,
+            securityUrl: `${this.config.get('siteUrl')}/settings/security`,
+          },
+        }),
+      `Security notice to ${email}`,
+    )
+  }
+
+  /**
+   * Starts an email change. The caller confirms the account first (assertAccountConfirmed): a
+   * session alone must not be able to move the account to another address, since whoever controls
+   * the address controls password reset. The confirmation runs before anything about the new
+   * address is looked up or answered.
+   */
+  async changeEmail(
+    userId: string,
+    newEmail: string,
+    sessionInfo?: SessionInfo,
+    confirmation: AccountConfirmation = {},
+  ): Promise<boolean> {
+    const cleanEmail = newEmail?.trim()?.toLowerCase()
 
     const user = await this.data.user.findUnique({
       where: { id: userId },
@@ -1452,6 +1728,17 @@ export class AuthService {
 
     if (!user) {
       throw new NotFoundException('User not found')
+    }
+
+    await this.assertAccountConfirmed(user, confirmation)
+
+    // Check if email is already in use
+    const existingEmail = await this.data.email.findUnique({
+      where: { email: cleanEmail },
+    })
+
+    if (existingEmail) {
+      throw new BadRequestException('This email is already in use')
     }
 
     // Generate verification token
@@ -1470,9 +1757,13 @@ export class AuthService {
     // time — left alive, a link sent to the old address would verify the new one. Every token
     // mint and redemption path locks the User row before touching Email, so taking it first here
     // serializes them against this change instead of letting them interleave (or deadlock).
-    await this.data.$transaction([
-      this.data.user.update({
-        where: { id: userId },
+    //
+    // Only while the account is still at the generation it was confirmed at: a claim, a password
+    // reset or a sign-out everywhere in between moves it on, and a change confirmed before that
+    // must not move the account's address after it.
+    await this.data.$transaction(async tx => {
+      const current = await tx.user.updateMany({
+        where: { id: user.id, authGeneration: user.authGeneration },
         // The code is bound to the old address by its hash already; cleared anyway, so nothing
         // minted for the old address survives the change.
         data: {
@@ -1483,8 +1774,11 @@ export class AuthService {
           emailVerificationCodeExpires: null,
           emailVerificationCodeAttempts: 0,
         },
-      }),
-      this.data.email.update({
+      })
+      if (current.count === 0) {
+        throw new UnauthorizedException('Your session is no longer valid. Please sign in again.')
+      }
+      await tx.email.update({
         where: { id: primaryEmail.id },
         data: {
           email: cleanEmail,
@@ -1492,14 +1786,23 @@ export class AuthService {
           verifyToken,
           verifyExpires,
         },
-      }),
-    ])
+      })
+    })
 
     // Log security event with IP context
     await this.securityEvents.logEmailChanged(userId, primaryEmail.email, cleanEmail, {
       ipAddress: sessionInfo?.ipAddress,
       userAgent: sessionInfo?.userAgent,
     })
+
+    // The address that just stopped being the account's is told, so an owner whose session was
+    // used by someone else finds out.
+    await this.sendSecurityNotice(
+      primaryEmail.email,
+      user,
+      `Your ${this.config.get('app.name')} email address was changed`,
+      `The email address on your account was changed to ${cleanEmail}. This address no longer signs in to the account.`,
+    )
 
     // Send verification email to new address
     const appName = this.config.get('app.name')
@@ -1603,11 +1906,8 @@ export class AuthService {
       throw new BadRequestException('User does not have a password set')
     }
 
-    // Verify current password
-    const isCurrentPasswordValid = validatePassword(input.currentPassword, user.password)
-    if (!isCurrentPasswordValid) {
-      throw new BadRequestException('Current password is incorrect')
-    }
+    // Verify current password, under the per-account confirmation limit.
+    await this.assertAccountConfirmed(user, { currentPassword: input.currentPassword })
 
     // Hash new password
     const hashedNewPassword = hashPassword(input.newPassword)
@@ -1995,6 +2295,9 @@ export class AuthService {
    * 2FA-enabled users through this instead of `signUser`, otherwise the second factor is skipped.
    * Pass the user row the first factor was checked against: its `authGeneration` goes in the
    * token, and complete2FALogin refuses the token once that generation has moved on.
+   *
+   * `jti` makes every token distinct, also two issued in the same second: the attempts at the code
+   * are counted per token (TwoFactorAttemptLimiter), so each sign-in must have its own.
    */
   createTemp2FAToken(user: { id: string; authGeneration: number }, rememberMe = false): string {
     return this.jwtService.sign(
@@ -2003,8 +2306,9 @@ export class AuthService {
         temp2FA: true,
         remember: rememberMe,
         authGeneration: user.authGeneration,
+        jti: randomUUID(),
       },
-      { expiresIn: '5m', audience: TEMP_2FA_AUDIENCE },
+      { expiresIn: TEMP_2FA_TOKEN_TTL_SECONDS, audience: TEMP_2FA_AUDIENCE },
     )
   }
 
@@ -2232,6 +2536,10 @@ export class AuthService {
       data: {
         lockedUntil: null,
         failedLoginCount: 0,
+        // The second-factor attempt limits are keyed by this stamp (TwoFactorAttemptLimiter), so
+        // a new one gives the account clean counts: the support path for an owner locked out of
+        // code entry by someone who knows their password.
+        twoFactorLimitsResetAt: new Date(),
       },
     })
 
@@ -2310,6 +2618,7 @@ export class AuthService {
     userId: string,
     code: string,
     sessionInfo?: SessionInfo,
+    confirmation: AccountConfirmation = {},
   ): Promise<Enable2FAOutput> {
     const user = await this.data.user.findUnique({
       where: { id: userId },
@@ -2328,7 +2637,9 @@ export class AuthService {
       throw new BadRequestException('2FA is already enabled')
     }
 
-    // Decrypt and verify the code
+    // The authenticator code first: it is checked against the secret this caller was just shown
+    // (setup2FA), so it proves nothing and guards nothing, and a typo here must not use up the
+    // single-use mailed confirmation code checked next.
     const stored = readTwoFactorSecret(user.twoFactorSecret, twoFactorKeys(this.config))
     if (!stored) throw new Error('The stored 2FA secret could not be decrypted')
     const window = this.config.get('twoFactor.window')
@@ -2338,6 +2649,10 @@ export class AuthService {
     if (!isValid) {
       throw new BadRequestException('Invalid 2FA code')
     }
+
+    // A session alone must not be able to enrol an authenticator: whoever enrols it owns the
+    // account's second factor, and the owner is locked out.
+    await this.assertAccountConfirmed(user, confirmation)
     await storeUnderCurrentKey(this.data, user, stored)
 
     // Generate backup codes
@@ -2404,10 +2719,13 @@ export class AuthService {
       throw new BadRequestException('2FA is not enabled')
     }
 
-    // Verify password before disabling 2FA
-    if (!user.password || !validatePassword(input.password, user.password)) {
-      throw new BadRequestException('Invalid password')
-    }
+    // The password before disabling 2FA; for an account with no password, the code mailed to its
+    // current address. Limited per account either way.
+    await this.assertAccountConfirmed(
+      user,
+      { currentPassword: input.password, emailCode: input.emailCode },
+      'Invalid password',
+    )
 
     // Disable 2FA and clear secrets
     await this.data.user.update({
@@ -2434,7 +2752,12 @@ export class AuthService {
   /**
    * Verify 2FA code during login
    */
-  async verify2FALogin(userId: string, code: string, sessionInfo?: SessionInfo): Promise<boolean> {
+  async verify2FALogin(
+    userId: string,
+    code: string,
+    sessionInfo?: SessionInfo,
+    pendingLoginToken?: string,
+  ): Promise<boolean> {
     const user = await this.data.user.findUnique({ where: { id: userId } })
 
     if (!user) {
@@ -2443,6 +2766,32 @@ export class AuthService {
 
     if (!user.twoFactorEnabled || !user.twoFactorSecret) {
       throw new BadRequestException('2FA is not enabled for this account')
+    }
+
+    // Counted before the code is looked at, authenticator and backup codes alike, so the limits
+    // hold for any number of attempts sent at once. Past a limit every code is refused, the right
+    // one included, without being checked.
+    const account = {
+      id: user.id,
+      authGeneration: user.authGeneration ?? 0,
+      limitsResetAt: user.twoFactorLimitsResetAt,
+    }
+    const attempt = await this.twoFactorAttempts.countAttempt(account, pendingLoginToken)
+    if (attempt !== 'allowed') {
+      await this.securityEvents.logTwoFactorCodeRejected(userId, {
+        ipAddress: sessionInfo?.ipAddress,
+        userAgent: sessionInfo?.userAgent,
+        metadata: { reason: attempt },
+      })
+      await this.addBruteForceDelay()
+      throw attempt === 'pending-login-void'
+        ? forbiddenWithCode(
+            API_ERROR_CODES.TWO_FACTOR_ATTEMPTS_EXCEEDED,
+            'Too many incorrect codes. Please sign in again.',
+          )
+        : new BadRequestException(
+            'Too many incorrect codes for this account. Please wait a while and try again.',
+          )
     }
 
     // Decrypt secret and verify code. A secret no key reads (undefined) fails the authenticator
@@ -2488,13 +2837,36 @@ export class AuthService {
       return true
     }
 
+    if (stored === undefined) {
+      // No configured key reads the stored secret, so no authenticator code can ever be right:
+      // that is the server's fault, not a wrong guess. It does not count toward the day's lock and
+      // the owner is not told that someone knows their password. The caller gets the same answer
+      // as for a wrong code; the attempt limits above still held.
+      Logger.error(
+        `2FA secret of user ${userId} cannot be read with any configured key: authenticator codes cannot be checked until the key is restored (see the 2FA key rotation docs)`,
+      )
+      return false
+    }
+
     // A rejected code is a SecurityEvent on the account, not an AuditLog row with the owner as
     // actor: at sign-in the caller has only passed the password step, so the account is the subject
     // of this event, not the one acting.
+    const lockedForTheDay = await this.twoFactorAttempts.countWrongCode(account)
     await this.securityEvents.logTwoFactorCodeRejected(userId, {
       ipAddress: sessionInfo?.ipAddress,
       userAgent: sessionInfo?.userAgent,
     })
+    if (lockedForTheDay) {
+      // Once per day and auth generation: countWrongCode says so only for the code that trips it.
+      await this.sendAccountSecurityNotice(
+        userId,
+        `Sign-in codes for your ${this.config.get('app.name')} account are locked for today`,
+        'Too many wrong two-factor codes were entered for your account, so no code is accepted until tomorrow. ' +
+          'Sign-in asks for a code only after the correct password, so if this was not you, someone most likely knows your password: ' +
+          'reset it with "Forgot your password?" on the sign-in page. Resetting it also lifts this lock at once. ' +
+          'If it was you, you can wait until tomorrow or ask support to unlock your account.',
+      )
+    }
     return false
   }
 
@@ -2559,7 +2931,7 @@ export class AuthService {
     }
 
     // Verify the 2FA code
-    const isValid = await this.verify2FALogin(userId, code, sessionInfo)
+    const isValid = await this.verify2FALogin(userId, code, sessionInfo, tempToken)
 
     if (!isValid) {
       throw new BadRequestException('Invalid 2FA code. Please try again.')
