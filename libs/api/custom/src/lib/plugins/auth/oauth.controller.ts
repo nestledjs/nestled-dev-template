@@ -4,8 +4,17 @@ import { Request, Response } from 'express'
 import { OAuthService, OAuthSignInRefused, type OAuthUserProfile } from './oauth.service'
 import { AuthService } from './auth.service'
 import { SessionService } from './session.service'
-import { Public } from '@nestled-template/api/utils'
+import { Public, requestCookieValues } from '@nestled-template/api/utils'
 import { isAwaitingEmailVerification } from '../../shared/account-verification'
+import {
+  issueOAuthState,
+  OAUTH_STATE_TTL_MS,
+  oauthNonceFor,
+  oauthStateCookieName,
+  oauthStateCookieOptions,
+  oauthStateMatches,
+  type OAuthRedirectProvider,
+} from './oauth-state'
 
 // NOTE: the app sets a global prefix of `api` (see apps/api/src/main.ts). This controller must
 // therefore be mounted at `auth` (NOT `api/auth`) so its routes register at `/api/auth/...` —
@@ -31,12 +40,14 @@ export class OAuthController {
   async googleCallback(
     @Query('code') code: string,
     @Query('error') error: string,
+    @Query('state') state: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    return this.handleCallback(res, req, 'google', error, code, async () => {
+    return this.handleCallback(res, req, 'google', { error, code, state }, async () => {
       const idToken = await this.oauthService.exchangeGoogleCodeForIdToken(code)
-      return this.oauthService.verifyGoogleToken(idToken)
+      // The ID token must carry the nonce derived from this browser's state.
+      return this.oauthService.verifyGoogleToken(idToken, oauthNonceFor(state))
     })
   }
 
@@ -48,10 +59,11 @@ export class OAuthController {
   async githubCallback(
     @Query('code') code: string,
     @Query('error') error: string,
+    @Query('state') state: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    return this.handleCallback(res, req, 'github', error, code, () =>
+    return this.handleCallback(res, req, 'github', { error, code, state }, () =>
       this.oauthService.verifyGitHubCode(code),
     )
   }
@@ -60,16 +72,25 @@ export class OAuthController {
    * Shared provider-callback flow. Both providers run the identical post-profile sequence, so it
    * lives here — in particular the 2FA gate below, which must not be possible to apply to one
    * provider and forget on the other.
+   *
+   * It starts with the `state` check: the callback is honoured only in the browser that started
+   * the sign-in (see oauth-state.ts). Without it, a callback URL prepared with someone else's
+   * provider account would sign this browser in to that account.
    */
   private async handleCallback(
     res: Response,
     req: Request,
-    provider: 'google' | 'github',
-    error: string,
-    code: string,
+    provider: OAuthRedirectProvider,
+    query: { error: string; code: string; state: string },
     resolveProfile: () => Promise<OAuthUserProfile>,
   ) {
+    const { error, code, state } = query
     const siteUrl = this.config.get<string>('siteUrl') || 'http://localhost:4200'
+
+    // Single use: the cookie is read once and cleared whatever happens next, so a callback URL
+    // cannot be replayed in this browser.
+    const stateCookies = requestCookieValues(req, oauthStateCookieName(provider))
+    res.clearCookie(oauthStateCookieName(provider), this.stateCookieOptions())
 
     // `error` arrives from the provider redirect and is attacker-influenceable. Build the query
     // string with URLSearchParams so an `&`, `#` or `?` in it cannot append or truncate
@@ -82,6 +103,10 @@ export class OAuthController {
     try {
       if (error) {
         return errorRedirect(error)
+      }
+
+      if (!oauthStateMatches(this.stateSecret(), provider, state, stateCookies)) {
+        return errorRedirect('invalid_state')
       }
 
       if (!code) {
@@ -152,7 +177,13 @@ export class OAuthController {
   async googleAuthorize(@Res() res: Response) {
     const apiUrl = this.config.get<string>('apiUrl') || 'http://localhost:3000'
     const redirectUri = `${apiUrl}/api/auth/google/callback`
-    const authUrl = this.oauthService.generateGoogleAuthorizationUrl(redirectUri)
+    // Built before the cookie is set: an unconfigured provider answers 400 and sets nothing.
+    const { state, cookieValue } = issueOAuthState(this.stateSecret(), 'google')
+    const authUrl = this.oauthService.generateGoogleAuthorizationUrl(redirectUri, {
+      state,
+      nonce: oauthNonceFor(state),
+    })
+    this.setStateCookie(res, 'google', cookieValue)
 
     return res.redirect(authUrl)
   }
@@ -169,11 +200,32 @@ export class OAuthController {
 
     const apiUrl = this.config.get<string>('apiUrl') || 'http://localhost:3000'
     const redirectUri = `${apiUrl}/api/auth/github/callback`
-
-    const authUrl = `https://github.com/login/oauth/authorize?client_id=${this.config.get<string>(
-      'oauth.github.clientId',
-    )}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=user:email`
+    const { state, cookieValue } = issueOAuthState(this.stateSecret(), 'github')
+    const authUrl = this.oauthService.generateGitHubAuthorizationUrl(redirectUri, state)
+    this.setStateCookie(res, 'github', cookieValue)
 
     return res.redirect(authUrl)
+  }
+
+  private setStateCookie(res: Response, provider: OAuthRedirectProvider, value: string): void {
+    res.cookie(oauthStateCookieName(provider), value, {
+      ...this.stateCookieOptions(),
+      maxAge: OAUTH_STATE_TTL_MS,
+    })
+  }
+
+  /** `secure` follows the session cookie, so the state cookie works wherever sign-in does. */
+  private stateCookieOptions() {
+    const session = this.config.get<{ options?: { secure?: boolean } }>('api.cookie')
+    return oauthStateCookieOptions(session?.options?.secure === true)
+  }
+
+  /** The key the state cookie is signed with: the API's signing secret. */
+  private stateSecret(): string {
+    const secret = this.config.get<string>('JWT_SECRET') ?? process.env['JWT_SECRET']
+    if (!secret) {
+      throw new Error('JWT_SECRET environment variable is not set')
+    }
+    return secret
   }
 }

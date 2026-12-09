@@ -53,11 +53,20 @@ export function hashVerificationCode(
   userId: string,
   email: string,
   code: string,
+  purpose: string = CODE_PURPOSE,
 ): string {
   return createHmac('sha256', secret)
-    .update(`${CODE_PURPOSE}:${userId}:${email}:${code}`)
+    .update(`${purpose}:${userId}:${email}:${code}`)
     .digest('base64url')
 }
+
+/**
+ * The purpose of the code that confirms a sensitive account change for an account with no
+ * password (see AuthService.requestAccountConfirmationCode). It is stored where the verification
+ * code is, so the two replace each other, but hashed for its own purpose: a verification code never
+ * confirms a change, and a confirmation code never verifies an address.
+ */
+export const ACCOUNT_CONFIRMATION_CODE_PURPOSE = 'nestled-account-confirmation-code'
 
 /** Constant-time comparison of two stored-form hashes. */
 export function verificationCodeHashesMatch(expected: string, given: string): boolean {

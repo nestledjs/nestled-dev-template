@@ -231,7 +231,19 @@ With verification required, an invitee joins the organization but signs in only 
   that calls `register` without them gets a normal-looking answer and no account.
 - **Provider sign-in** no longer links to an existing account when the provider has not verified
   the address, and new provider accounts get the signup checks (disposable domains, MX, a per-IP
-  limit, `PUBLIC_SIGNUP_ENABLED`).
+  limit, `PUBLIC_SIGNUP_ENABLED`). When the provider has verified the address and the existing
+  account never did, the sign-in is the first proof of ownership: the address is marked verified,
+  the provider is linked, and every credential issued before (password, sessions, API and MCP
+  tokens, two-factor setup, other provider links, pending resets) is removed. The account's data
+  stays, and the address is mailed a notice. A provider sign-in must start and finish in the same
+  browser within 10 minutes (a signed `state`, and for Google a `nonce`).
+- **Two-factor codes.** A pending sign-in allows 5 codes (authenticator or backup), then is void
+  and the sign-in starts again. One account allows 10 codes per 15 minutes across sign-ins and 20
+  wrong codes a day. Every limit expires by itself.
+- **Sensitive account changes** (`changeEmail`, `changePassword`, `enable2FA`, `disable2FA`) are
+  confirmed with the current password, 10 attempts per account per 15 minutes. An account with no
+  password confirms with a 6-digit code mailed to its current address
+  (`requestAccountConfirmationCode`).
 - Redis-backed rate-limit counters when `REDIS_URL` is set, and `PUBLIC_SIGNUP_ENABLED`.
 
 The switches below take `true`/`false`, `1`/`0` or `yes`/`no`; anything else stops the API at

@@ -98,7 +98,7 @@ describe('Authentication: password reset retires earlier credentials', () => {
     const enable = await TestHelpers.authenticatedGraphql(
       `mutation Enable2FA($input: Verify2FAInput!) { enable2FA(input: $input) { success } }`,
       user,
-      { input: { code: code() } },
+      { input: { code: code(), currentPassword: userData.password } },
     )
     expect(enable.data.errors).toBeUndefined()
 

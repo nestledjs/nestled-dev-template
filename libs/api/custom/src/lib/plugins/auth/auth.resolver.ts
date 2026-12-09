@@ -164,7 +164,14 @@ export class AuthResolver {
     return userToken
   }
 
+  // The second factor is a 6-digit code, so it is limited like the password step: per client IP
+  // and account here (the account the hand-off token names), and per pending sign-in, per account
+  // and per day in the service (see TwoFactorAttemptLimiter). Guards run once per field, so every
+  // aliased complete2FALogin in one document counts as its own attempt.
   @Mutation(() => UserToken, { nullable: true })
+  @UseGuards(GqlThrottlerGuard)
+  @SkipThrottle({ signup: true })
+  @LoginThrottle()
   @Public()
   async complete2FALogin(
     @Context() context: NestContextType,
@@ -394,6 +401,8 @@ export class AuthResolver {
     return userToken
   }
 
+  // Confirmed with the current password, or for an account with no password a code mailed to its
+  // current address (requestAccountConfirmationCode). The service limits the attempts per account.
   @Mutation(() => Boolean)
   @UseGuards(GqlAuthGuard)
   @Authenticated()
@@ -403,7 +412,20 @@ export class AuthResolver {
     @Args('input') input: ChangeEmailInput,
   ): Promise<boolean> {
     const sessionInfo = this.sessionService.extractSessionInfo(context.req)
-    return this.service.changeEmail(user.id, input.newEmail, sessionInfo)
+    return this.service.changeEmail(user.id, input.newEmail, sessionInfo, {
+      currentPassword: input.currentPassword,
+      emailCode: input.emailCode,
+    })
+  }
+
+  // Mails the signed-in account, when it has no password, the code that confirms one sensitive
+  // change (changeEmail, enable2FA, disable2FA). The recipient is the account's own current
+  // address; the service limits how many are sent.
+  @Mutation(() => Boolean)
+  @UseGuards(GqlAuthGuard)
+  @Authenticated()
+  requestAccountConfirmationCode(@CtxUser() user: User): Promise<boolean> {
+    return this.service.requestAccountConfirmationCode(user.id)
   }
 
   @Mutation(() => User)
@@ -489,7 +511,10 @@ export class AuthResolver {
     @Args('input') input: Verify2FAInput,
   ): Promise<Enable2FAOutput> {
     const sessionInfo = this.sessionService.extractSessionInfo(context.req)
-    return this.service.enable2FA(user.id, input.code, sessionInfo)
+    return this.service.enable2FA(user.id, input.code, sessionInfo, {
+      currentPassword: input.currentPassword,
+      emailCode: input.emailCode,
+    })
   }
 
   @Mutation(() => Boolean)

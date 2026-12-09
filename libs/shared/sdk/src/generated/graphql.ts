@@ -275,6 +275,7 @@ export type AdminUserDetails = {
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
+  hasPassword?: Maybe<Scalars['Boolean']['output']>
   id: Scalars['String']['output']
   images?: Maybe<Array<StoredFile>>
   invitesSent?: Maybe<Array<Invite>>
@@ -445,6 +446,10 @@ export type CancelInvitationInput = {
 }
 
 export type ChangeEmailInput = {
+  /** The current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
   newEmail: Scalars['String']['input']
 }
 
@@ -911,7 +916,10 @@ export type DeleteOrganizationRoleInput = {
 }
 
 export type Disable2FaInput = {
-  password: Scalars['String']['input']
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
+  /** The current password. Required for an account that has one. */
+  password?: InputMaybe<Scalars['String']['input']>
 }
 
 export type Email = {
@@ -1867,6 +1875,7 @@ export type Mutation = {
   removeOrganizationLogo: Scalars['Boolean']['output']
   removeOrganizationMember: Scalars['Boolean']['output']
   removeUserAvatar: Scalars['Boolean']['output']
+  requestAccountConfirmationCode: Scalars['Boolean']['output']
   resendMyVerificationEmail: Scalars['Boolean']['output']
   resendOrganizationInvitation: Scalars['Boolean']['output']
   resendVerificationEmail: Scalars['Boolean']['output']
@@ -4607,6 +4616,7 @@ export type User = {
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
+  hasPassword?: Maybe<Scalars['Boolean']['output']>
   id: Scalars['String']['output']
   images?: Maybe<Array<StoredFile>>
   invitesSent?: Maybe<Array<Invite>>
@@ -4911,6 +4921,10 @@ export type UserUpdateOrganizationInput = {
 
 export type Verify2FaInput = {
   code: Scalars['String']['input']
+  /** enable2FA: the current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** enable2FA: the code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
 }
 
 export type VerifyEmailCodeInput = {
@@ -9135,6 +9149,7 @@ export type UserTokenDetailsFragment = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9187,6 +9202,7 @@ export type AuthUserDetailsFragment = {
   emailValidated: boolean
   emailVerificationPending: boolean
   twoFactorEnabled: boolean
+  hasPassword?: boolean | null
   createdAt: any
   updatedAt: any
   isEmulating?: boolean | null
@@ -9251,6 +9267,7 @@ export type LoginMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9317,6 +9334,7 @@ export type RegisterMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9383,6 +9401,7 @@ export type RegisterWithInvitationMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9452,6 +9471,7 @@ export type ResetPasswordMutation = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9510,6 +9530,7 @@ export type VerifyEmailMutation = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9591,6 +9612,7 @@ export type VerifyMyEmailCodeMutation = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9662,6 +9684,7 @@ export type EmulateUserMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9726,6 +9749,7 @@ export type EndEmulationMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -9774,6 +9798,13 @@ export type ChangeEmailMutationVariables = Exact<{
 
 export type ChangeEmailMutation = { __typename?: 'Mutation'; changeEmail: boolean }
 
+export type RequestAccountConfirmationCodeMutationVariables = Exact<{ [key: string]: never }>
+
+export type RequestAccountConfirmationCodeMutation = {
+  __typename?: 'Mutation'
+  requestAccountConfirmationCode: boolean
+}
+
 export type VerifyEmailChangeMutationVariables = Exact<{
   token: Scalars['String']['input']
 }>
@@ -9791,6 +9822,7 @@ export type VerifyEmailChangeMutation = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -9878,6 +9910,7 @@ export type MeQuery = {
     emailValidated: boolean
     emailVerificationPending: boolean
     twoFactorEnabled: boolean
+    hasPassword?: boolean | null
     createdAt: any
     updatedAt: any
     isEmulating?: boolean | null
@@ -10027,6 +10060,7 @@ export type Complete2FaLoginMutation = {
       emailValidated: boolean
       emailVerificationPending: boolean
       twoFactorEnabled: boolean
+      hasPassword?: boolean | null
       createdAt: any
       updatedAt: any
       isEmulating?: boolean | null
@@ -13331,6 +13365,7 @@ export const AuthUserDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -13442,6 +13477,7 @@ export const UserTokenDetailsFragmentDoc = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -26797,6 +26833,7 @@ export const Login = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -26945,6 +26982,7 @@ export const Register = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27096,6 +27134,7 @@ export const RegisterWithInvitation = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27272,6 +27311,7 @@ export const ResetPassword = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27395,6 +27435,7 @@ export const VerifyEmail = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27620,6 +27661,7 @@ export const VerifyMyEmailCode = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27804,6 +27846,7 @@ export const EmulateUser = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -27935,6 +27978,7 @@ export const EndEmulation = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -28038,6 +28082,25 @@ export const ChangeEmail = {
     },
   ],
 } as unknown as DocumentNode<ChangeEmailMutation, ChangeEmailMutationVariables>
+export const RequestAccountConfirmationCode = {
+  kind: 'Document',
+  definitions: [
+    {
+      kind: 'OperationDefinition',
+      operation: 'mutation',
+      name: { kind: 'Name', value: 'RequestAccountConfirmationCode' },
+      selectionSet: {
+        kind: 'SelectionSet',
+        selections: [
+          { kind: 'Field', name: { kind: 'Name', value: 'requestAccountConfirmationCode' } },
+        ],
+      },
+    },
+  ],
+} as unknown as DocumentNode<
+  RequestAccountConfirmationCodeMutation,
+  RequestAccountConfirmationCodeMutationVariables
+>
 export const VerifyEmailChange = {
   kind: 'Document',
   definitions: [
@@ -28094,6 +28157,7 @@ export const VerifyEmailChange = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -28358,6 +28422,7 @@ export const Me = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },
@@ -28760,6 +28825,7 @@ export const Complete2FaLogin = {
           { kind: 'Field', name: { kind: 'Name', value: 'emailValidated' } },
           { kind: 'Field', name: { kind: 'Name', value: 'emailVerificationPending' } },
           { kind: 'Field', name: { kind: 'Name', value: 'twoFactorEnabled' } },
+          { kind: 'Field', name: { kind: 'Name', value: 'hasPassword' } },
           { kind: 'Field', name: { kind: 'Name', value: 'createdAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'updatedAt' } },
           { kind: 'Field', name: { kind: 'Name', value: 'isEmulating' } },

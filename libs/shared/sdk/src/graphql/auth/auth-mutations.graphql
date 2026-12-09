@@ -74,6 +74,10 @@ mutation ChangeEmail($input: ChangeEmailInput!) {
   changeEmail(input: $input)
 }
 
+mutation RequestAccountConfirmationCode {
+  requestAccountConfirmationCode
+}
+
 mutation VerifyEmailChange($token: String!) {
   verifyEmailChange(token: $token) {
     ...AuthUserDetails
