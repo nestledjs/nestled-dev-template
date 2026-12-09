@@ -118,7 +118,8 @@
     "signupSettings": [],
     "verifyEmailCode": ["GqlThrottlerGuard"],
     "verifyMyEmailCode": ["GqlAuthGuard", "GqlUserThrottlerGuard"],
-    "keepAccount": []
+    "keepAccount": [],
+    "requestAccountConfirmationCode": ["GqlAuthGuard"]
   },
   "libs/api/custom/src/lib/plugins/auth/oauth.controller.ts": {
     "googleCallback": [],
@@ -129,7 +130,8 @@
   "libs/api/custom/src/lib/plugins/auth/user-extension.resolver.ts": {
     "isEmulating": ["GqlAuthGuard"],
     "originalAdminId": ["GqlAuthGuard"],
-    "emailVerificationPending": []
+    "emailVerificationPending": [],
+    "hasPassword": []
   },
   "libs/api/custom/src/lib/plugins/billing/billing.resolver.ts": {
     "syncStripeProducts": ["AccessPolicyGuard", "GqlAuthAdminGuard"],

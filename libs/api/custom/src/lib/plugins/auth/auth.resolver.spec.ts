@@ -1,4 +1,8 @@
-import { ACCESS_POLICY_KEY } from '@nestled-template/api/utils'
+import {
+  ACCESS_POLICY_KEY,
+  GqlThrottlerGuard,
+  LOGIN_THROTTLE_KEY,
+} from '@nestled-template/api/utils'
 import { ConfigService } from '@nestjs/config'
 import { AuthResolver } from './auth.resolver'
 import { AuthStatus } from './dto'
@@ -43,6 +47,7 @@ describe('AuthResolver', () => {
       verifyEmail: jest.fn().mockResolvedValue(user),
       emulateUser: jest.fn().mockResolvedValue(token),
       changeEmail: jest.fn().mockResolvedValue(true),
+      requestAccountConfirmationCode: jest.fn().mockResolvedValue(true),
       verifyEmailChange: jest.fn().mockResolvedValue(user),
       changePassword: jest.fn().mockResolvedValue(true),
       endEmulation: jest.fn().mockResolvedValue(token),
@@ -328,7 +333,10 @@ describe('AuthResolver', () => {
   it('normalizes password recovery inputs and delegates account mutations with session data', async () => {
     await resolver.forgotPassword(context, { email: ' ADA@EXAMPLE.COM ' } as any)
     await resolver.resetPassword(context, { password: 'new-secret', token: 'reset-token' } as any)
-    await resolver.changeEmail(context, user, { newEmail: 'new@example.com' } as any)
+    await resolver.changeEmail(context, user, {
+      newEmail: 'new@example.com',
+      currentPassword: 'current-password',
+    } as any)
     await resolver.changePassword(context, user, { currentPassword: 'old' } as any)
 
     expect(authService.forgotPassword).toHaveBeenCalledWith(
@@ -337,7 +345,11 @@ describe('AuthResolver', () => {
       undefined,
     )
     expect(authService.resetPassword).toHaveBeenCalledWith('new-secret', 'reset-token', sessionInfo)
-    expect(authService.changeEmail).toHaveBeenCalledWith('user-1', 'new@example.com', sessionInfo)
+    // The confirmation travels with the change: the service refuses the change without it.
+    expect(authService.changeEmail).toHaveBeenCalledWith('user-1', 'new@example.com', sessionInfo, {
+      currentPassword: 'current-password',
+      emailCode: undefined,
+    })
     expect(authService.changePassword).toHaveBeenCalledWith(
       'user-1',
       { currentPassword: 'old' },
@@ -380,6 +392,23 @@ describe('AuthResolver', () => {
   // The role gate used to be an inline `if (!user.isSuperAdmin) throw` in the resolver body:
   // invisible to tooling, and it raised a bare Error rather than a Forbidden. It is declarative
   // metadata now, so assert the declaration — that is what actually enforces the restriction.
+  // The limits on the second factor are declared on the operation; a guard runs once per field of
+  // a GraphQL document, so several attempts in one request are counted one by one.
+  it('puts the 2FA step of sign-in under the login rate limit', () => {
+    const handler = AuthResolver.prototype.complete2FALogin
+
+    expect(Reflect.getMetadata(LOGIN_THROTTLE_KEY, handler)).toBe(true)
+    expect(Reflect.getMetadata('__guards__', handler)).toContain(GqlThrottlerGuard)
+  })
+
+  it('passes the hand-off token on, so its attempts are counted against it', async () => {
+    authService.complete2FALogin = jest.fn().mockResolvedValue(token) as any
+
+    await resolver.complete2FALogin(context, 'temp-token', '123456')
+
+    expect(authService.complete2FALogin).toHaveBeenCalledWith('temp-token', '123456', sessionInfo)
+  })
+
   it('declares the platform permission that restricts account unlocks', () => {
     const policy = Reflect.getMetadata(ACCESS_POLICY_KEY, AuthResolver.prototype.unlockAccount)
 
@@ -397,14 +426,19 @@ describe('AuthResolver', () => {
 
   it('delegates 2FA and OAuth account workflows', async () => {
     await resolver.setup2FA(user)
-    await resolver.enable2FA(context, user, { code: '123456' } as any)
+    await resolver.enable2FA(context, user, { code: '123456', emailCode: '482913' } as any)
+    await resolver.requestAccountConfirmationCode(user)
     await resolver.disable2FA(context, user, { code: '654321' } as any)
     await resolver.verify2FACode(user, { code: '111111' } as any)
     await resolver.linkOAuthAccount(user, { provider: OAuthProvider.GOOGLE, token: 'oauth-token' })
     await resolver.unlinkOAuthAccount(user, { provider: OAuthProvider.GITHUB })
 
     expect(authService.setup2FA).toHaveBeenCalledWith('user-1')
-    expect(authService.enable2FA).toHaveBeenCalledWith('user-1', '123456', sessionInfo)
+    expect(authService.enable2FA).toHaveBeenCalledWith('user-1', '123456', sessionInfo, {
+      currentPassword: undefined,
+      emailCode: '482913',
+    })
+    expect(authService.requestAccountConfirmationCode).toHaveBeenCalledWith('user-1')
     expect(authService.disable2FA).toHaveBeenCalledWith('user-1', { code: '654321' }, sessionInfo)
     expect(authService.verify2FALogin).toHaveBeenCalledWith('user-1', '111111')
     expect(oauthService.linkOAuthAccount).toHaveBeenCalledWith(

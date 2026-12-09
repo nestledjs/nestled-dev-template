@@ -1,0 +1,10 @@
+{
+  // For the e2e fixtures (scripts/e2e-*.ts): scripts the API e2e suite runs with tsx to call
+  // library code against the test database. tsx applies compiler options (decorators, path
+  // aliases) only to the files a tsconfig includes, and these fixtures import library modules that
+  // reach decorated classes, so the libs are included here. Not a typecheck project: tsconfig.json
+  // in this folder typechecks the fixtures with the other scripts.
+  "extends": "./tsconfig.json",
+  "include": ["e2e-*.ts", "../libs/**/*.ts"],
+  "exclude": ["../node_modules", "../libs/**/*.spec.ts"]
+}

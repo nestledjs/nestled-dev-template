@@ -238,6 +238,7 @@ type AdminUserDetails {
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
+  hasPassword: Boolean
   id: String!
   images: [StoredFile!]
   invitesSent: [Invite!]
@@ -406,6 +407,13 @@ input CancelInvitationInput {
 }
 
 input ChangeEmailInput {
+  """The current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
   newEmail: String!
 }
 
@@ -878,7 +886,13 @@ input DeleteOrganizationRoleInput {
 }
 
 input Disable2FAInput {
-  password: String!
+  """
+  The code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
+
+  """The current password. Required for an account that has one."""
+  password: String
 }
 
 type Email {
@@ -1836,6 +1850,7 @@ type Mutation {
   removeOrganizationLogo: Boolean!
   removeOrganizationMember(input: RemoveOrganizationMemberInput!): Boolean!
   removeUserAvatar: Boolean!
+  requestAccountConfirmationCode: Boolean!
   resendMyVerificationEmail: Boolean!
   resendOrganizationInvitation(input: ResendInvitationInput!): Boolean!
   resendVerificationEmail(captchaToken: String, email: String!): Boolean!
@@ -3693,6 +3708,7 @@ type User {
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
+  hasPassword: Boolean
   id: String!
   images: [StoredFile!]
   invitesSent: [Invite!]
@@ -4002,6 +4018,14 @@ input UserUpdateOrganizationInput {
 
 input Verify2FAInput {
   code: String!
+
+  """enable2FA: the current password. Required for an account that has one."""
+  currentPassword: String
+
+  """
+  enable2FA: the code from requestAccountConfirmationCode. Required for an account with no password.
+  """
+  emailCode: String
 }
 
 input VerifyEmailCodeInput {

@@ -36,6 +36,7 @@ describe('OAuth error page', () => {
       ['email_not_accepted', 'cannot be used'],
       ['too_many_attempts', 'Too many'],
       ['account_disabled', 'deactivated'],
+      ['invalid_state', 'not started in this browser'],
     ])('explains the sign-in refusal %s', (code, expected) => {
       expect(resolveErrorMessage(code)).toContain(expected)
     })
