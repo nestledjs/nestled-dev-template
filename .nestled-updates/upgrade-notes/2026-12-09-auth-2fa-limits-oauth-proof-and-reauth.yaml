@@ -6,12 +6,16 @@ priority: high
 area: auth
 type: security
 delivery: code-patch
+applyAfter:
+  - 2026-12-09-upload-path-and-type-validation
+  - 2026-12-09-refuse-placeholder-secrets-and-redact-logs
+  - 2026-12-09-org-role-binding-and-invite-token
 
 intent: >
   Four changes to sign-in and account security, under libs/api/custom/src/lib/plugins/auth with
   matching web forms. One additive migration (20261209120000_two_factor_limits_reset: the nullable
-  column User.twoFactorLimitsResetAt, safe to apply while the previous API serves). No new
-  environment variable. Deploy the API and the web together (see "Applying it").
+  column User.twoFactorLimitsResetAt, safe to apply while the previous API serves, and it MUST be
+  applied before the new API serves: see "Before deploying"). No new environment variable. Deploy the API and the web together (see "Applying it").
 
   1. Attempts at the two-factor code are limited (two-factor-attempts.ts, used by
   AuthService.verify2FALogin). Each attempt, authenticator code or backup code, is counted before
@@ -30,7 +34,11 @@ intent: >
   `GqlThrottlerGuard`, keyed by client address and the account the hand-off token names
   (loginThrottleSubject in libs/api/utils gql-throttler.guard.ts). The hand-off token now carries
   a random `jti`, so two sign-ins in the same second never share a token, and its lifetime is the
-  constant TEMP_2FA_TOKEN_TTL_SECONDS (300, as before).
+  constant TEMP_2FA_TOKEN_TTL_SECONDS (300, as before). A stored two-factor secret that no
+  configured key reads is the server's fault, not a wrong guess: the caller gets the same answer
+  as for a wrong code and the attempt limits still hold, but it does not count toward the day's
+  20, the owner is not mailed, and the API logs an error naming the account and the cause (never
+  the secret).
 
   2. A provider (Google, GitHub) sign-in whose address matches an existing account the identity is
   not linked to yet (OAuthService.findOrCreateUserFromOAuth, signInToExistingAccount):
@@ -56,7 +64,9 @@ intent: >
   - the address is unverified but the account is an established one (it verified an address
     before, holds a verified address, or has an email change pending: `changeEmail` rewrites the
     primary Email row in place as unverified): refused (`account_not_verified`) and nothing is
-    changed. Its owner verifies the address from their own session or mailbox first;
+    changed. Its owner verifies the address from their own session or mailbox first, or uses
+    "Forgot your password?" with that address; the web error page says both. A pending email
+    change counts for as long as its row carries the token, expired or not;
   - the address is only an unverified secondary address of the account: refused
     (`account_not_verified`);
   - the account was deactivated by an admin or its owner: nothing changes and the sign-in is
@@ -89,9 +99,19 @@ intent: >
   AccountConfirmationGuard (account-confirmation.guard.ts, placed after the guard that
   authenticates; it looks AuthService up at request time, so a module needs no import of
   AuthModule): `linkOAuthAccount`, `unlinkOAuthAccount`, `generateApiToken`, `rotateApiToken`,
-  `deleteUserAccount` and `transferOrganizationOwnership` (both resolvers that declare it). Each
-  of those six takes a new optional argument `confirmation: AccountConfirmationInput`
-  (`currentPassword`, `emailCode`). An account with a password must send its
+  `deleteUserAccount`, `transferOrganizationOwnership` (both resolvers that declare it) and the
+  superadmin's `mintAdminDataToken`. Each of those seven takes a new optional argument
+  `confirmation: AccountConfirmationInput` (`currentPassword`, `emailCode`). Four more take the
+  same argument and use it only when the role being handed out is the organization's Owner role:
+  `updateOrganizationMemberRole`, `createOrganizationInvitation`, `resendOrganizationInvitation`
+  and `addOrganizationMember`. Making someone an Owner lasts like a transfer does, so
+  OrganizationService.assertCanAssignRole asks the acting owner to confirm (the resolver passes
+  it `confirmAccountOwner`, the function the guard runs) after it has checked that the role is
+  this organization's Owner role and the caller an owner; every other role is assigned as before,
+  with nothing to confirm. Only a signed-in session can confirm: the guard, `confirmAccountOwner`
+  and `requestAccountConfirmationCode` refuse a request authenticated with an API token and an
+  emulated session outright (requireSignedInSession, now in signed-in-session.ts), before an
+  attempt is counted or a code mailed. An account with a password must send its
   current password; an account with no password (it signs in through a provider) must send
   `emailCode`, a 6-digit single-use code mailed to its CURRENT primary address by the new mutation
   `requestAccountConfirmationCode` (template `account-confirmation-code`; the code is stored in the
@@ -105,15 +125,26 @@ intent: >
   authenticator code before it spends the mailed code. Without a confirmation the answer
   is 403 `REAUTHENTICATION_REQUIRED`. Every confirmation attempt, right or wrong, counts against
   10 per account per 15 minutes (throttler storage, 429 past it), which also limits the current
-  password check of `changePassword`. `changeEmail` confirms before it answers whether the new
-  address is taken, and mails the old address a notice. Linking a provider and creating or
-  rotating an API token mail the account's primary address a notice
+  password check of `changePassword`. Right ones count too, on purpose: the attempt is counted
+  before anything is checked, which is what holds the limit for requests sent at once, and the
+  storage cannot take a count back. A mailed code is spent when it confirms, before the
+  operation's own checks: under the guard, and in `changeEmail` (which must not say whether an
+  address is taken before the caller is confirmed), a request that is then refused for another
+  reason has used its code, and the user asks for a new one. `changeEmail` and
+  `linkOAuthAccount` write only while the account is still at the auth generation the request
+  was confirmed at (a compare-and-set on the User row, in the same transaction), so a request
+  confirmed just before a provider sign-in took the account over, or before a password reset,
+  writes nothing after it. `changeEmail` confirms before it answers whether the new
+  address is taken, and mails the old address a notice. Linking a provider, creating or
+  rotating an API token and minting an admin data token mail the account's primary address a notice
   (AuthService.sendAccountSecurityNotice). GraphQL: `ChangeEmailInput` and
   `Verify2FAInput` gain optional `currentPassword` and `emailCode`; `Disable2FAInput.password`
   becomes optional and gains `emailCode`; `User.hasPassword` (Boolean, answered only for the
   caller's own account) tells the web which confirmation to ask for. The web security and profile
-  settings, the create-token dialogs (API tokens and AI settings), the delete-account form and the
-  transfer-ownership dialog ask for the password or the code
+  settings, the create-token dialogs (API tokens and AI settings), the admin data token card, the
+  delete-account form, the transfer-ownership dialog, and the members page when an owner invites
+  someone as Owner, makes a member an Owner or resends an Owner invitation, ask for the password
+  or the code
   (apps/web/app/components/account-confirmation.tsx; TransferOwnershipModal in libs/web takes it
   as an optional `confirmation` prop), the Change Password form is replaced by an explanation for an account with no password, and the
   login form returns to the password step on `TWO_FACTOR_ATTEMPTS_EXCEEDED`.
@@ -147,7 +178,12 @@ intent: >
   database-guards.ts). An app that took the earlier form of this note has it under scripts/
   (scripts/e2e-claim-unproven-account.ts, scripts/tsconfig.e2e-fixtures.json): delete those two.
 
-  Before deploying:
+    Before deploying:
+  - Apply the migration before the new API serves a request (`pnpm prisma:deploy` as a release
+    step, ahead of the new API processes). The Prisma client of the new API selects
+    User.twoFactorLimitsResetAt on every User read, so against a database without the column
+    every sign-in and every authenticated request fails. The column is nullable and unused by
+    the previous API, so applying it first is safe.
   - If the app shows provider sign-in buttons, check where they link. Each must go to
     `<API_URL>/api/auth/<provider>/authorize` on the same host as the callback URL registered
     with the provider. In a browser, start a sign-in and confirm the redirect to the provider
@@ -171,8 +207,8 @@ intent: >
   the state for each of them the same way (issueOAuthState, oauthStateMatches) and route its
   "address matches an existing account" case through signInToExistingAccount. An app with its own
   clients of `enable2FA`, `changeEmail` or `disable2FA` (mobile, scripts, tests) must send
-  `currentPassword` or `emailCode`, and its own clients of the six guarded operations must send
-  `confirmation`: a script or integration that creates API tokens with a session and no password
+  `currentPassword` or `emailCode`, and its own clients of the seven guarded operations (and of
+  the four role operations, when they hand out Owner) must send `confirmation`: a script or integration that creates API tokens with a session and no password
   stops working. Apply the migration (`pnpm prisma:deploy`), regenerate the schema and SDK
   (`pnpm db-update`); the new operations and the guard are recorded in
   .nestled-updates/security/guard-baseline.json with
@@ -180,7 +216,8 @@ intent: >
   Deploy the API and the web together. The new web against an older API fails: its Me document
   selects `hasPassword` and its mutations pass `confirmation`, which an older API does not have.
   The older web against the new API loads, but creating a token, deleting the account and
-  transferring ownership answer "Enter your current password" with no field to type it in.
+  transferring ownership, minting an admin data token and granting Owner answer "Enter your
+  current password" with no field to type it in.
 
 why: >
   The second factor could be tried without a limit of its own. A provider sign-in joined an
@@ -200,6 +237,17 @@ why: >
   - Creating an API token (API tokens and AI settings), deleting the account and transferring an
     organization ask for the current password too, or the mailed code. Linking or unlinking a
     provider and rotating a token have no screen in the template, and need it over the API.
+    - An owner who invites someone as Owner, makes a member an Owner, or resends an Owner
+    invitation is asked for their password (or the mailed code) first. Other roles are assigned
+    as before.
+  - A superadmin is asked for their password (or the mailed code) when creating an admin data
+    token, and is mailed a notice when one is created.
+  - Support staff emulating a user can no longer create or rotate API tokens for them, delete
+    the account, transfer its organization, grant Owner, or link and unlink providers: these
+    need the owner's own signed-in session. The same holds for requests made with an API token.
+  - A mailed confirmation code is used up by the request it confirms even when that request is
+    then refused for another reason (the new email address is already taken, say); the user asks
+    for a new code. At most 3 are mailed per 15 minutes and 10 per day.
   - The old address receives a notice when the email address is changed. The account's address
     receives one when a provider is linked and when an API token is created or rotated.
   - A confirmation code and an address-verification code replace each other: asking for one makes
@@ -217,7 +265,8 @@ why: >
     provider linked to the account before (say GitHub, when they now use Google) is unlinked and
     must be linked again. An account that verified an address at any time, or has an email
     change waiting to be confirmed, is never taken over this way: the provider sign-in is
-    refused and the page says to verify the address first.
+    refused and the page says to verify the address from the existing session, or to use
+    "Forgot your password?" with that address.
   - A provider sign-in must be started and finished in the same browser within 10 minutes;
     otherwise the error page says so and the user starts again. Sign-in buttons must link to the
     API's own origin (see 3), or every provider sign-in ends on that error page. Two sign-ins
@@ -236,7 +285,12 @@ affectedPaths:
   - libs/api/custom/src/lib/plugins/auth/dto/index.ts
   - libs/api/custom/src/lib/plugins/api-tokens/api-tokens.resolver.ts
   - libs/api/custom/src/lib/plugins/api-tokens/api-tokens.resolver.spec.ts
-  - libs/api/custom/src/lib/default/organization/organization.resolver.ts
+    - libs/api/custom/src/lib/default/organization/organization.resolver.ts
+  - libs/api/custom/src/lib/default/organization/organization.service.ts
+  - libs/api/custom/src/lib/default/organization/organization.service.spec.ts
+  - libs/api/custom/src/lib/plugins/auth/signed-in-session.ts
+  - libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.resolver.ts
+  - libs/api/custom/src/lib/plugins/api-tokens/admin-data-token.resolver.spec.ts
   - libs/api/prisma/src/lib/schemas/schema.prisma
   - libs/api/prisma/src/lib/migrations/20261209120000_two_factor_limits_reset/migration.sql
   - libs/api/custom/src/lib/plugins/auth/claim-unproven-account.ts
@@ -267,7 +321,8 @@ affectedPaths:
   - libs/shared/sdk/src/graphql/auth/auth-fragments.graphql
   - libs/shared/sdk/src/graphql/auth/auth-mutations.graphql
   - libs/shared/sdk/src/graphql/auth/account-management.graphql
-  - libs/shared/sdk/src/graphql/api-token/api-token-mutations.graphql
+    - libs/shared/sdk/src/graphql/api-token/api-token-mutations.graphql
+  - libs/shared/sdk/src/graphql/organization/organization-mutations.graphql
   - libs/shared/sdk/src/generated/graphql.ts
   - api-schema.graphql
   - .nestled-updates/security/guard-baseline.json
@@ -280,7 +335,11 @@ affectedPaths:
   - apps/web/app/routes/settings/api-tokens.tsx
   - apps/web/app/routes/settings/ai.tsx
   - apps/web/app/routes/settings/_mcp-shared.tsx
-  - apps/web/app/routes/settings/_shared-sections.tsx
+    - apps/web/app/routes/settings/_shared-sections.tsx
+  - apps/web/app/routes/settings/_admin-data-token.tsx
+  - apps/web/app/routes/settings/members.tsx
+  - apps/web/tests/routes/admin-data-token-card.spec.tsx
+  - apps/web/tests/routes/settings/members.spec.tsx
   - libs/web/src/lib/modals/transfer-ownership-modal.tsx
   - apps/web/tests/routes/settings/account.spec.tsx
   - apps/web/tests/routes/settings/api-tokens.spec.tsx

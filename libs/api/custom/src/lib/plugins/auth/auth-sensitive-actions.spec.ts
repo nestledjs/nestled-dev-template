@@ -1,4 +1,4 @@
-import { HttpException } from '@nestjs/common'
+import { HttpException, Logger } from '@nestjs/common'
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler'
 import { AuthService } from './auth.service'
 import { validatePassword } from './auth.helper'
@@ -251,6 +251,54 @@ describe('AuthService sensitive actions', () => {
       expect(verify2FACode).not.toHaveBeenCalled()
     })
 
+    describe('when no configured key reads the stored secret', () => {
+      const decryptSecret = jest.requireMock('./twofa.helper').decryptSecret as jest.Mock
+      let logged: jest.SpyInstance
+
+      beforeEach(() => {
+        decryptSecret.mockImplementation(() => {
+          throw new Error('bad decrypt')
+        })
+        logged = jest.spyOn(Logger, 'error').mockImplementation(() => undefined)
+      })
+
+      afterEach(() => {
+        decryptSecret.mockReset().mockReturnValue('decrypted-secret')
+        logged.mockRestore()
+      })
+
+      it('answers like a wrong code, and says why in the server log only', async () => {
+        expect(await complete('token-a', RIGHT_CODE)).toBe('Invalid 2FA code. Please try again.')
+
+        expect(logged).toHaveBeenCalledTimes(1)
+        expect(logged.mock.calls[0][0]).toContain('cannot be read with any configured key')
+        expect(logged.mock.calls[0][0]).not.toContain('encrypted-secret')
+      })
+
+      it('does not count toward the daily lock, and does not tell the owner their password is known', async () => {
+        const limiter = (service as any).twoFactorAttempts
+        for (let index = 0; index < TWO_FACTOR_DAILY_WRONG_LIMIT - 1; index++) {
+          await limiter.countWrongCode({ id: 'user-1', authGeneration: 0 })
+        }
+        const countWrongCode = jest.spyOn(limiter, 'countWrongCode')
+
+        // Would be the code that trips the day's lock, were it counted as wrong.
+        await complete('token-a', RIGHT_CODE)
+
+        expect(countWrongCode).not.toHaveBeenCalled()
+        expect(mailer.sendTemplate).not.toHaveBeenCalled()
+        expect(securityEvents['logTwoFactorCodeRejected']).not.toHaveBeenCalled()
+      })
+
+      it('still holds the attempt limits', async () => {
+        for (let index = 0; index < TWO_FACTOR_MAX_ATTEMPTS_PER_LOGIN; index++) {
+          await complete('token-a', RIGHT_CODE)
+        }
+
+        expect(await complete('token-a', RIGHT_CODE)).toBe('TWO_FACTOR_ATTEMPTS_EXCEEDED')
+      })
+    })
+
     it('does not count a right code against the day', async () => {
       for (let index = 0; index < 3; index++) {
         expect(await complete(`token-${index}`, RIGHT_CODE)).toBe('ok')
@@ -482,6 +530,24 @@ describe('AuthService sensitive actions', () => {
       }
 
       expect(await change('one-more-guess')).toBe('throttled')
+    })
+
+    it('changes no address once the auth generation has moved on since the confirmation', async () => {
+      // The account changed hands (a claim, a password reset) between the confirmation and the
+      // write: the stored generation is no longer the one that was confirmed.
+      const confirmed = data.user.findUnique.getMockImplementation()
+      data.user.findUnique.mockImplementation(async (...args: unknown[]) => {
+        const read = { ...(await confirmed(...args)) }
+        row['authGeneration'] = 1
+        return read
+      })
+
+      expect(await outcome(changes[0][1]({ currentPassword: RIGHT_PASSWORD }))).toBe(
+        'Your session is no longer valid. Please sign in again.',
+      )
+      expect(data.email.update).not.toHaveBeenCalled()
+      expect(row['emailValidated']).toBeUndefined()
+      expect(mailer.sendTemplate).not.toHaveBeenCalled()
     })
 
     it('answers a taken address only after the account is confirmed', async () => {

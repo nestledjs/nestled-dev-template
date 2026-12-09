@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnauthorizedException,
   Optional,
 } from '@nestjs/common'
 import { JwtService } from '@nestjs/jwt'
@@ -1756,9 +1757,13 @@ export class AuthService {
     // time — left alive, a link sent to the old address would verify the new one. Every token
     // mint and redemption path locks the User row before touching Email, so taking it first here
     // serializes them against this change instead of letting them interleave (or deadlock).
-    await this.data.$transaction([
-      this.data.user.update({
-        where: { id: userId },
+    //
+    // Only while the account is still at the generation it was confirmed at: a claim, a password
+    // reset or a sign-out everywhere in between moves it on, and a change confirmed before that
+    // must not move the account's address after it.
+    await this.data.$transaction(async tx => {
+      const current = await tx.user.updateMany({
+        where: { id: user.id, authGeneration: user.authGeneration },
         // The code is bound to the old address by its hash already; cleared anyway, so nothing
         // minted for the old address survives the change.
         data: {
@@ -1769,8 +1774,11 @@ export class AuthService {
           emailVerificationCodeExpires: null,
           emailVerificationCodeAttempts: 0,
         },
-      }),
-      this.data.email.update({
+      })
+      if (current.count === 0) {
+        throw new UnauthorizedException('Your session is no longer valid. Please sign in again.')
+      }
+      await tx.email.update({
         where: { id: primaryEmail.id },
         data: {
           email: cleanEmail,
@@ -1778,8 +1786,8 @@ export class AuthService {
           verifyToken,
           verifyExpires,
         },
-      }),
-    ])
+      })
+    })
 
     // Log security event with IP context
     await this.securityEvents.logEmailChanged(userId, primaryEmail.email, cleanEmail, {
@@ -2827,6 +2835,17 @@ export class AuthService {
       Logger.log(`Backup code used for 2FA login by user ${userId}`)
       await this.recordTwoFactorVerification(userId, 'backup_code')
       return true
+    }
+
+    if (stored === undefined) {
+      // No configured key reads the stored secret, so no authenticator code can ever be right:
+      // that is the server's fault, not a wrong guess. It does not count toward the day's lock and
+      // the owner is not told that someone knows their password. The caller gets the same answer
+      // as for a wrong code; the attempt limits above still held.
+      Logger.error(
+        `2FA secret of user ${userId} cannot be read with any configured key: authenticator codes cannot be checked until the key is restored (see the 2FA key rotation docs)`,
+      )
+      return false
     }
 
     // A rejected code is a SecurityEvent on the account, not an AuditLog row with the owner as

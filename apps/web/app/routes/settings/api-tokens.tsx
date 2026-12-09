@@ -200,7 +200,7 @@ export default function ApiTokensSettings() {
         </details>
       )}
 
-      {user?.isSuperAdmin && <AdminDataTokenCard />}
+      {user?.isSuperAdmin && <AdminDataTokenCard hasPassword={user?.hasPassword} />}
 
       <McpSetupCards tools={AVAILABLE_TOOLS} />
 

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { AxiosResponse } from 'axios'
 import { TestHelpers, type GraphQLResponse, type TestUser } from '../support/test-helpers'
+import { DEFAULT_TEST_PASSWORD } from '../support/factories/user.factory'
 import { sql, testDatabaseUrl } from '../support/test-db'
 
 // Organization roles are per organization, the Owner role is handed out by owners only, an
@@ -508,12 +509,16 @@ describe('organization role assignment, invitation tokens and member profiles', 
         expect(added.data.errors).toBeUndefined()
       }
 
-      const TRANSFER = `mutation T($input: TransferOwnershipInput!) { transferOrganizationOwnership(input: $input) }`
+      // A transfer is confirmed with the owner's password, so both requests carry it.
+      const TRANSFER = `mutation T($input: TransferOwnershipInput!, $confirmation: AccountConfirmationInput) {
+        transferOrganizationOwnership(input: $input, confirmation: $confirmation)
+      }`
       const results = await Promise.all(
         candidates.map(candidate =>
           errorsOf(
             TestHelpers.authenticatedGraphql(TRANSFER, founder, {
               input: { organizationId: org, newOwnerUserId: candidate.id },
+              confirmation: { currentPassword: DEFAULT_TEST_PASSWORD },
             }),
           ),
         ),

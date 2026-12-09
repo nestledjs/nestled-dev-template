@@ -1874,9 +1874,105 @@ describe('OrganizationService', () => {
       data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x', name: 'Owner' }))
       data.organizationMember.create.mockResolvedValue({ id: 'membership-1' })
 
-      await expect(service.addOrganizationMember('owner-user', addInput)).resolves.toBe(true)
+      const confirm = jest.fn().mockResolvedValue(undefined)
+
+      await expect(service.addOrganizationMember('owner-user', addInput, confirm)).resolves.toBe(
+        true,
+      )
+      expect(confirm).toHaveBeenCalledTimes(1)
       expect(data.organizationMember.create).toHaveBeenCalledWith({
         data: { userId: 'new-user', organizationId: 'org-123', roleId: 'role-x' },
+      })
+    })
+
+    describe('handing out the Owner role asks the owner to confirm their account', () => {
+      const refused = new ForbiddenException('Enter your current password to confirm this change.')
+      const asOwner = (permission = canInvite) => {
+        data.organizationMember.findFirst
+          .mockResolvedValueOnce(permission)
+          .mockResolvedValueOnce(ownerMembership)
+        data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x', name: 'Owner' }))
+      }
+
+      it('adds nobody as Owner when the owner does not confirm', async () => {
+        asOwner()
+
+        await expect(
+          service.addOrganizationMember(
+            'owner-user',
+            addInput,
+            jest.fn().mockRejectedValue(refused),
+          ),
+        ).rejects.toBe(refused)
+        expect(data.organizationMember.create).not.toHaveBeenCalled()
+      })
+
+      it('adds nobody as Owner when the caller has no way to confirm', async () => {
+        asOwner()
+
+        await expect(service.addOrganizationMember('owner-user', addInput)).rejects.toThrow(
+          new ForbiddenException('Assigning the Owner role needs the owner to confirm it'),
+        )
+        expect(data.organizationMember.create).not.toHaveBeenCalled()
+      })
+
+      it('makes no member an Owner when the owner does not confirm', async () => {
+        asOwner(canUpdate)
+
+        await expect(
+          service.updateOrganizationMemberRole(
+            'owner-user',
+            { organizationId: 'org-123', userId: 'member-1', roleId: 'role-x' } as never,
+            jest.fn().mockRejectedValue(refused),
+          ),
+        ).rejects.toBe(refused)
+        expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
+      })
+
+      it('invites nobody as Owner when the owner does not confirm', async () => {
+        asOwner()
+
+        await expect(
+          service.createOrganizationInvitation(
+            'owner-user',
+            { organizationId: 'org-123', email: 'new@example.com', roleId: 'role-x' } as never,
+            jest.fn().mockRejectedValue(refused),
+          ),
+        ).rejects.toBe(refused)
+        expect(data.invite.create).not.toHaveBeenCalled()
+      })
+
+      it('does not renew an Owner invitation when the owner does not confirm', async () => {
+        data.invite.findUnique.mockResolvedValue({
+          id: 'invite-1',
+          organizationId: 'org-123',
+          roleId: 'role-x',
+          status: 'PENDING',
+        })
+        asOwner()
+
+        await expect(
+          service.resendOrganizationInvitation(
+            'owner-user',
+            { invitationId: 'invite-1' } as never,
+            jest.fn().mockRejectedValue(refused),
+          ),
+        ).rejects.toBe(refused)
+        expect(data.invite.update).not.toHaveBeenCalled()
+      })
+
+      it('asks for nothing when the role is not the Owner role', async () => {
+        data.organizationMember.findFirst
+          .mockResolvedValueOnce(canInvite)
+          .mockResolvedValueOnce(null)
+        data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x' }))
+        data.organizationMember.create.mockResolvedValue({ id: 'membership-1' })
+        const confirm = jest.fn()
+
+        await expect(service.addOrganizationMember('admin-user', addInput, confirm)).resolves.toBe(
+          true,
+        )
+        expect(confirm).not.toHaveBeenCalled()
       })
     })
 

@@ -53,7 +53,9 @@ describe('OAuthService', () => {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
         create: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $transaction: jest.fn(async (run: (tx: unknown) => unknown) => run(mockData)),
       // The address lookup of a provider sign-in: no account holds the address unless a spec says so.
       email: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -301,6 +303,39 @@ describe('OAuthService', () => {
       expect(service.verifyGitHubCode).toHaveBeenCalledWith(code)
       expect(mockData.oAuthAccount.create).toHaveBeenCalled()
     })
+    describe('for a request confirmed at a known auth generation', () => {
+      beforeEach(() => {
+        mockData.oAuthAccount.findUnique.mockResolvedValue(null)
+        mockData.oAuthAccount.create.mockResolvedValue({ id: 'oauth-1' })
+        jest.spyOn(service, 'verifyGoogleToken').mockResolvedValue({
+          emailVerified: true,
+          provider: OAuthProvider.GOOGLE,
+          providerUserId: 'google-user-id',
+          email: 'user@example.com',
+        })
+      })
+
+      it('links only while the account is still at that generation, taking the User row first', async () => {
+        await service.linkOAuthAccount('user-123', OAuthProvider.GOOGLE, 'google-token', 4)
+
+        expect(mockData.user.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { id: 'user-123', authGeneration: 4 } }),
+        )
+        expect(mockData.user.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+          mockData.oAuthAccount.create.mock.invocationCallOrder[0],
+        )
+      })
+
+      it('links nothing once the generation has moved on: the account changed hands in between', async () => {
+        mockData.user.updateMany.mockResolvedValue({ count: 0 })
+
+        await expect(
+          service.linkOAuthAccount('user-123', OAuthProvider.GOOGLE, 'google-token', 4),
+        ).rejects.toThrow('Your session is no longer valid. Please sign in again.')
+        expect(mockData.oAuthAccount.create).not.toHaveBeenCalled()
+      })
+    })
+
     it('should throw ConflictException when OAuth account is already linked to same user', async () => {
       const userId = 'user-123'
       const token = 'google-token'
