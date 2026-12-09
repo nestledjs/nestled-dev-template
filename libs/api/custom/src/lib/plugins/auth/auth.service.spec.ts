@@ -87,6 +87,7 @@ describe('AuthService', () => {
       organizationMember: {
         create: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findFirst: jest.fn(),
       },
       organizationInvitation: {
@@ -95,6 +96,7 @@ describe('AuthService', () => {
       },
       invite: {
         findUnique: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       role: {
         findFirst: jest.fn(),
@@ -121,6 +123,8 @@ describe('AuthService', () => {
         findUnique: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      // The membership lock (lockOrganizationMemberships) is two raw SELECT ... FOR NO KEY UPDATE.
+      $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(arg => {
         // Handle both callback and array forms
         if (typeof arg === 'function') {
@@ -2748,14 +2752,33 @@ describe('AuthService', () => {
       mockData.role.findFirst
         .mockResolvedValueOnce(mockOwnerRole as any)
         .mockResolvedValueOnce(mockAdminRole as any)
-      mockData.organizationMember.update.mockResolvedValue({} as any)
       const result = await service.transferOrganizationOwnership(
         currentOwnerId,
         organizationId,
         newOwnerId,
       )
       expect(result).toBe(true)
-      expect(mockData.organizationMember.update).toHaveBeenCalledTimes(2)
+      // Under the membership lock, the owner is looked up by this organization's own Owner role,
+      // and every row of each user is written: the previous owner first, then the new one.
+      expect(mockData.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(mockData.organizationMember.findFirst).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          where: {
+            userId: currentOwnerId,
+            organizationId,
+            role: { name: 'Owner', organizationId },
+          },
+        }),
+      )
+      expect(mockData.organizationMember.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { userId: currentOwnerId, organizationId },
+        data: { roleId: 'role-admin' },
+      })
+      expect(mockData.organizationMember.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { userId: newOwnerId, organizationId },
+        data: { roleId: 'role-owner' },
+      })
       // Written as part of the role-swap transaction, not after it.
       expect(mockData.auditLog.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -2942,6 +2965,15 @@ describe('AuthService', () => {
       mockData.email.findFirst.mockResolvedValue({ email: 'invited@example.com', primary: true })
       const result = await service.registerWithInvitation(payload, {} as any)
       expect(result).toBeDefined()
+      // The invitation is used exactly once, under the membership lock.
+      expect(mockData.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(mockData.invite.updateMany).toHaveBeenCalledWith({
+        where: { id: 'invite-123', status: 'PENDING' },
+        data: { status: 'ACCEPTED' },
+      })
+      expect(mockData.organizationMember.create).toHaveBeenCalledWith({
+        data: { userId: 'user-new', organizationId: 'org-123', roleId: 'role-member' },
+      })
       if (result) {
         expect(result.token).toBe('new-jwt-token')
       }
@@ -2994,6 +3026,43 @@ describe('AuthService', () => {
       )
       expect(mockData.user.create).not.toHaveBeenCalled()
       expect(mockData.organizationMember.create).not.toHaveBeenCalled()
+    })
+    it('adds nobody when the invitation was used or cancelled in the meantime', async () => {
+      ;(require('./auth.helper').generateUsernameSlug as jest.Mock).mockReturnValue('new.user')
+      ;(require('./auth.helper').hashPassword as jest.Mock).mockReturnValue('hashed-password')
+      mockData.invite.findUnique.mockResolvedValue({
+        id: 'invite-123',
+        email: 'invited@example.com',
+        status: 'PENDING',
+        expiresAt: new Date(Date.now() + 86400000),
+        organizationId: 'org-123',
+        roleId: 'role-member',
+        organization: { id: 'org-123', name: 'Test Organization' },
+        role: { id: 'role-member', name: 'Member' },
+      } as any)
+      mockData.role.findFirst.mockResolvedValue({ id: 'role-member' } as any)
+      mockData.user.findUnique.mockResolvedValue(null)
+      mockData.user.create.mockResolvedValue({
+        id: 'user-new',
+        username: 'new.user',
+        emails: [{ email: 'invited@example.com', primary: true }],
+      } as any)
+      mockData.invite.updateMany.mockResolvedValue({ count: 0 })
+
+      await expect(
+        service.registerWithInvitation(
+          {
+            invitationToken: 'valid-invite-token',
+            email: 'invited@example.com',
+            firstName: 'New',
+            lastName: 'User',
+            password: 'Password123!',
+          },
+          {} as any,
+        ),
+      ).rejects.toThrow('This invitation has already been used or expired')
+      expect(mockData.organizationMember.create).not.toHaveBeenCalled()
+      expect(mockSessionService.createSession).not.toHaveBeenCalled()
     })
     it('with REQUIRE_EMAIL_VERIFICATION on, an invitee joins but gets no session until it verifies', async () => {
       configOverrides['signupProtection.requireEmailVerification'] = true

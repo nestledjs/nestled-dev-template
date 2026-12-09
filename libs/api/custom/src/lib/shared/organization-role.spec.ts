@@ -1,6 +1,7 @@
 import {
   findOrganizationRole,
   isOrganizationOwnerRole,
+  lockOrganizationMemberships,
   ORGANIZATION_MEMBER_USER_SELECT,
 } from './organization-role'
 
@@ -58,5 +59,40 @@ describe('ORGANIZATION_MEMBER_USER_SELECT', () => {
       email: true,
       primary: true,
     })
+  })
+})
+
+describe('lockOrganizationMemberships', () => {
+  /** The SQL text and values of each tagged-template call, in order. */
+  const statements = (queryRaw: jest.Mock) =>
+    queryRaw.mock.calls.map(([strings, ...values]) => ({
+      sql: (strings as readonly string[]).join('?').replaceAll(/\s+/g, ' ').trim(),
+      values,
+    }))
+
+  it('locks the accounts first, in id order, then the organization', async () => {
+    const $queryRaw = jest.fn().mockResolvedValue([])
+
+    await lockOrganizationMemberships({ $queryRaw } as never, 'org-1', [
+      'user-b',
+      'user-a',
+      'user-b',
+    ])
+
+    const [accounts, organization] = statements($queryRaw)
+    expect($queryRaw).toHaveBeenCalledTimes(2)
+    expect(accounts.sql).toBe('SELECT id FROM "User" WHERE id IN (?) ORDER BY id FOR NO KEY UPDATE')
+    // One Prisma.join of the distinct ids.
+    expect((accounts.values[0] as { values: string[] }).values).toEqual(['user-b', 'user-a'])
+    expect(organization.sql).toBe('SELECT id FROM "Organization" WHERE id = ? FOR NO KEY UPDATE')
+    expect(organization.values).toEqual(['org-1'])
+  })
+
+  it('locks only the organization when no account is named', async () => {
+    const $queryRaw = jest.fn().mockResolvedValue([])
+    await lockOrganizationMemberships({ $queryRaw } as never, 'org-1', [])
+    expect(statements($queryRaw).map(statement => statement.sql)).toEqual([
+      'SELECT id FROM "Organization" WHERE id = ? FOR NO KEY UPDATE',
+    ])
   })
 })

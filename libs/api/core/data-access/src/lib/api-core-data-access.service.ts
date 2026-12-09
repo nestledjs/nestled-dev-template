@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
+import { BadRequestException, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common'
 import { Prisma, PrismaClient } from '@nestled-template/api/prisma'
 import { DATABASE_MODELS } from '@nestled-template/shared/sdk'
 import { CorePagingInput } from './dto/core-paging.input'
@@ -43,6 +43,33 @@ const clampTake = (take: number): number => {
 // in from the generator; tracked in nestledjs/nestled.
 const resolveOrderBy = (orderBy: string): string =>
   getSortableFieldNames().has(orderBy) ? orderBy : 'id'
+
+// `searchFields` reaches Prisma as `{ [field]: { contains } }`. A name the caller cannot read must
+// never get there: counting the rows that match a substring recovers the column one character at a
+// time, `@graphqlOmit` columns included. The allow-list is the text columns of DATABASE_MODELS,
+// which is generated without omitted fields. Like the sort allow-list it is the union across models
+// (the generated callers do not pass their model), which is exact as long as no omitted column
+// shares its name with a readable one; the spec checks that against schema.prisma.
+let searchableFieldNames: Set<string> | undefined
+
+const getSearchableFieldNames = (): Set<string> => {
+  searchableFieldNames ??= new Set(
+    DATABASE_MODELS.flatMap(model =>
+      model.fields
+        .filter(field => field.kind === 'scalar' && field.type === 'String' && !field.isList)
+        .map(field => field.name),
+    ),
+  )
+  return searchableFieldNames
+}
+
+// Refused, not dropped: a search with its fields silently removed would answer with every row.
+const assertSearchableFields = (searchFields: readonly string[]): void => {
+  const searchable = getSearchableFieldNames()
+  if (searchFields.some(field => typeof field !== 'string' || !searchable.has(field))) {
+    throw new BadRequestException('searchFields names a field that cannot be searched')
+  }
+}
 
 type PrismaClientWithQueryEvents = PrismaClient & {
   $on(event: 'query', callback: (event: Prisma.QueryEvent) => void): void
@@ -135,6 +162,9 @@ export class ApiCoreDataAccessService
     if (Object.keys(filters).length > 0) {
       andConditions.push(filters)
     }
+
+    // Checked whether or not there is a search term, so the answer never depends on the term.
+    assertSearchableFields(searchFields)
 
     if (trimmedSearch && searchFields.length > 0) {
       const terms = trimmedSearch.includes(' ')

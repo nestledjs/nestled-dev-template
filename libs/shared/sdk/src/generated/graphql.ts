@@ -271,7 +271,7 @@ export type AdminUserDetails = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
-  emailVerificationPending: Scalars['Boolean']['output']
+  emailVerificationPending?: Maybe<Scalars['Boolean']['output']>
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -4597,7 +4597,7 @@ export type User = {
   deactivatedAt?: Maybe<Scalars['DateTime']['output']>
   displayName?: Maybe<Scalars['String']['output']>
   emailValidated: Scalars['Boolean']['output']
-  emailVerificationPending: Scalars['Boolean']['output']
+  emailVerificationPending?: Maybe<Scalars['Boolean']['output']>
   emails?: Maybe<Array<Email>>
   failedLoginCount: Scalars['Int']['output']
   firstName?: Maybe<Scalars['String']['output']>
@@ -9121,7 +9121,7 @@ export type UserTokenDetailsFragment = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9173,7 +9173,7 @@ export type AuthUserDetailsFragment = {
   bio?: string | null
   isSuperAdmin: boolean
   emailValidated: boolean
-  emailVerificationPending: boolean
+  emailVerificationPending?: boolean | null
   twoFactorEnabled: boolean
   createdAt: any
   updatedAt: any
@@ -9237,7 +9237,7 @@ export type LoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9303,7 +9303,7 @@ export type RegisterMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9369,7 +9369,7 @@ export type RegisterWithInvitationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9438,7 +9438,7 @@ export type ResetPasswordMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9496,7 +9496,7 @@ export type VerifyEmailMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9577,7 +9577,7 @@ export type VerifyMyEmailCodeMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9648,7 +9648,7 @@ export type EmulateUserMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9712,7 +9712,7 @@ export type EndEmulationMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
@@ -9777,7 +9777,7 @@ export type VerifyEmailChangeMutation = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -9864,7 +9864,7 @@ export type MeQuery = {
     bio?: string | null
     isSuperAdmin: boolean
     emailValidated: boolean
-    emailVerificationPending: boolean
+    emailVerificationPending?: boolean | null
     twoFactorEnabled: boolean
     createdAt: any
     updatedAt: any
@@ -10013,7 +10013,7 @@ export type Complete2FaLoginMutation = {
       bio?: string | null
       isSuperAdmin: boolean
       emailValidated: boolean
-      emailVerificationPending: boolean
+      emailVerificationPending?: boolean | null
       twoFactorEnabled: boolean
       createdAt: any
       updatedAt: any
