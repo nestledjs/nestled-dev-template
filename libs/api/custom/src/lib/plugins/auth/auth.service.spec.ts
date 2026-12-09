@@ -1931,7 +1931,6 @@ describe('AuthService', () => {
         verified: false,
         verifyToken: 'email-verify-token',
       } as any)
-      mockData.user.update.mockResolvedValue(mockUser as any)
       const result = await service.changeEmail(userId, newEmail, {} as any, {
         currentPassword: 'current-password',
       })
@@ -1940,7 +1939,7 @@ describe('AuthService', () => {
       // Implementation updates the email record, not user with pendingEmail
       expect(mockData.email.update).toHaveBeenCalled()
       // The signup token was minted for the old address; redeeming it would verify the new one.
-      expect(mockData.user.update).toHaveBeenCalledWith(
+      expect(mockData.user.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             emailValidated: false,
@@ -1951,7 +1950,7 @@ describe('AuthService', () => {
       )
       // Same transaction, User row locked first — the order every token path uses.
       expect(mockData.$transaction).toHaveBeenCalledTimes(1)
-      expect(mockData.user.update.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(mockData.user.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
         mockData.email.update.mock.invocationCallOrder[0],
       )
       expect(mockEmailService.sendTemplate).toHaveBeenCalledWith(

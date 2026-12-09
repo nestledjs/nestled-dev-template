@@ -1,4 +1,5 @@
-import { Args, Mutation, Query, ResolveField, Resolver, Parent } from '@nestjs/graphql'
+import { Args, Context, Mutation, Query, ResolveField, Resolver, Parent } from '@nestjs/graphql'
+import { ModuleRef } from '@nestjs/core'
 import { UseGuards, Injectable } from '@nestjs/common'
 import {
   Authenticated,
@@ -10,6 +11,7 @@ import {
   RequireOrganizationPermission,
   RequireVerifiedEmail,
 } from '@nestled-template/api/utils'
+import type { NestContextType } from '@nestled-template/api/utils'
 import {
   Organization,
   User,
@@ -21,6 +23,7 @@ import { OrganizationService } from './organization.service'
 import {
   ACCOUNT_CONFIRMATION_ARG,
   AccountConfirmationGuard,
+  confirmAccountOwner,
 } from '../../plugins/auth/account-confirmation.guard'
 import { AccountConfirmationInput } from '../../plugins/auth/dto/account-confirmation.input'
 import {
@@ -45,7 +48,18 @@ import {
 @Resolver(() => Organization)
 @Injectable()
 export class OrganizationResolver {
-  constructor(private readonly customService: OrganizationService) {}
+  constructor(
+    private readonly customService: OrganizationService,
+    private readonly moduleRef: ModuleRef,
+  ) {}
+
+  /**
+   * How the service asks the acting owner to confirm their account. It runs this only when the
+   * role being handed out is the organization's Owner role: every other role is assigned as before.
+   */
+  private ownerGrantConfirmation(context: NestContextType, confirmation: unknown) {
+    return () => confirmAccountOwner(this.moduleRef, context.req, confirmation)
+  }
 
   // Custom user-specific Organization operations
 
@@ -91,8 +105,14 @@ export class OrganizationResolver {
   async addOrganizationMember(
     @CtxUser() user: User,
     @Args('input') input: AddOrganizationMemberInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) confirmation?: AccountConfirmationInput,
+    @Context() context?: NestContextType,
   ): Promise<boolean> {
-    return this.customService.addOrganizationMember(user.id, input)
+    return this.customService.addOrganizationMember(
+      user.id,
+      input,
+      this.ownerGrantConfirmation(context as NestContextType, confirmation),
+    )
   }
 
   @Mutation(() => Boolean)
@@ -113,8 +133,14 @@ export class OrganizationResolver {
   async updateOrganizationMemberRole(
     @CtxUser() user: User,
     @Args('input') input: UpdateMemberRoleInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) confirmation?: AccountConfirmationInput,
+    @Context() context?: NestContextType,
   ): Promise<boolean> {
-    return this.customService.updateOrganizationMemberRole(user.id, input)
+    return this.customService.updateOrganizationMemberRole(
+      user.id,
+      input,
+      this.ownerGrantConfirmation(context as NestContextType, confirmation),
+    )
   }
 
   // Invitation Management
@@ -130,8 +156,14 @@ export class OrganizationResolver {
   async createOrganizationInvitation(
     @CtxUser() user: User,
     @Args('input') input: CreateInvitationInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) confirmation?: AccountConfirmationInput,
+    @Context() context?: NestContextType,
   ): Promise<string> {
-    return this.customService.createOrganizationInvitation(user.id, input)
+    return this.customService.createOrganizationInvitation(
+      user.id,
+      input,
+      this.ownerGrantConfirmation(context as NestContextType, confirmation),
+    )
   }
 
   @Mutation(() => Boolean)
@@ -141,8 +173,14 @@ export class OrganizationResolver {
   async resendOrganizationInvitation(
     @CtxUser() user: User,
     @Args('input') input: ResendInvitationInput,
+    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) confirmation?: AccountConfirmationInput,
+    @Context() context?: NestContextType,
   ): Promise<boolean> {
-    return this.customService.resendOrganizationInvitation(user.id, input)
+    return this.customService.resendOrganizationInvitation(
+      user.id,
+      input,
+      this.ownerGrantConfirmation(context as NestContextType, confirmation),
+    )
   }
 
   @Mutation(() => Boolean)

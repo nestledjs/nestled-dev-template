@@ -220,4 +220,105 @@ describe('Mutations that would let a borrowed session keep the account', () => {
     const { generateApiToken } = attempts(user, organizationOf(user.id))
     expect((await generateApiToken({ emailCode: '482913' })).data.errors).toBeUndefined()
   })
+
+  it('are refused outright for a request authenticated with an API token, the right password included', async () => {
+    const { user, password } = await account()
+    const confirmation = { currentPassword: password }
+    const { generateApiToken } = attempts(user, organizationOf(user.id))
+    const issued = await generateApiToken(confirmation)
+    const apiToken = (issued.data.data as { generateApiToken: { token: string } }).generateApiToken
+      .token
+
+    const withToken = await TestHelpers.authenticatedGraphql<Record<string, unknown>>(
+      GENERATE_TOKEN,
+      { ...user, tokens: { accessToken: apiToken } } as TestUser,
+      { input: { name: 'minted by a token' }, confirmation },
+    )
+
+    expect(message(withToken)).toMatch(/signed-in session, not an API token/)
+    expect(count(`SELECT count(*) FROM "ApiToken" WHERE "userId" = :'userId'`, user.id)).toBe('1')
+  })
+})
+
+// Making someone an Owner lasts beyond the session that did it, like transferring the organization
+// does: the owner confirms it is them. Every other role is handed out as before.
+describe('Handing out the Owner role of an organization', () => {
+  const INVITE = `mutation($input: CreateInvitationInput!, ${CONFIRMATION}) {
+    createOrganizationInvitation(input: $input, confirmation: $confirmation)
+  }`
+  const UPDATE_ROLE = `mutation($input: UpdateMemberRoleInput!, ${CONFIRMATION}) {
+    updateOrganizationMemberRole(input: $input, confirmation: $confirmation)
+  }`
+
+  async function organizationWithOwner() {
+    const owner = await account()
+    const organizationId = sql(
+      `SELECT "organizationId" FROM "OrganizationMember" WHERE "userId" = :'userId' LIMIT 1`,
+      { userId: owner.user.id },
+    )
+    const role = (name: string) =>
+      sql(`SELECT id FROM "Role" WHERE "organizationId" = :'id' AND name = :'name'`, {
+        id: organizationId,
+        name,
+      })
+    return { ...owner, organizationId, ownerRoleId: role('Owner'), memberRoleId: role('Member') }
+  }
+
+  function invitesFor(email: string): string {
+    return sql(`SELECT count(*) FROM "Invite" WHERE email = :'email'`, { email })
+  }
+
+  it('by invitation: asks the owner to confirm, and only for the Owner role', async () => {
+    const { user, password, organizationId, ownerRoleId, memberRoleId } =
+      await organizationWithOwner()
+    const invite = (email: string, roleId: string, confirmation?: Confirmation) =>
+      TestHelpers.authenticatedGraphql<Record<string, unknown>>(INVITE, user, {
+        input: { organizationId, email, roleId },
+        ...(confirmation && { confirmation }),
+      })
+    const email = TestHelpers.generateTestEmail('owner-invite')
+
+    expect(refusal(await invite(email, ownerRoleId))).toBe('REAUTHENTICATION_REQUIRED')
+    expect(message(await invite(email, ownerRoleId, { currentPassword: 'NotIt123!' }))).toMatch(
+      /password is incorrect/i,
+    )
+    expect(invitesFor(email)).toBe('0')
+
+    expect((await invite(email, ownerRoleId, { currentPassword: password })).data.errors).toBe(
+      undefined,
+    )
+    expect(invitesFor(email)).toBe('1')
+
+    // Any other role: nothing to confirm.
+    const colleague = TestHelpers.generateTestEmail('member-invite')
+    expect((await invite(colleague, memberRoleId)).data.errors).toBeUndefined()
+    expect(invitesFor(colleague)).toBe('1')
+  })
+
+  it('by role change: no member becomes an Owner on the session alone', async () => {
+    const { user, password, organizationId, ownerRoleId, memberRoleId } =
+      await organizationWithOwner()
+    const member = await TestHelpers.registerUser()
+    sql(
+      `INSERT INTO "OrganizationMember" (id, "createdAt", "updatedAt", "userId", "organizationId", "roleId")
+       VALUES (:'id', NOW(), NOW(), :'userId', :'organizationId', :'roleId');`,
+      { id: randomUUID(), userId: member.id, organizationId, roleId: memberRoleId },
+    )
+    const makeOwner = (confirmation?: Confirmation) =>
+      TestHelpers.authenticatedGraphql<Record<string, unknown>>(UPDATE_ROLE, user, {
+        input: { organizationId, userId: member.id, roleId: ownerRoleId },
+        ...(confirmation && { confirmation }),
+      })
+    const roleOfMember = () =>
+      sql(
+        `SELECT "roleId" FROM "OrganizationMember" WHERE "userId" = :'userId' AND "organizationId" = :'organizationId'`,
+        { userId: member.id, organizationId },
+      )
+
+    expect(refusal(await makeOwner())).toBe('REAUTHENTICATION_REQUIRED')
+    expect(roleOfMember()).toBe(memberRoleId)
+
+    expect((await makeOwner({ currentPassword: password })).data.errors).toBeUndefined()
+    expect(roleOfMember()).toBe(ownerRoleId)
+  })
 })

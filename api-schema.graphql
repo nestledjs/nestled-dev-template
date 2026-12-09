@@ -1770,7 +1770,7 @@ input MintAdminDataTokenInput {
 
 type Mutation {
   acceptOrganizationInvitation(input: AcceptInvitationInput!): Organization!
-  addOrganizationMember(input: AddOrganizationMemberInput!): Boolean!
+  addOrganizationMember(confirmation: AccountConfirmationInput, input: AddOrganizationMemberInput!): Boolean!
   adminActivateUser(userId: String!): User!
   adminDeactivateUser(userId: String!): User!
   adminForcePasswordReset(userId: String!): User!
@@ -1796,7 +1796,7 @@ type Mutation {
   """
   Creates the invitation and mails its link. Returns the invitation id, never the token.
   """
-  createOrganizationInvitation(input: CreateInvitationInput!): String!
+  createOrganizationInvitation(confirmation: AccountConfirmationInput, input: CreateInvitationInput!): String!
   createOrganizationMember(input: CreateOrganizationMemberInput!): OrganizationMember
   createPermission(input: CreatePermissionInput!): Permission
   createPhoneNumber(input: CreatePhoneNumberInput!): PhoneNumber
@@ -1847,7 +1847,7 @@ type Mutation {
   linkOAuthAccount(confirmation: AccountConfirmationInput, input: LinkOAuthInput!): Boolean!
   login(input: LoginInput!): UserToken
   logout: Boolean
-  mintAdminDataToken(input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
+  mintAdminDataToken(confirmation: AccountConfirmationInput, input: MintAdminDataTokenInput!): GenerateApiTokenOutput!
   register(input: RegisterInput!): UserToken
   registerWithInvitation(input: RegisterWithInvitationInput!): UserToken
   rejectOrganizationInvitation(input: RejectInvitationInput!): Boolean!
@@ -1856,7 +1856,7 @@ type Mutation {
   removeUserAvatar: Boolean!
   requestAccountConfirmationCode: Boolean!
   resendMyVerificationEmail: Boolean!
-  resendOrganizationInvitation(input: ResendInvitationInput!): Boolean!
+  resendOrganizationInvitation(confirmation: AccountConfirmationInput, input: ResendInvitationInput!): Boolean!
   resendVerificationEmail(captchaToken: String, email: String!): Boolean!
   resetPassword(input: ResetPasswordInput!): User
   revokeApiToken(tokenId: String!): ApiToken!
@@ -1885,7 +1885,7 @@ type Mutation {
   updateOAuthAccount(input: UpdateOAuthAccountInput!, oAuthAccountId: String!): OAuthAccount
   updateOrganization(input: UpdateOrganizationInput!, organizationId: String!): Organization
   updateOrganizationMember(input: UpdateOrganizationMemberInput!, organizationMemberId: String!): OrganizationMember
-  updateOrganizationMemberRole(input: UpdateMemberRoleInput!): Boolean!
+  updateOrganizationMemberRole(confirmation: AccountConfirmationInput, input: UpdateMemberRoleInput!): Boolean!
   updatePermission(input: UpdatePermissionInput!, permissionId: String!): Permission
   updatePhoneNumber(input: UpdatePhoneNumberInput!, phoneNumberId: String!): PhoneNumber
   updatePlan(input: UpdatePlanInput!, planId: String!): Plan

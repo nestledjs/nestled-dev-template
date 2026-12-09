@@ -1,4 +1,5 @@
 import { AuthService } from './auth.service'
+import { requireSignedInSession } from './signed-in-session'
 import { OAuthService } from './oauth.service'
 import { SessionService } from './session.service'
 import {
@@ -426,7 +427,12 @@ export class AuthResolver {
   @Mutation(() => Boolean)
   @UseGuards(GqlAuthGuard)
   @Authenticated()
-  requestAccountConfirmationCode(@CtxUser() user: User): Promise<boolean> {
+  async requestAccountConfirmationCode(
+    @CtxUser() user: User,
+    @Context() context: NestContextType,
+  ): Promise<boolean> {
+    // No code is mailed for a request that could not use one (AccountConfirmationGuard).
+    requireSignedInSession(user as User & { isEmulating?: boolean }, context, 'Requesting a code')
     return this.service.requestAccountConfirmationCode(user.id)
   }
 
@@ -575,7 +581,12 @@ export class AuthResolver {
     @Args('input') input: LinkOAuthInput,
     @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
   ): Promise<boolean> {
-    await this.oauthService.linkOAuthAccount(user.id, input.provider, input.token)
+    await this.oauthService.linkOAuthAccount(
+      user.id,
+      input.provider,
+      input.token,
+      (user as User & { authGeneration?: number }).authGeneration,
+    )
     const provider = input.provider === OAuthProvider.GOOGLE ? 'Google' : 'GitHub'
     await this.service.sendAccountSecurityNotice(
       user.id,

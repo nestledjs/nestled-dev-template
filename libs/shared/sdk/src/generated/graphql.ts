@@ -1941,6 +1941,7 @@ export type MutationAcceptOrganizationInvitationArgs = {
 }
 
 export type MutationAddOrganizationMemberArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: AddOrganizationMemberInput
 }
 
@@ -2027,6 +2028,7 @@ export type MutationCreateOrganizationArgs = {
 }
 
 export type MutationCreateOrganizationInvitationArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: CreateInvitationInput
 }
 
@@ -2217,6 +2219,7 @@ export type MutationLoginArgs = {
 }
 
 export type MutationMintAdminDataTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: MintAdminDataTokenInput
 }
 
@@ -2237,6 +2240,7 @@ export type MutationRemoveOrganizationMemberArgs = {
 }
 
 export type MutationResendOrganizationInvitationArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: ResendInvitationInput
 }
 
@@ -2356,6 +2360,7 @@ export type MutationUpdateOrganizationMemberArgs = {
 }
 
 export type MutationUpdateOrganizationMemberRoleArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: UpdateMemberRoleInput
 }
 
@@ -9020,6 +9025,7 @@ export type RevokeApiTokenMutation = {
 
 export type MintAdminDataTokenMutationVariables = Exact<{
   input: MintAdminDataTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type MintAdminDataTokenMutation = {
@@ -10445,6 +10451,7 @@ export type UserUpdateOrganizationMutation = {
 
 export type CreateOrganizationInvitationMutationVariables = Exact<{
   input: CreateInvitationInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type CreateOrganizationInvitationMutation = {
@@ -10454,6 +10461,7 @@ export type CreateOrganizationInvitationMutation = {
 
 export type ResendOrganizationInvitationMutationVariables = Exact<{
   input: ResendInvitationInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type ResendOrganizationInvitationMutation = {
@@ -10546,6 +10554,7 @@ export type RejectOrganizationInvitationMutation = {
 
 export type AddOrganizationMemberMutationVariables = Exact<{
   input: AddOrganizationMemberInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type AddOrganizationMemberMutation = {
@@ -10564,6 +10573,7 @@ export type RemoveOrganizationMemberMutation = {
 
 export type UpdateOrganizationMemberRoleMutationVariables = Exact<{
   input: UpdateMemberRoleInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type UpdateOrganizationMemberRoleMutation = {
@@ -26415,6 +26425,11 @@ export const MintAdminDataToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'MintAdminDataTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26427,6 +26442,11 @@ export const MintAdminDataToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -29502,6 +29522,11 @@ export const CreateOrganizationInvitation = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'CreateInvitationInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29514,6 +29539,11 @@ export const CreateOrganizationInvitation = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29541,6 +29571,11 @@ export const ResendOrganizationInvitation = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'ResendInvitationInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29553,6 +29588,11 @@ export const ResendOrganizationInvitation = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29823,6 +29863,11 @@ export const AddOrganizationMember = {
             },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29835,6 +29880,11 @@ export const AddOrganizationMember = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -29901,6 +29951,11 @@ export const UpdateOrganizationMemberRole = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'UpdateMemberRoleInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -29913,6 +29968,11 @@ export const UpdateOrganizationMemberRole = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },

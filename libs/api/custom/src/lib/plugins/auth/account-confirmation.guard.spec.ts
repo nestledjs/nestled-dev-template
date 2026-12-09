@@ -2,7 +2,11 @@ import { UnauthorizedException } from '@nestjs/common'
 import { GUARDS_METADATA } from '@nestjs/common/constants'
 import { GqlExecutionContext } from '@nestjs/graphql'
 import { GqlAuthGuard } from '@nestled-template/api/utils'
-import { ACCOUNT_CONFIRMATION_ARG, AccountConfirmationGuard } from './account-confirmation.guard'
+import {
+  ACCOUNT_CONFIRMATION_ARG,
+  AccountConfirmationGuard,
+  confirmAccountOwner,
+} from './account-confirmation.guard'
 import { AuthResolver } from './auth.resolver'
 import { AuthService } from './auth.service'
 import { ApiTokensResolver } from '../api-tokens/api-tokens.resolver'
@@ -20,9 +24,13 @@ describe('AccountConfirmationGuard', () => {
   let moduleRef: { get: jest.Mock }
   let guard: AccountConfirmationGuard
 
-  function request(user: unknown, args: Record<string, unknown>) {
+  function request(
+    user: unknown,
+    args: Record<string, unknown>,
+    req: Record<string, unknown> = {},
+  ) {
     jest.spyOn(GqlExecutionContext, 'create').mockReturnValue({
-      getContext: () => ({ req: { user } }),
+      getContext: () => ({ req: { user, ...req } }),
       getArgs: () => args,
     } as unknown as GqlExecutionContext)
     return guard.canActivate({} as never)
@@ -104,6 +112,49 @@ describe('AccountConfirmationGuard', () => {
   it('refuses a request nobody is signed in to', async () => {
     await expect(request(undefined, {})).rejects.toBeInstanceOf(UnauthorizedException)
     expect(confirmAccountAction).not.toHaveBeenCalled()
+  })
+
+  describe('from a signed-in session only', () => {
+    const rightPassword = { [ACCOUNT_CONFIRMATION_ARG]: { currentPassword: 'secret' } }
+
+    it('refuses an emulated session outright, whatever it sends: no attempt is counted', async () => {
+      await expect(request({ id: 'user-1', isEmulating: true }, rightPassword)).rejects.toThrow(
+        /while emulating a user/,
+      )
+      expect(confirmAccountAction).not.toHaveBeenCalled()
+    })
+
+    it('refuses a request authenticated with an API token outright', async () => {
+      await expect(
+        request({ id: 'user-1' }, rightPassword, { apiTokenId: 'token-1' }),
+      ).rejects.toThrow(/signed-in session, not an API token/)
+      expect(confirmAccountAction).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('confirmAccountOwner, for a mutation that asks only for some inputs', () => {
+    const run = (req: unknown, given: unknown) =>
+      confirmAccountOwner(moduleRef as never, req as never, given)
+
+    it('confirms the signed-in account with what it was given', async () => {
+      await run({ user: { id: 'user-1' } }, { emailCode: '482913' })
+
+      expect(confirmAccountAction).toHaveBeenCalledWith('user-1', {
+        currentPassword: undefined,
+        emailCode: '482913',
+      })
+    })
+
+    it('refuses emulation, an API token, and nobody signed in', async () => {
+      await expect(run({ user: { id: 'user-1', isEmulating: true } }, {})).rejects.toThrow(
+        /while emulating a user/,
+      )
+      await expect(run({ user: { id: 'user-1' }, apiTokenId: 'token-1' }, {})).rejects.toThrow(
+        /not an API token/,
+      )
+      await expect(run(undefined, {})).rejects.toBeInstanceOf(UnauthorizedException)
+      expect(confirmAccountAction).not.toHaveBeenCalled()
+    })
   })
 
   // Each of these would let a borrowed session keep the account or hand it on.

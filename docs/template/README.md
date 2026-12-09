@@ -252,8 +252,10 @@ With verification required, an invitee joins the organization but signs in only 
   someone knows its password; a password reset or an admin's `unlockAccount` clears the counts.
 - **Sensitive account changes** (`changeEmail`, `changePassword`, `enable2FA`, `disable2FA`,
   `linkOAuthAccount`, `unlinkOAuthAccount`, `generateApiToken`, `rotateApiToken`,
-  `deleteUserAccount`, `transferOrganizationOwnership`) are
-  confirmed with the current password, 10 attempts per account per 15 minutes. Give an operation
+  `deleteUserAccount`, `transferOrganizationOwnership`, `mintAdminDataToken`, and handing out an
+  organization's Owner role by role change or invitation) are
+  confirmed with the current password, 10 attempts per account per 15 minutes, from a signed-in
+  session only (never an API token or an emulated session). Give an operation
   of your own the same check with `AccountConfirmationGuard` and a `confirmation` argument. An account with no
   password confirms with a 6-digit code mailed to its current address
   (`requestAccountConfirmationCode`).

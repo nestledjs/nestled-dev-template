@@ -425,13 +425,35 @@ describe('AuthResolver', () => {
     expect(authService.unlockAccount).toHaveBeenCalledWith('locked-user', sessionInfo)
   })
 
+  describe('requestAccountConfirmationCode', () => {
+    it('mails no code to an emulated session: staff cannot confirm as the owner', async () => {
+      await expect(
+        resolver.requestAccountConfirmationCode({ ...user, isEmulating: true } as any, context),
+      ).rejects.toThrow(/while emulating a user/)
+      expect(authService.requestAccountConfirmationCode).not.toHaveBeenCalled()
+    })
+
+    it('mails no code to a request authenticated with an API token', async () => {
+      context.req.apiTokenId = 'token-1'
+
+      await expect(resolver.requestAccountConfirmationCode(user, context)).rejects.toThrow(
+        /signed-in session, not an API token/,
+      )
+      expect(authService.requestAccountConfirmationCode).not.toHaveBeenCalled()
+    })
+  })
+
   it('delegates 2FA and OAuth account workflows', async () => {
     await resolver.setup2FA(user)
     await resolver.enable2FA(context, user, { code: '123456', emailCode: '482913' } as any)
-    await resolver.requestAccountConfirmationCode(user)
+    await resolver.requestAccountConfirmationCode(user, context)
     await resolver.disable2FA(context, user, { code: '654321' } as any)
     await resolver.verify2FACode(user, { code: '111111' } as any)
-    await resolver.linkOAuthAccount(user, { provider: OAuthProvider.GOOGLE, token: 'oauth-token' })
+    // The generation the session was authenticated at: the link is written only while it holds.
+    await resolver.linkOAuthAccount({ ...user, authGeneration: 3 } as any, {
+      provider: OAuthProvider.GOOGLE,
+      token: 'oauth-token',
+    })
     await resolver.unlinkOAuthAccount(user, { provider: OAuthProvider.GITHUB })
 
     expect(authService.setup2FA).toHaveBeenCalledWith('user-1')
@@ -446,6 +468,7 @@ describe('AuthResolver', () => {
       'user-1',
       OAuthProvider.GOOGLE,
       'oauth-token',
+      3,
     )
     expect(oauthService.unlinkOAuthAccount).toHaveBeenCalledWith('user-1', OAuthProvider.GITHUB)
     // The account's address is told that a new way in exists.

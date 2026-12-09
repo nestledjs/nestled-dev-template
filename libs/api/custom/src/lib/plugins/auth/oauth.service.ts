@@ -282,7 +282,12 @@ export class OAuthService {
   /**
    * Link OAuth account to existing user
    */
-  async linkOAuthAccount(userId: string, provider: OAuthProvider, token: string): Promise<void> {
+  async linkOAuthAccount(
+    userId: string,
+    provider: OAuthProvider,
+    token: string,
+    confirmedAuthGeneration?: number,
+  ): Promise<void> {
     let profile: OAuthUserProfile
 
     // Verify token and get profile
@@ -311,13 +316,27 @@ export class OAuthService {
       throw new ConflictException('This OAuth account is already linked to another user')
     }
 
-    // Create OAuth account link
-    const account = await this.data.oAuthAccount.create({
-      data: {
-        provider,
-        providerUserId: profile.providerUserId,
-        userId,
-      },
+    // Create OAuth account link. Only while the account is still at the generation the caller's
+    // session was confirmed at: a claim, a password reset or a sign-out everywhere in between moves
+    // it on, and a request confirmed before that must not add a way in after it. Taking the User
+    // row first serializes this against those writes.
+    const account = await this.data.$transaction(async tx => {
+      if (confirmedAuthGeneration !== undefined) {
+        const current = await tx.user.updateMany({
+          where: { id: userId, authGeneration: confirmedAuthGeneration },
+          data: { updatedAt: new Date() },
+        })
+        if (current.count === 0) {
+          throw new UnauthorizedException('Your session is no longer valid. Please sign in again.')
+        }
+      }
+      return tx.oAuthAccount.create({
+        data: {
+          provider,
+          providerUserId: profile.providerUserId,
+          userId,
+        },
+      })
     })
 
     await recordAuditLog(this.data, {

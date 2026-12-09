@@ -40,6 +40,12 @@ import {
   type OrganizationRole,
 } from '../../shared/organization-role'
 
+/**
+ * Asks the acting owner to confirm their account (password, or the mailed code). Run only when
+ * the role being handed out is the organization's Owner role; rejects when not confirmed.
+ */
+export type OwnerGrantConfirmation = () => Promise<void>
+
 @Injectable()
 export class OrganizationService {
   constructor(
@@ -150,12 +156,14 @@ export class OrganizationService {
   /**
    * The one gate for every path that puts a role on a member or on an invitation. The role must
    * belong to the organization (an unknown id is refused, never waved through), only an owner
-   * hands out the Owner role, and nobody hands out a role holding permissions they lack.
+   * hands out the Owner role, and only after confirming their account (`confirmOwnerGrant`, run
+   * for the Owner role alone), and nobody hands out a role holding permissions they lack.
    */
   private async assertCanAssignRole(
     userId: string,
     organizationId: string,
     roleId: string,
+    confirmOwnerGrant?: OwnerGrantConfirmation,
   ): Promise<OrganizationRole> {
     const role = await findOrganizationRole(this.data, organizationId, roleId)
     if (!role) {
@@ -167,6 +175,12 @@ export class OrganizationService {
       if (!actorIsOwner) {
         throw new ForbiddenException('Only organization owners can assign the Owner role')
       }
+      // Making someone an owner lasts beyond the session that did it, like transferring the
+      // organization does, so the owner confirms it is them. Without a way to ask, refuse.
+      if (!confirmOwnerGrant) {
+        throw new ForbiddenException('Assigning the Owner role needs the owner to confirm it')
+      }
+      await confirmOwnerGrant()
       return role
     }
 
@@ -405,7 +419,11 @@ export class OrganizationService {
   /**
    * Add member to organization (requires member:invite permission)
    */
-  async addOrganizationMember(userId: string, input: AddOrganizationMemberInput): Promise<boolean> {
+  async addOrganizationMember(
+    userId: string,
+    input: AddOrganizationMemberInput,
+    confirmOwnerGrant?: OwnerGrantConfirmation,
+  ): Promise<boolean> {
     // Check if user has permission to invite members
     const canInvite = await this.hasPermission(userId, input.organizationId, 'member', 'invite')
 
@@ -413,7 +431,7 @@ export class OrganizationService {
       throw new ForbiddenException('You do not have permission to add members to this organization')
     }
 
-    await this.assertCanAssignRole(userId, input.organizationId, input.roleId)
+    await this.assertCanAssignRole(userId, input.organizationId, input.roleId, confirmOwnerGrant)
 
     // The membership check and the insert are one step: two requests for the same user wait on
     // the lock, and the second one finds the first one's row.
@@ -547,6 +565,7 @@ export class OrganizationService {
   async updateOrganizationMemberRole(
     userId: string,
     input: UpdateMemberRoleInput,
+    confirmOwnerGrant?: OwnerGrantConfirmation,
   ): Promise<boolean> {
     // Check if user has permission to update members
     const canUpdate = await this.hasPermission(userId, input.organizationId, 'member', 'update')
@@ -557,7 +576,7 @@ export class OrganizationService {
       )
     }
 
-    await this.assertCanAssignRole(userId, input.organizationId, input.roleId)
+    await this.assertCanAssignRole(userId, input.organizationId, input.roleId, confirmOwnerGrant)
 
     // Every membership row the user has here gets the role. Read under the lock, so an ownership
     // transfer that finished first is seen and the owner's role is never changed this way.
@@ -623,6 +642,7 @@ export class OrganizationService {
   async createOrganizationInvitation(
     userId: string,
     input: CreateInvitationInput,
+    confirmOwnerGrant?: OwnerGrantConfirmation,
   ): Promise<string> {
     // Check if user has permission to invite members
     const canInvite = await this.hasPermission(userId, input.organizationId, 'member', 'invite')
@@ -633,7 +653,7 @@ export class OrganizationService {
       )
     }
 
-    await this.assertCanAssignRole(userId, input.organizationId, input.roleId)
+    await this.assertCanAssignRole(userId, input.organizationId, input.roleId, confirmOwnerGrant)
 
     // Check if email already has a pending invitation
     const existingInvite = await this.data.invite.findFirst({
@@ -772,6 +792,7 @@ export class OrganizationService {
   async resendOrganizationInvitation(
     userId: string,
     input: ResendInvitationInput,
+    confirmOwnerGrant?: OwnerGrantConfirmation,
   ): Promise<boolean> {
     // Find the invitation
     const invite = await this.data.invite.findUnique({
@@ -802,7 +823,7 @@ export class OrganizationService {
     if (!invite.roleId) {
       throw new BadRequestException('Invitation is missing a role')
     }
-    await this.assertCanAssignRole(userId, invite.organizationId, invite.roleId)
+    await this.assertCanAssignRole(userId, invite.organizationId, invite.roleId, confirmOwnerGrant)
 
     // Generate new invitation token
     const token = randomBytes(32).toString('hex')
