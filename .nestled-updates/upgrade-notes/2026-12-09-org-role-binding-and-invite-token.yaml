@@ -7,6 +7,11 @@ priority: high
 area: auth
 type: security
 delivery: code-patch
+# Both edit files this note edits (generated CRUD/SDK and schema.prisma; auth.service and the
+# data-access service), and this note's changes sit on top of theirs.
+applyAfter:
+  - 2026-12-09-upload-path-and-type-validation
+  - 2026-12-09-refuse-placeholder-secrets-and-redact-logs
 
 intent: >
   Fixes to organization membership, in the organization module
