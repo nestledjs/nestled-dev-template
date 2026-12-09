@@ -15,6 +15,42 @@ provider's required variables are missing.
 
 `.env.example` sets `STORAGE_PROVIDER=local` and lists the other variables, commented out.
 
+## What an upload may be, and where it lands
+
+These rules hold for every provider. They are enforced in `StorageService`
+(`libs/api/custom/src/lib/plugins/storage/storage.service.ts`), before a provider is called.
+
+**Type.** A file's type is decided from its content (its leading bytes), never from the file name
+or the MIME type the client declares. The stored extension and MIME type come from the detected
+type. A file whose content is not on the allowlist is refused with a 400.
+
+- Avatars and organization logos: PNG, JPEG, GIF, WebP or AVIF, always.
+- The `uploadFile` mutation: the types in `STORAGE_ALLOWED_UPLOAD_TYPES`, a comma-separated list
+  of `png`, `jpeg`, `gif`, `webp`, `avif`, `pdf`, `zip`, `docx`, `xlsx`, `pptx`, `mp3`, `wav`,
+  `mp4`, `txt`, `csv`, `json`. Unset means images only (`png,jpeg,gif,webp,avif`). The API
+  refuses to start on a name that is not in that list.
+- SVG, HTML and XML are not types the plugin knows, so they cannot be allowed. To accept another
+  type, add its signature to `libs/api/integrations/src/lib/storage/file-types.ts`.
+- Server-side code that calls `StorageService.uploadFile` directly can pass its own
+  `allowedTypes` for that call.
+
+**Location.** The client never chooses where a file lands.
+
+- `uploadFile(file, folder)` stores under `user_files/<the caller's user id>`. The optional
+  `folder` argument only names a sub-folder below that: up to four segments of letters, digits,
+  underscores and hyphens, separated by `/`. Anything else (`..`, a leading slash, a backslash, a
+  dot, a space) is refused with a 400.
+- Server-side callers of `StorageService.uploadFile` pass a folder built from server-side values.
+  It is held to the same character rules (up to eight segments, 200 characters).
+- The stored file name is rebuilt: the original name's stem reduced to letters, digits,
+  underscores and hyphens, a random suffix, and the detected type's extension. The original name
+  is kept only as the `originalName` label.
+- The `local` provider also resolves every path it writes, reads, deletes or links and refuses
+  one that is outside `LOCAL_STORAGE_PATH`.
+
+Files stored before these rules existed are not touched and stay readable: reading, linking and
+deleting check only that the file is inside the storage root, not the upload rules.
+
 ## `local` is for development only
 
 `local` writes files to the API container's own disk and serves them from `/uploads`. On Railway
@@ -22,6 +58,12 @@ provider's required variables are missing.
 restart, so every uploaded file is lost, while the database still points at it. The API logs a
 warning at startup when `local` is active. Pick one of the other providers for any deployed
 environment.
+
+Files under `/uploads` are served with `X-Content-Type-Options: nosniff` and their own
+`Content-Security-Policy` (`default-src 'none'; sandbox`). PNG, JPEG, GIF, WebP and AVIF files are
+served inline, so an `<img>` shows them; every other file is a download
+(`Content-Disposition: attachment`). The route has no access check: anyone with a file's URL can
+fetch it, including a file that was not uploaded as public.
 
 ## S3 and S3-compatible storage
 
