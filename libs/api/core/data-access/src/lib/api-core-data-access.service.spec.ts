@@ -1,4 +1,4 @@
-import { ApiCoreDataAccessService } from './api-core-data-access.service'
+import { ApiCoreDataAccessService, logsPrismaQueries } from './api-core-data-access.service'
 
 function createServiceWithoutConstructor(): ApiCoreDataAccessService {
   return Object.create(ApiCoreDataAccessService.prototype) as ApiCoreDataAccessService
@@ -117,5 +117,87 @@ describe('ApiCoreDataAccessService.filter paging and ordering limits', () => {
     const service = createServiceWithoutConstructor()
 
     expect(service.filter({ orderBy: 'definitelyNotAColumn' }).orderBy).toEqual({ id: 'asc' })
+  })
+})
+
+describe('logsPrismaQueries', () => {
+  it.each(['development', 'test', undefined])(
+    'is on when asked for under NODE_ENV=%s',
+    NODE_ENV => {
+      const warn = jest.fn()
+
+      expect(logsPrismaQueries({ NODE_ENV, LOG_PRISMA_QUERIES: 'true' }, warn)).toBe(true)
+      expect(warn).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([undefined, '', 'false', 'TRUE', '1'])('is off for LOG_PRISMA_QUERIES=%j', value => {
+    const warn = jest.fn()
+
+    expect(logsPrismaQueries({ NODE_ENV: 'development', LOG_PRISMA_QUERIES: value }, warn)).toBe(
+      false,
+    )
+    expect(logsPrismaQueries({ NODE_ENV: 'production', LOG_PRISMA_QUERIES: value }, warn)).toBe(
+      false,
+    )
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('is ignored in production, with one warning that says why', () => {
+    const warn = jest.fn()
+
+    expect(logsPrismaQueries({ NODE_ENV: 'production', LOG_PRISMA_QUERIES: 'true' }, warn)).toBe(
+      false,
+    )
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('LOG_PRISMA_QUERIES=true is ignored'))
+  })
+
+  it('is ignored in a production build started with another NODE_ENV', () => {
+    const warn = jest.fn()
+    const env = { NODE_ENV: 'development', LOG_PRISMA_QUERIES: 'true' }
+
+    expect(logsPrismaQueries(env, warn, 'production')).toBe(false)
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(logsPrismaQueries(env, warn, 'development')).toBe(true)
+  })
+
+  it('attaches no query printer in production, and still counts when asked to', async () => {
+    const saved = {
+      NODE_ENV: process.env['NODE_ENV'],
+      LOG_PRISMA_QUERIES: process.env['LOG_PRISMA_QUERIES'],
+      COUNT_PRISMA_QUERIES: process.env['COUNT_PRISMA_QUERIES'],
+    }
+    const service = createServiceWithoutConstructor()
+    const listeners: Array<(event: { query: string; params: string }) => unknown> = []
+    Object.assign(service, {
+      queryCount: 0,
+      $connect: jest.fn().mockResolvedValue(undefined),
+      $on: jest.fn((_event: string, listener: (typeof listeners)[number]) =>
+        listeners.push(listener),
+      ),
+    })
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      process.env['NODE_ENV'] = 'production'
+      process.env['LOG_PRISMA_QUERIES'] = 'true'
+      process.env['COUNT_PRISMA_QUERIES'] = 'true'
+
+      await service.onModuleInit()
+      for (const listener of listeners) await listener({ query: 'SELECT 1', params: '["a@b.c"]' })
+
+      expect(listeners).toHaveLength(1)
+      expect(service.queryCount).toBe(1)
+      expect(log).not.toHaveBeenCalled()
+      expect(warn).toHaveBeenCalledTimes(1)
+    } finally {
+      log.mockRestore()
+      warn.mockRestore()
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
   })
 })

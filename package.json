@@ -78,6 +78,7 @@
     "prisma:seed": "tsx libs/api/prisma/src/lib/seed/seed.ts",
     "accounts:backfill-verified": "tsx --tsconfig scripts/tsconfig.json scripts/backfill-verified-accounts.ts",
     "accounts:cleanup-unverified": "tsx --tsconfig scripts/tsconfig.json scripts/cleanup-unverified-accounts.ts",
+    "auth:rotate-two-factor-key": "tsx --tsconfig scripts/tsconfig.json scripts/rotate-two-factor-key.ts",
     "prisma:studio": "pnpm nx prisma:studio api",
     "prisma:reset": "pnpm prisma migrate reset && pnpm prisma:seed",
     "migrate:add-orgs": "tsx scripts/migrate-users-to-orgs.ts",

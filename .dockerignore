@@ -1,0 +1,65 @@
+# What `docker build` must never send to the daemon or copy into an image layer.
+#
+# Docker does not read .gitignore: without this file `COPY . .` (.dev/Dockerfile) puts the local
+# `.env`, the whole git history and the development databases' data directories into the image,
+# where anyone who can pull it reads them. Keep it in step with .gitignore when that gains an entry
+# for something secret or local. scripts/dockerignore.spec.mjs pins the entries below.
+
+# Secrets and local settings. `.env.example` holds no secret and stays.
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+**/*.pem
+**/*.key
+.nestled-local
+.claude/settings.local.json
+.cursor/mcp.json
+
+# History
+.git
+**/.git
+
+# Local database and service data (.dev/tmp holds the dev Postgres, test Postgres and Redis
+# volumes), uploads, dumps
+tmp
+**/tmp
+uploads
+**/uploads
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+**/*.sqlite
+**/*.sqlite3
+**/*.db
+**/*.dump
+**/*.sql.gz
+
+# Installed and built output: the image installs and builds its own
+node_modules
+**/node_modules
+dist
+out-tsc
+coverage
+**/coverage
+.nx
+.scannerwork
+storybook-static
+apps/web/build
+**/prisma-generated
+.yalc
+yalc.lock
+
+# Noise
+*.log
+**/*.log
+.DS_Store
+**/.DS_Store
+.idea
+.vscode
