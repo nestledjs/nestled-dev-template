@@ -11,7 +11,13 @@ const withBrand = (brand: string) =>
   Buffer.concat([bytes(0, 0, 0, 0x20), Buffer.from(`ftyp${brand}`, 'latin1'), bytes(0, 0, 0, 0)])
 const riff = (kind: string) =>
   Buffer.concat([Buffer.from('RIFF'), bytes(1, 2, 3, 4), Buffer.from(kind)])
-const zip = bytes(0x50, 0x4b, 0x03, 0x04, 0x14, 0)
+// A local file header followed by entry names, as they appear (uncompressed) in a real archive.
+const zipWith = (...entries: string[]) =>
+  Buffer.concat([bytes(0x50, 0x4b, 0x03, 0x04, 0x14, 0), Buffer.from(entries.join('\0'), 'latin1')])
+const zip = zipWith('notes.txt')
+const docx = zipWith('[Content_Types].xml', '_rels/.rels', 'word/document.xml')
+const xlsx = zipWith('[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml')
+const pptx = zipWith('[Content_Types].xml', '_rels/.rels', 'ppt/presentation.xml')
 
 describe('detectStorageFileType', () => {
   it.each([
@@ -28,9 +34,14 @@ describe('detectStorageFileType', () => {
     ['pdf', Buffer.from('%PDF-1.7\n'), 'x.html'],
     ['zip', zip, 'x.zip'],
     ['zip', zip, 'x.html'],
-    ['docx', zip, 'x.DOCX'],
-    ['xlsx', zip, 'x.xlsx'],
-    ['pptx', zip, 'x.pptx'],
+    ['zip', zip, 'x.docx'],
+    ['zip', zip, 'x.xlsx'],
+    ['zip', zipWith('word/document.xml'), 'x.docx'],
+    ['zip', zipWith('[Content_Types].xml', 'other/part.xml'), 'x.docx'],
+    ['docx', docx, 'x.DOCX'],
+    ['docx', docx, 'x.zip'],
+    ['xlsx', xlsx, 'x.docx'],
+    ['pptx', pptx, 'x'],
     ['mp3', Buffer.from('ID3\u0003'), 'x'],
     ['mp3', bytes(0xff, 0xfb, 0x90, 0), 'x'],
     ['txt', Buffer.from('hello\n\tworld\r\n'), 'notes.txt'],
@@ -49,6 +60,8 @@ describe('detectStorageFileType', () => {
     ['binary named .txt', bytes(0x68, 0x00, 0x69), 'x.txt'],
     ['control characters named .txt', bytes(0x68, 0x1b, 0x5b), 'x.txt'],
     ['invalid UTF-8 named .txt', bytes(0xc3, 0x28), 'x.txt'],
+    ['prose named .json', Buffer.from('just some words'), 'x.json'],
+    ['truncated JSON', Buffer.from('{"a":'), 'x.json'],
     ['an unknown RIFF container', riff('AVI '), 'x.avi'],
     ['an unknown ISO brand', withBrand('heic'), 'x.heic'],
     ['an executable', bytes(0x4d, 0x5a, 0x90, 0), 'x.exe'],
