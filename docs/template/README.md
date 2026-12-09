@@ -232,16 +232,24 @@ With verification required, an invitee joins the organization but signs in only 
 - **Provider sign-in** no longer links to an existing account when the provider has not verified
   the address, and new provider accounts get the signup checks (disposable domains, MX, a per-IP
   limit, `PUBLIC_SIGNUP_ENABLED`). When the provider has verified the address and the existing
-  account never did, the sign-in is the first proof of ownership: the address is marked verified,
+  account has never proven any address (never verified, holds no verified address, no email change
+  pending), the sign-in is the first proof of ownership: the address is marked verified,
   the provider is linked, and every credential issued before (password, sessions, API and MCP
   tokens, two-factor setup, other provider links, pending resets) is removed. The account's data
-  stays, and the address is mailed a notice. A provider sign-in must start and finish in the same
-  browser within 10 minutes (a signed `state`, and for Google a `nonce`).
+  stays, and the address is mailed a notice. An established account whose address is unverified
+  right now (an email change waiting to be confirmed, say) is never taken over: the sign-in is
+  refused until its owner verifies the address. A provider sign-in must start at
+  `/api/auth/<provider>/authorize` on the API's own origin and finish in the same
+  browser within 10 minutes (a signed `state` in a host-only cookie, and for Google a `nonce`).
 - **Two-factor codes.** A pending sign-in allows 5 codes (authenticator or backup), then is void
   and the sign-in starts again. One account allows 10 codes per 15 minutes across sign-ins and 20
-  wrong codes a day. Every limit expires by itself.
-- **Sensitive account changes** (`changeEmail`, `changePassword`, `enable2FA`, `disable2FA`) are
-  confirmed with the current password, 10 attempts per account per 15 minutes. An account with no
+  wrong codes a day. Every limit expires by itself. At the day's limit the account is mailed that
+  someone knows its password; a password reset or an admin's `unlockAccount` clears the counts.
+- **Sensitive account changes** (`changeEmail`, `changePassword`, `enable2FA`, `disable2FA`,
+  `linkOAuthAccount`, `unlinkOAuthAccount`, `generateApiToken`, `rotateApiToken`,
+  `deleteUserAccount`, `transferOrganizationOwnership`) are
+  confirmed with the current password, 10 attempts per account per 15 minutes. Give an operation
+  of your own the same check with `AccountConfirmationGuard` and a `confirmation` argument. An account with no
   password confirms with a 6-digit code mailed to its current address
   (`requestAccountConfirmationCode`).
 - Redis-backed rate-limit counters when `REDIS_URL` is set, and `PUBLIC_SIGNUP_ENABLED`.

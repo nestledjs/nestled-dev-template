@@ -1,22 +1,29 @@
 /**
  * A fixture of the API e2e suite, not an operator script. Runs the API's own claimUnprovenAccount
- * against DATABASE_URL, for apps/api-e2e/src/auth/provider-sign-in-existing-account.spec.ts: the
- * write a provider sign-in makes when its verified address matches an account whose primary
- * address was never proven. The suite's API has no provider configured, so the callback cannot be
- * driven over HTTP; OAuthService decides when to make this write (unit-tested), and this runs the
- * write itself on a real schema.
+ * against the test database, for src/auth/provider-sign-in-existing-account.spec.ts: the write a
+ * provider sign-in makes when its verified address matches an account that never proved any
+ * address. The suite's API has no provider configured, so the callback cannot be driven over
+ * HTTP; OAuthService decides when to make this write (unit-tested), and this runs the write itself
+ * on a real schema.
  *
- *   pnpm exec tsx --tsconfig scripts/tsconfig.e2e-fixtures.json \
- *     scripts/e2e-claim-unproven-account.ts '<json>'
+ * It refuses to run outside an e2e run: NODE_ENV must be `test` and DATABASE_URL a disposable test
+ * database on this machine (assertE2eFixtureEnvironment).
+ *
+ *   NODE_ENV=test pnpm exec tsx --tsconfig apps/api-e2e/tsconfig.fixtures.json \
+ *     apps/api-e2e/src/support/claim-unproven-account.fixture.ts '<json>'
  *
  * Argument: JSON `{ email, provider, providerUserId }`. Prints JSON: the outcome.
  */
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '@nestled-template/api/prisma'
+import { assertE2eFixtureEnvironment } from './database-guards'
+// The one module with the write under test, by path: the library's entry point also loads the
+// provider clients, which tsx cannot load, and the point of the fixture is to run this exact code.
+// eslint-disable-next-line @nx/enforce-module-boundaries
 import {
   claimUnprovenAccount,
   UnprovenAccountChangedError,
-} from '../libs/api/custom/src/lib/plugins/auth/claim-unproven-account'
+} from '../../../../libs/api/custom/src/lib/plugins/auth/claim-unproven-account'
 
 async function main(): Promise<void> {
   const { email, provider, providerUserId } = JSON.parse(process.argv[2] ?? '{}') as Record<
@@ -24,7 +31,7 @@ async function main(): Promise<void> {
     string
   >
   const db = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env['DATABASE_URL'] }),
+    adapter: new PrismaPg({ connectionString: assertE2eFixtureEnvironment() }),
   })
   try {
     // The row OAuthService.findOrCreateUserFromOAuth reads for the address.

@@ -8,7 +8,11 @@ import {
   TWO_FACTOR_DAILY_WRONG_LIMIT,
   TWO_FACTOR_MAX_ATTEMPTS_PER_LOGIN,
 } from './two-factor-attempts'
-import { EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS } from './email-verification-code'
+import {
+  EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT,
+  EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS,
+  isAccountConfirmationCodeHash,
+} from './email-verification-code'
 
 jest.mock('./auth.helper', () => ({
   ...jest.requireActual('./auth.helper'),
@@ -123,6 +127,7 @@ describe('AuthService sensitive actions', () => {
       log2FAEnabled: jest.fn(),
       log2FADisabled: jest.fn(),
       logPasswordChanged: jest.fn(),
+      logAccountUnlocked: jest.fn(),
     }
     sessions = {
       createSession: jest.fn().mockResolvedValue('session-1'),
@@ -256,6 +261,103 @@ describe('AuthService sensitive actions', () => {
       expect(increment.mock.calls.map(call => call[0]).join(' ')).not.toContain('day-wrong')
     })
 
+    describe('when someone who knows the password locks code entry for the day', () => {
+      const limiter = () => (service as any).twoFactorAttempts
+      const account = () => ({
+        id: 'user-1',
+        authGeneration: row['authGeneration'],
+        limitsResetAt: row['twoFactorLimitsResetAt'] ?? null,
+      })
+
+      /** Leaves the account one wrong code short of the day's limit. */
+      async function almostLocked() {
+        for (let index = 0; index < TWO_FACTOR_DAILY_WRONG_LIMIT - 1; index++) {
+          await limiter().countWrongCode(account())
+        }
+      }
+
+      const notices = () =>
+        mailer.sendTemplate.mock.calls.filter(
+          ([, message]) => message.templateId === 'account-security-notice',
+        )
+
+      it('tells the owner once, by email, that someone has their password', async () => {
+        await almostLocked()
+        expect(notices()).toHaveLength(0)
+
+        await complete('token-a', '000000')
+
+        expect(notices()).toHaveLength(1)
+        const [to, message] = notices()[0]
+        expect(to).toBe('owner@example.com')
+        expect(message.variables.noticeTitle).toMatch(/locked for today/)
+        expect(message.variables.noticeBody).toMatch(/knows your password/)
+        expect(message.variables.noticeBody).toMatch(/Forgot your password/)
+
+        // Refused attempts after the lock send nothing more.
+        await complete('token-b', '000000')
+        await complete('token-c', RIGHT_CODE)
+        expect(notices()).toHaveLength(1)
+      })
+
+      it('still refuses the code when the notice cannot be mailed', async () => {
+        await almostLocked()
+        mailer.sendTemplate.mockRejectedValue(new Error('smtp down'))
+
+        expect(await complete('token-a', '000000')).toBe('Invalid 2FA code. Please try again.')
+        expect(await complete('token-b', RIGHT_CODE)).toMatch(/Too many incorrect codes/)
+      })
+
+      it('is lifted by a password reset: the new auth generation starts clean counts', async () => {
+        await almostLocked()
+        await complete('token-a', '000000')
+        expect(await complete('token-b', RIGHT_CODE)).toMatch(/Too many incorrect codes/)
+
+        // What resetPassword does to the account.
+        row['authGeneration'] = 1
+        jwt.verify.mockReturnValue({ userId: 'user-1', temp2FA: true, authGeneration: 1 })
+
+        expect(await complete('token-after-reset', RIGHT_CODE)).toBe('ok')
+      })
+
+      it('is lifted by an admin unlock', async () => {
+        await almostLocked()
+        await complete('token-a', '000000')
+        expect(await complete('token-b', RIGHT_CODE)).toMatch(/Too many incorrect codes/)
+
+        await service.unlockAccount('user-1')
+
+        expect(row['twoFactorLimitsResetAt']).toBeInstanceOf(Date)
+        expect(await complete('token-after-unlock', RIGHT_CODE)).toBe('ok')
+      })
+    })
+
+    it('counts the 15-minute account limit per auth generation, so a password reset clears it', async () => {
+      for (let index = 0; index < TWO_FACTOR_ACCOUNT_ATTEMPT_LIMIT; index++) {
+        await outcome(service.verify2FALogin('user-1', '000000'))
+      }
+      expect(await outcome(service.verify2FALogin('user-1', RIGHT_CODE))).toMatch(
+        /Too many incorrect codes/,
+      )
+
+      row['authGeneration'] = 1
+
+      expect(await outcome(service.verify2FALogin('user-1', RIGHT_CODE))).toBe('ok')
+    })
+
+    it('clears the 15-minute account limit on an admin unlock', async () => {
+      for (let index = 0; index < TWO_FACTOR_ACCOUNT_ATTEMPT_LIMIT; index++) {
+        await outcome(service.verify2FALogin('user-1', '000000'))
+      }
+      expect(await outcome(service.verify2FALogin('user-1', RIGHT_CODE))).toMatch(
+        /Too many incorrect codes/,
+      )
+
+      await service.unlockAccount('user-1')
+
+      expect(await outcome(service.verify2FALogin('user-1', RIGHT_CODE))).toBe('ok')
+    })
+
     it('limits the signed-in code check as well', async () => {
       const results: string[] = []
       for (let index = 0; index < TWO_FACTOR_ACCOUNT_ATTEMPT_LIMIT + 1; index++) {
@@ -293,6 +395,12 @@ describe('AuthService sensitive actions', () => {
             { password: confirmation.currentPassword, emailCode: confirmation.emailCode } as any,
             {} as any,
           ),
+      ],
+      [
+        // What AccountConfirmationGuard runs before linking or unlinking a provider, issuing or
+        // rotating an API token, deleting the account and transferring an organization.
+        'confirmAccountAction',
+        confirmation => service.confirmAccountAction('user-1', confirmation),
       ],
     ]
 
@@ -525,6 +633,113 @@ describe('AuthService sensitive actions', () => {
         expect(row['twoFactorEnabled']).toBe(true)
       })
 
+      it('does not count a wrong confirmation guess against a stored verification code', async () => {
+        const { hashVerificationCode } = jest.requireActual('./email-verification-code')
+        const stored = hashVerificationCode('test-secret', 'user-1', 'owner@example.com', '424242')
+        row['emailVerificationCodeHash'] = stored
+        row['emailVerificationCodeExpires'] = new Date(Date.now() + 60_000)
+
+        for (let index = 0; index < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS; index++) {
+          await outcome(changes[2][1]({ emailCode: '000000' }))
+        }
+
+        expect(row['emailVerificationCodeHash']).toBe(stored)
+        expect(row['emailVerificationCodeAttempts']).toBe(0)
+      })
+
+      it('stores the confirmation code marked as one', async () => {
+        await mailedCode()
+
+        expect(isAccountConfirmationCodeHash(row['emailVerificationCodeHash'])).toBe(true)
+      })
+
+      // verifyEmailCode is public: anyone who knows the address can submit guesses to it.
+      it.each([
+        [
+          'the public verification form',
+          (code: string) => {
+            data.email.findFirst.mockResolvedValue({ user: { id: 'user-1', firstName: 'Pat' } })
+            return service.verifyEmailCode('owner@example.com', code)
+          },
+        ],
+        [
+          'the signed-in verification form',
+          (code: string) => service.verifyMyEmailCode('user-1', code),
+        ],
+      ])(
+        'keeps the confirmation code out of reach of %s: guesses neither count against it nor use it',
+        async (_form, verify) => {
+          const code = await mailedCode()
+          const stored = row['emailVerificationCodeHash']
+
+          for (let index = 0; index < EMAIL_VERIFICATION_CODE_MAX_ATTEMPTS; index++) {
+            expect(await outcome(verify(wrong(code)))).toMatch(/code/i)
+          }
+          // Not even the right digits: a confirmation code verifies no address.
+          expect(await outcome(verify(code))).toMatch(/code/i)
+
+          expect(row['emailVerificationCodeHash']).toBe(stored)
+          expect(row['emailVerificationCodeAttempts']).toBe(0)
+          expect(await outcome(changes[2][1]({ emailCode: code }))).toBe('ok')
+        },
+      )
+
+      it('stops accepting codes for the day after the daily wrong codes, a fresh code included', async () => {
+        for (let index = 0; index < EMAIL_VERIFICATION_CODE_DAILY_WRONG_LIMIT - 1; index++) {
+          await (service as any).countWrongCodeToday('user-1')
+        }
+        const first = await mailedCode()
+        // The wrong code that reaches the day's limit...
+        expect(await outcome(changes[2][1]({ emailCode: wrong(first) }))).toMatch(/code/i)
+
+        // ...after which a new code, typed correctly, confirms nothing.
+        const second = await mailedCode()
+        expect(await outcome(changes[2][1]({ emailCode: second }))).toMatch(/code/i)
+        expect(row['twoFactorEnabled']).toBe(true)
+        expect(row['emailVerificationCodeHash']).not.toBeNull()
+      })
+
+      it('shares the daily wrong-code count with the verification code', async () => {
+        const increment = jest.spyOn(storage, 'increment')
+        const code = await mailedCode()
+
+        await outcome(changes[2][1]({ emailCode: wrong(code) }))
+
+        expect(increment.mock.calls.map(call => call[0])).toContain('verify-code-day:user-1')
+      })
+
+      it('does not use up the mailed code when the authenticator code is mistyped', async () => {
+        row['twoFactorEnabled'] = false
+        const code = await mailedCode()
+
+        expect(
+          await outcome(service.enable2FA('user-1', '000000', {} as any, { emailCode: code })),
+        ).toBe('Invalid 2FA code')
+        expect(row['emailVerificationCodeHash']).not.toBeNull()
+        expect(row['emailVerificationCodeAttempts']).toBe(0)
+
+        expect(
+          await outcome(service.enable2FA('user-1', RIGHT_CODE, {} as any, { emailCode: code })),
+        ).toBe('ok')
+      })
+
+      it('limits how many codes it mails in a day', async () => {
+        // The day's allowance, as if spread over the day (the 15-minute limit is 3).
+        for (let index = 0; index < 10; index++) {
+          await storage.increment(
+            'account-confirmation-code-day:user-1',
+            24 * 60 * 60 * 1000,
+            10,
+            24 * 60 * 60 * 1000,
+            'account-confirmation',
+          )
+        }
+
+        expect(await outcome(service.requestAccountConfirmationCode('user-1'))).toBe('throttled')
+        expect(mailer.sendTemplate).not.toHaveBeenCalled()
+        expect(row['emailVerificationCodeHash']).toBeNull()
+      })
+
       it('limits code guesses per account across codes', async () => {
         const results: string[] = []
         for (let index = 0; index < ACCOUNT_CONFIRMATION_LIMIT + 1; index++) {
@@ -560,6 +775,51 @@ describe('AuthService sensitive actions', () => {
       )
       expect(mailer.sendTemplate).not.toHaveBeenCalled()
       expect(row['emailVerificationCodeHash']).toBeNull()
+    })
+
+    describe('telling the owner that a way in was added', () => {
+      it('mails the notice to the primary address', async () => {
+        await service.sendAccountSecurityNotice('user-1', 'An API token was created', 'Details.')
+
+        expect(mailer.sendTemplate).toHaveBeenCalledWith(
+          'owner@example.com',
+          expect.objectContaining({
+            templateId: 'account-security-notice',
+            variables: expect.objectContaining({
+              noticeTitle: 'An API token was created',
+              noticeBody: 'Details.',
+            }),
+          }),
+        )
+      })
+
+      it('never fails the change it reports', async () => {
+        mailer.sendTemplate.mockRejectedValue(new Error('smtp down'))
+        await expect(
+          service.sendAccountSecurityNotice('user-1', 'Title', 'Body'),
+        ).resolves.toBeUndefined()
+
+        data.user.findUnique.mockRejectedValue(new Error('database down'))
+        await expect(
+          service.sendAccountSecurityNotice('user-1', 'Title', 'Body'),
+        ).resolves.toBeUndefined()
+      })
+
+      it('sends nothing for an account without a primary address', async () => {
+        row['emails'] = []
+
+        await service.sendAccountSecurityNotice('user-1', 'Title', 'Body')
+
+        expect(mailer.sendTemplate).not.toHaveBeenCalled()
+      })
+    })
+
+    it('refuses to confirm for an account that does not exist', async () => {
+      data.user.findUnique.mockResolvedValue(null)
+
+      expect(await outcome(service.confirmAccountAction('gone', { currentPassword: 'x' }))).toBe(
+        'User not found',
+      )
     })
 
     it('mails no confirmation code to an account without a primary address', async () => {

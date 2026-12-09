@@ -551,8 +551,8 @@ export default function ProfileSettings() {
       </div>
 
       <ExportDataSection />
-      <TransferOwnershipSection />
-      <DangerZoneSection />
+      <TransferOwnershipSection hasPassword={user?.hasPassword} />
+      <DangerZoneSection hasPassword={user?.hasPassword} />
     </div>
   )
 }

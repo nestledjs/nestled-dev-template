@@ -62,6 +62,7 @@ describe('AuthResolver', () => {
       getUserFromToken: jest.fn().mockResolvedValue(user),
       exportUserData: jest.fn().mockResolvedValue({ data: '{}' }),
       deleteUserAccount: jest.fn().mockResolvedValue(true),
+      sendAccountSecurityNotice: jest.fn().mockResolvedValue(undefined),
       transferOrganizationOwnership: jest.fn().mockResolvedValue(true),
     } as any
     oauthService = {
@@ -447,6 +448,22 @@ describe('AuthResolver', () => {
       'oauth-token',
     )
     expect(oauthService.unlinkOAuthAccount).toHaveBeenCalledWith('user-1', OAuthProvider.GITHUB)
+    // The account's address is told that a new way in exists.
+    expect(authService.sendAccountSecurityNotice).toHaveBeenCalledTimes(1)
+    expect(authService.sendAccountSecurityNotice).toHaveBeenCalledWith(
+      'user-1',
+      'A Google account can now sign in to your account',
+      expect.stringContaining('unlink it'),
+    )
+  })
+
+  it('sends no notice when the provider account could not be linked', async () => {
+    oauthService.linkOAuthAccount.mockRejectedValueOnce(new Error('already linked'))
+
+    await expect(
+      resolver.linkOAuthAccount(user, { provider: OAuthProvider.GITHUB, token: 'oauth-token' }),
+    ).rejects.toThrow('already linked')
+    expect(authService.sendAccountSecurityNotice).not.toHaveBeenCalled()
   })
 
   it('reports enabled OAuth providers from configuration', () => {

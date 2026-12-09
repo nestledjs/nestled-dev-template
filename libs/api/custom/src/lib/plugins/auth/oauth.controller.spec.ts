@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { Request, Response } from 'express'
 import { OAuthController } from './oauth.controller'
@@ -23,7 +24,7 @@ const STATE_SECRET = SITE_URL
 function startedSignIn(provider: 'google' | 'github'): { req: Request; state: string } {
   const { state, cookieValue } = issueOAuthState(STATE_SECRET, provider)
   const req = {
-    headers: { cookie: `${oauthStateCookieName(provider)}=${cookieValue}` },
+    headers: { cookie: `${oauthStateCookieName(provider, false)}=${cookieValue}` },
   } as unknown as Request
   return { req, state }
 }
@@ -54,6 +55,7 @@ describe('OAuthController', () => {
   >
   let sessionService: jest.Mocked<Pick<SessionService, 'extractSessionInfo'>>
   let res: jest.Mocked<Pick<Response, 'redirect' | 'cookie' | 'clearCookie'>>
+  let secureCookies: boolean
 
   // Each provider resolves its own profile, so a provider-specific bug in
   // findOrCreateUserFromOAuth cannot hide behind a shared fixture.
@@ -82,7 +84,14 @@ describe('OAuthController', () => {
     sessionService = { extractSessionInfo: jest.fn().mockReturnValue({ ip: '127.0.0.1' }) } as any
     res = { redirect: jest.fn(), cookie: jest.fn(), clearCookie: jest.fn() } as any
 
-    const config = { get: jest.fn().mockReturnValue(SITE_URL) } as unknown as ConfigService
+    // Answers every key with SITE_URL, so the session cookie is not `secure` (plain HTTP): the
+    // state cookie then has its bare name. `secureCookies` switches to an HTTPS deployment.
+    secureCookies = false
+    const config = {
+      get: jest.fn((key: string) =>
+        key === 'api.cookie' && secureCookies ? { options: { secure: true } } : SITE_URL,
+      ),
+    } as unknown as ConfigService
 
     controller = new OAuthController(
       oauthService as unknown as OAuthService,
@@ -131,6 +140,65 @@ describe('OAuthController', () => {
       expectRefusedAsInvalidState()
     })
 
+    it('logs a warning, without the code or the state, when the state cookie is missing', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+
+      await callback(provider, { code: 'code-1', state }, { headers: {} } as unknown as Request)
+
+      expect(warn).toHaveBeenCalledTimes(1)
+      const line = String(warn.mock.calls[0][0])
+      expect(line).toContain(`/api/auth/${provider}/authorize`)
+      expect(line).not.toContain('code-1')
+      expect(line).not.toContain(state)
+      warn.mockRestore()
+    })
+
+    it('does not log that warning for a cookie that is present but does not match', async () => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined)
+      const other = startedSignIn(provider)
+
+      await callback(provider, { code: 'code-1', state: other.state }, req)
+
+      expectRefusedAsInvalidState()
+      expect(warn).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    describe('over HTTPS', () => {
+      beforeEach(() => {
+        secureCookies = true
+      })
+
+      const hostCookie = oauthStateCookieName(provider, true)
+
+      it('honours the state only from the __Host- cookie', async () => {
+        oauthService.findOrCreateUserFromOAuth.mockResolvedValue({
+          id: 'u-1',
+          twoFactorEnabled: false,
+        } as never)
+        const issued = issueOAuthState(STATE_SECRET, provider)
+        const request = {
+          headers: { cookie: `${hostCookie}=${issued.cookieValue}` },
+        } as unknown as Request
+
+        await callback(provider, { code: 'code-1', state: issued.state }, request)
+
+        expect(hostCookie).toBe(`__Host-nestled_oauth_state_${provider}`)
+        expect(oauthService.findOrCreateUserFromOAuth).toHaveBeenCalled()
+        expect(res.clearCookie).toHaveBeenCalledWith(
+          hostCookie,
+          expect.objectContaining({ secure: true, path: '/' }),
+        )
+      })
+
+      it('ignores a cookie under the bare name, which another host could have set', async () => {
+        // The request `req` carries the state under the bare name.
+        await callback(provider, { code: 'code-1', state }, req)
+
+        expectRefusedAsInvalidState()
+      })
+    })
+
     it('refuses a callback that carries no state', async () => {
       await callback(provider, { code: 'code-1' }, req)
 
@@ -149,7 +217,7 @@ describe('OAuthController', () => {
       const otherProvider = provider === 'google' ? 'github' : 'google'
       const other = issueOAuthState(STATE_SECRET, otherProvider)
       const planted = {
-        headers: { cookie: `${oauthStateCookieName(provider)}=${other.cookieValue}` },
+        headers: { cookie: `${oauthStateCookieName(provider, false)}=${other.cookieValue}` },
       } as unknown as Request
 
       await callback(provider, { code: 'code-1', state: other.state }, planted)
@@ -160,7 +228,7 @@ describe('OAuthController', () => {
     it('refuses a state cookie that was not signed by this API', async () => {
       const forged = issueOAuthState('another-secret', provider)
       const planted = {
-        headers: { cookie: `${oauthStateCookieName(provider)}=${forged.cookieValue}` },
+        headers: { cookie: `${oauthStateCookieName(provider, false)}=${forged.cookieValue}` },
       } as unknown as Request
 
       await callback(provider, { code: 'code-1', state: forged.state }, planted)
@@ -170,7 +238,7 @@ describe('OAuthController', () => {
 
     it('refuses when the browser holds more than one state cookie of the name', async () => {
       const other = issueOAuthState(STATE_SECRET, provider)
-      const name = oauthStateCookieName(provider)
+      const name = oauthStateCookieName(provider, false)
       const own = (req.headers as { cookie: string }).cookie
       const doubled = {
         headers: { cookie: `${name}=${other.cookieValue}; ${own}` },
@@ -190,8 +258,8 @@ describe('OAuthController', () => {
       await invoke(controller, res as unknown as Response, req)
 
       expect(res.clearCookie).toHaveBeenCalledWith(
-        oauthStateCookieName(provider),
-        expect.objectContaining({ httpOnly: true, sameSite: 'lax', path: '/api/auth' }),
+        oauthStateCookieName(provider, false),
+        expect.objectContaining({ httpOnly: true, sameSite: 'lax', path: '/' }),
       )
     })
 
@@ -373,9 +441,10 @@ describe('OAuthController', () => {
         string,
         Record<string, unknown>,
       ]
-      expect(name).toBe(oauthStateCookieName(provider))
-      expect(options).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/api/auth' })
+      expect(name).toBe(oauthStateCookieName(provider, false))
+      expect(options).toMatchObject({ httpOnly: true, sameSite: 'lax', path: '/' })
       expect(options['maxAge']).toBeGreaterThan(0)
+      // What a browser requires of a __Host- cookie: Path=/ and no Domain.
       expect(options['domain']).toBeUndefined()
       expect(state.length).toBeGreaterThanOrEqual(43)
 

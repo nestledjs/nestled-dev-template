@@ -32,6 +32,13 @@ export type AcceptInvitationInput = {
   token: Scalars['String']['input']
 }
 
+export type AccountConfirmationInput = {
+  /** The current password. Required for an account that has one. */
+  currentPassword?: InputMaybe<Scalars['String']['input']>
+  /** The code from requestAccountConfirmationCode. Required for an account with no password. */
+  emailCode?: InputMaybe<Scalars['String']['input']>
+}
+
 export type AddOrganizationMemberInput = {
   organizationId: Scalars['String']['input']
   roleId: Scalars['String']['input']
@@ -2172,6 +2179,10 @@ export type MutationDeleteUserArgs = {
   userId: Scalars['String']['input']
 }
 
+export type MutationDeleteUserAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
+}
+
 export type MutationDeleteUserPreferenceArgs = {
   userPreferenceId: Scalars['String']['input']
 }
@@ -2193,6 +2204,7 @@ export type MutationForgotPasswordArgs = {
 }
 
 export type MutationGenerateApiTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: GenerateApiTokenInput
 }
 
@@ -2205,6 +2217,7 @@ export type MutationKeepAccountArgs = {
 }
 
 export type MutationLinkOAuthAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: LinkOAuthInput
 }
 
@@ -2254,6 +2267,7 @@ export type MutationRevokePlatformAccessRoleArgs = {
 }
 
 export type MutationRotateApiTokenArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: RotateApiTokenInput
 }
 
@@ -2283,10 +2297,12 @@ export type MutationSyncStripeSubscriptionArgs = {
 }
 
 export type MutationTransferOrganizationOwnershipArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: TransferOwnershipInput
 }
 
 export type MutationUnlinkOAuthAccountArgs = {
+  confirmation?: InputMaybe<AccountConfirmationInput>
   input: UnlinkOAuthInput
 }
 
@@ -8951,6 +8967,7 @@ export type GeneratedApiTokenFragment = {
 
 export type GenerateApiTokenMutationVariables = Exact<{
   input: GenerateApiTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type GenerateApiTokenMutation = {
@@ -8976,6 +8993,7 @@ export type GenerateApiTokenMutation = {
 
 export type RotateApiTokenMutationVariables = Exact<{
   input: RotateApiTokenInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type RotateApiTokenMutation = {
@@ -9118,12 +9136,15 @@ export type ExportUserDataQuery = {
   }
 }
 
-export type DeleteUserAccountMutationVariables = Exact<{ [key: string]: never }>
+export type DeleteUserAccountMutationVariables = Exact<{
+  confirmation?: InputMaybe<AccountConfirmationInput>
+}>
 
 export type DeleteUserAccountMutation = { __typename?: 'Mutation'; deleteUserAccount: boolean }
 
 export type TransferOrganizationOwnershipMutationVariables = Exact<{
   input: TransferOwnershipInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type TransferOrganizationOwnershipMutation = {
@@ -9872,12 +9893,14 @@ export type ChangePasswordMutation = { __typename?: 'Mutation'; changePassword: 
 
 export type LinkOAuthAccountMutationVariables = Exact<{
   input: LinkOAuthInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type LinkOAuthAccountMutation = { __typename?: 'Mutation'; linkOAuthAccount: boolean }
 
 export type UnlinkOAuthAccountMutationVariables = Exact<{
   input: UnlinkOAuthInput
+  confirmation?: InputMaybe<AccountConfirmationInput>
 }>
 
 export type UnlinkOAuthAccountMutation = { __typename?: 'Mutation'; unlinkOAuthAccount: boolean }
@@ -26163,6 +26186,11 @@ export const GenerateApiToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'GenerateApiTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26175,6 +26203,11 @@ export const GenerateApiToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -26255,6 +26288,11 @@ export const RotateApiToken = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'RotateApiTokenInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26267,6 +26305,11 @@ export const RotateApiToken = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
             selectionSet: {
@@ -26706,9 +26749,28 @@ export const DeleteUserAccount = {
       kind: 'OperationDefinition',
       operation: 'mutation',
       name: { kind: 'Name', value: 'DeleteUserAccount' },
+      variableDefinitions: [
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
+      ],
       selectionSet: {
         kind: 'SelectionSet',
-        selections: [{ kind: 'Field', name: { kind: 'Name', value: 'deleteUserAccount' } }],
+        selections: [
+          {
+            kind: 'Field',
+            name: { kind: 'Name', value: 'deleteUserAccount' },
+            arguments: [
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+              },
+            ],
+          },
+        ],
       },
     },
   ],
@@ -26729,6 +26791,11 @@ export const TransferOrganizationOwnership = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'TransferOwnershipInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -26741,6 +26808,11 @@ export const TransferOrganizationOwnership = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -28277,6 +28349,11 @@ export const LinkOAuthAccount = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'LinkOAuthInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -28289,6 +28366,11 @@ export const LinkOAuthAccount = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },
@@ -28313,6 +28395,11 @@ export const UnlinkOAuthAccount = {
             type: { kind: 'NamedType', name: { kind: 'Name', value: 'UnlinkOAuthInput' } },
           },
         },
+        {
+          kind: 'VariableDefinition',
+          variable: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
+          type: { kind: 'NamedType', name: { kind: 'Name', value: 'AccountConfirmationInput' } },
+        },
       ],
       selectionSet: {
         kind: 'SelectionSet',
@@ -28325,6 +28412,11 @@ export const UnlinkOAuthAccount = {
                 kind: 'Argument',
                 name: { kind: 'Name', value: 'input' },
                 value: { kind: 'Variable', name: { kind: 'Name', value: 'input' } },
+              },
+              {
+                kind: 'Argument',
+                name: { kind: 'Name', value: 'confirmation' },
+                value: { kind: 'Variable', name: { kind: 'Name', value: 'confirmation' } },
               },
             ],
           },

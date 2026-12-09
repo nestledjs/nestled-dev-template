@@ -27,20 +27,25 @@ type ClaimResult =
     }
   | { result: 'changed' }
 
-function providerSignIn(email: string, providerUserId = `g-${randomUUID()}`): ClaimResult {
+function providerSignIn(
+  email: string,
+  providerUserId = `g-${randomUUID()}`,
+  environment: NodeJS.ProcessEnv = {},
+): ClaimResult {
   const output = execFileSync(
     'pnpm',
     [
       'exec',
       'tsx',
       '--tsconfig',
-      'scripts/tsconfig.e2e-fixtures.json',
-      'scripts/e2e-claim-unproven-account.ts',
+      'apps/api-e2e/tsconfig.fixtures.json',
+      'apps/api-e2e/src/support/claim-unproven-account.fixture.ts',
       JSON.stringify({ email, provider: 'google', providerUserId }),
     ],
     {
       cwd: workspaceRoot,
-      env: { ...process.env, DATABASE_URL: testDatabaseUrl },
+      env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: testDatabaseUrl, ...environment },
+      stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8',
       timeout: 120_000,
     },
@@ -102,9 +107,12 @@ async function accountSetUpWithoutProof() {
   const user = await TestHelpers.registerUser(userData)
 
   const generated = await TestHelpers.authenticatedGraphql<{ generateApiToken: { token: string } }>(
-    `mutation Generate($input: GenerateApiTokenInput!) { generateApiToken(input: $input) { token } }`,
+    `mutation Generate($input: GenerateApiTokenInput!, $confirmation: AccountConfirmationInput) { generateApiToken(input: $input, confirmation: $confirmation) { token } }`,
     user,
-    { input: { name: 'set up before proof' } },
+    {
+      input: { name: 'set up before proof' },
+      confirmation: { currentPassword: userData.password },
+    },
   )
   expect(generated.data.errors).toBeUndefined()
   const apiTokenUser: TestUser = {
@@ -272,6 +280,125 @@ describe('Provider sign-in onto an account that never proved its address', () =>
     expect(
       row(`SELECT "providerUserId" FROM "OAuthAccount" WHERE "userId" = :'userId'`, user.id),
     ).toBe(firstIdentity)
+  })
+})
+
+// An email change rewrites the primary address in place as unverified, so the Email row alone
+// looks like a signup that never verified. Such an account is somebody's: a provider sign-in at
+// the new (possibly mistyped) address must not take it, and must change nothing.
+describe('Provider sign-in onto an established account whose primary address is unverified', () => {
+  /** Everything a claim would rewrite. */
+  function credentialsOf(userId: string): string {
+    return [
+      row(
+        `SELECT password, "authGeneration", "twoFactorEnabled", "emailValidated",
+                "accountVerifiedAt" IS NOT NULL FROM "User" WHERE id = :'userId'`,
+        userId,
+      ),
+      row(
+        `SELECT email, verified, "verifyToken" FROM "Email" WHERE "userId" = :'userId' ORDER BY id`,
+        userId,
+      ),
+      row(`SELECT count(*) FROM "UserSession" WHERE "userId" = :'userId' AND "isValid"`, userId),
+      row(`SELECT count(*) FROM "OAuthAccount" WHERE "userId" = :'userId'`, userId),
+    ].join(' / ')
+  }
+
+  it('refuses, and alters nothing, while a verified account has an email change pending', async () => {
+    const userData = UserFactory.create()
+    const user = await TestHelpers.registerUser(userData)
+    const newEmail = `moved-${randomUUID()}@example.com`
+    const changed = await TestHelpers.authenticatedGraphql(
+      `mutation($input: ChangeEmailInput!) { changeEmail(input: $input) }`,
+      user,
+      { input: { newEmail, currentPassword: userData.password } },
+    )
+    expect(changed.data.errors).toBeUndefined()
+    // The state the change leaves: the new address is primary, unverified, with a link pending.
+    expect(
+      row(
+        `SELECT email, verified, "verifyToken" IS NOT NULL FROM "Email" WHERE "userId" = :'userId' AND "primary"`,
+        user.id,
+      ),
+    ).toBe(`${newEmail}|f|t`)
+    const before = credentialsOf(user.id)
+
+    // Whoever owns the new address signs in with a provider that verified it.
+    expect(providerSignIn(newEmail)).toEqual({ result: 'changed' })
+
+    expect(credentialsOf(user.id)).toBe(before)
+    // The owner's session and password still work.
+    const me = await TestHelpers.authenticatedGraphql<MeResult>(ME, user)
+    expect(me.data.data.me.id).toBe(user.id)
+    const owner = await TestHelpers.loginUser(newEmail, userData.password)
+    expect(owner.id).toBe(user.id)
+  })
+
+  it('refuses a verified account whose changed address has no link pending any more', async () => {
+    const userData = UserFactory.create()
+    const user = await TestHelpers.registerUser(userData)
+    sql(
+      `UPDATE "Email" SET verified = false WHERE "userId" = :'userId' AND "primary";
+       UPDATE "User" SET "emailValidated" = false WHERE id = :'userId';`,
+      { userId: user.id },
+    )
+    const before = credentialsOf(user.id)
+
+    expect(providerSignIn(userData.email)).toEqual({ result: 'changed' })
+
+    expect(credentialsOf(user.id)).toBe(before)
+  })
+
+  it('refuses an account with an unverified primary address and a verified secondary one', async () => {
+    const { user, userData } = await accountSetUpWithoutProof()
+    sql(
+      `INSERT INTO "Email" (id, "updatedAt", email, "primary", verified, "userId")
+         VALUES (:'emailId', now(), :'second', false, true, :'userId');`,
+      {
+        userId: user.id,
+        emailId: randomUUID(),
+        second: `proven-${randomUUID()}@example.com`,
+      },
+    )
+    const before = credentialsOf(user.id)
+
+    expect(providerSignIn(userData.email)).toEqual({ result: 'changed' })
+
+    expect(credentialsOf(user.id)).toBe(before)
+    expect((await TestHelpers.authenticatedGraphql<MeResult>(ME, user)).data.data.me.id).toBe(
+      user.id,
+    )
+  })
+})
+
+// The fixture above ships with every project made from the template.
+describe('The provider sign-in fixture', () => {
+  it.each([['development'], ['production'], ['']])(
+    'refuses to run with NODE_ENV=%s, and writes nothing',
+    async nodeEnv => {
+      const { user, userData } = await accountSetUpWithoutProof()
+      const before = row(
+        `SELECT password, "authGeneration" FROM "User" WHERE id = :'userId'`,
+        user.id,
+      )
+
+      expect(() => providerSignIn(userData.email, undefined, { NODE_ENV: nodeEnv })).toThrow(
+        /NODE_ENV=test/,
+      )
+
+      expect(
+        row(`SELECT password, "authGeneration" FROM "User" WHERE id = :'userId'`, user.id),
+      ).toBe(before)
+    },
+  )
+
+  it('refuses a database that is not a disposable test database on this machine', () => {
+    expect(() =>
+      providerSignIn('nobody@example.com', undefined, {
+        DATABASE_URL: 'postgresql://user:pw@db.example.com:5432/app',
+        DIRECT_URL: '',
+      }),
+    ).toThrow(/Refusing to run/)
   })
 })
 

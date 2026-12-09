@@ -16,7 +16,7 @@ const REGISTER = `mutation Register($input: RegisterInput!) {
 const LOGIN = `mutation Login($input: LoginInput!) { login(input: $input) { token } }`
 const MY_ORGANIZATIONS = `query { myOrganizations { id name } }`
 const ME = `query { me { id emailValidated emailVerificationPending } }`
-const GENERATE_TOKEN = `mutation Generate($input: GenerateApiTokenInput!) { generateApiToken(input: $input) { token } }`
+const GENERATE_TOKEN = `mutation Generate($input: GenerateApiTokenInput!, $confirmation: AccountConfirmationInput) { generateApiToken(input: $input, confirmation: $confirmation) { token } }`
 const INVITE = `mutation Invite($input: CreateInvitationInput!) { createOrganizationInvitation(input: $input) }`
 const REGISTER_INVITED = `mutation RegisterWithInvitation($input: RegisterWithInvitationInput!) {
   registerWithInvitation(input: $input) { token status email user { id } }
@@ -93,7 +93,10 @@ describe('with every switch at its default (verification optional)', () => {
       emailValidated: false,
       emailVerificationPending: false,
     })
-    const token = await as(api.client, session, GENERATE_TOKEN, { input: { name: 'defaults' } })
+    const token = await as(api.client, session, GENERATE_TOKEN, {
+      input: { name: 'defaults' },
+      confirmation: { currentPassword: user.password },
+    })
     expect(token.data.errors).toBeUndefined()
     const viaToken = await as(api.client, token.data.data.generateApiToken.token, MY_ORGANIZATIONS)
     expect(viaToken.data.errors).toBeUndefined()
