@@ -2910,6 +2910,7 @@ describe('AuthService', () => {
         status: 'PENDING',
         expiresAt: new Date(Date.now() + 86400000), // 1 day from now
         organizationId: 'org-123',
+        roleId: 'role-member',
         organization: {
           id: 'org-123',
           name: 'Test Organization',
@@ -2961,6 +2962,39 @@ describe('AuthService', () => {
         }),
       )
     })
+    it('refuses an invitation whose role is not a role of its organization, before any account exists', async () => {
+      mockData.invite.findUnique.mockResolvedValue({
+        id: 'invite-123',
+        email: 'invited@example.com',
+        status: 'PENDING',
+        expiresAt: new Date(Date.now() + 86400000),
+        organizationId: 'org-123',
+        roleId: 'role-of-another-organization',
+        organization: { id: 'org-123', name: 'Test Organization' },
+        role: { id: 'role-of-another-organization', name: 'Owner' },
+      } as any)
+      mockData.role.findFirst.mockResolvedValue(null)
+
+      await expect(
+        service.registerWithInvitation(
+          {
+            invitationToken: 'valid-invite-token',
+            email: 'invited@example.com',
+            firstName: 'New',
+            lastName: 'User',
+            password: 'Password123!',
+          },
+          {} as any,
+        ),
+      ).rejects.toThrow('Invitation is missing a role')
+      expect(mockData.role.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'role-of-another-organization', organizationId: 'org-123' },
+        }),
+      )
+      expect(mockData.user.create).not.toHaveBeenCalled()
+      expect(mockData.organizationMember.create).not.toHaveBeenCalled()
+    })
     it('with REQUIRE_EMAIL_VERIFICATION on, an invitee joins but gets no session until it verifies', async () => {
       configOverrides['signupProtection.requireEmailVerification'] = true
       ;(require('./auth.helper').generateUsernameSlug as jest.Mock).mockReturnValue('new.user')
@@ -2971,6 +3005,7 @@ describe('AuthService', () => {
         status: 'PENDING',
         expiresAt: new Date(Date.now() + 86400000),
         organizationId: 'org-123',
+        roleId: 'role-member',
         organization: { id: 'org-123', name: 'Test Organization' },
         role: { id: 'role-member', name: 'Member' },
       } as any)
@@ -2982,6 +3017,7 @@ describe('AuthService', () => {
       } as any)
       mockData.organizationMember.create.mockResolvedValue({} as any)
       mockData.invite.update = jest.fn().mockResolvedValue({} as any)
+      mockData.role.findFirst.mockResolvedValue({ id: 'role-member' } as any)
       mockData.email.findFirst.mockResolvedValue({ email: 'invited@example.com', primary: true })
 
       const result = await service.registerWithInvitation(
@@ -3018,6 +3054,7 @@ describe('AuthService', () => {
         status: 'PENDING',
         expiresAt: new Date(Date.now() + 86400000),
         organizationId: 'org-123',
+        roleId: 'role-member',
         organization: { id: 'org-123', name: 'Test Organization' },
         role: { id: 'role-member', name: 'Member' },
       } as any)

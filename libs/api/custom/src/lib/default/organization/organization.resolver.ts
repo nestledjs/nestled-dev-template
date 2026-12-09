@@ -114,7 +114,10 @@ export class OrganizationResolver {
 
   // Invitation Management
 
-  @Mutation(() => String)
+  @Mutation(() => String, {
+    description:
+      'Creates the invitation and mails its link. Returns the invitation id, never the token.',
+  })
   @RequireOrganizationPermission(['member:invite'], {
     organizationIdPath: 'input.organizationId',
   })
