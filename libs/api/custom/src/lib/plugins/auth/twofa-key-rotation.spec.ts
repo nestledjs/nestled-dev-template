@@ -27,6 +27,8 @@ describe('planTwoFactorKeyRotation', () => {
     expect(plan.unreadable).toEqual([])
     expect(plan.rotate).toHaveLength(1)
     expect(plan.rotate[0].id).toBe('u1')
+    // What a conditional write compares against, so a concurrent change is not overwritten.
+    expect(plan.rotate[0].previous).toBe(stored)
     expect(plan.rotate[0].twoFactorSecret).not.toBe(stored)
     expect(decryptSecret(plan.rotate[0].twoFactorSecret, NEW_KEY)).toBe(secret)
     expect(() => decryptSecret(plan.rotate[0].twoFactorSecret, OLD_KEY)).toThrow()
