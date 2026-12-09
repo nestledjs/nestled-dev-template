@@ -83,8 +83,38 @@ describe('the secrets preflight', () => {
     assert.equal(run.status, 0, run.stderr)
   })
 
-  it('checks nothing in local development', () => {
-    const run = preflight({ NODE_ENV: 'development', JWT_SECRET: 'JWT_SECRET' })
-    assert.equal(run.status, 0, run.stderr)
+  it('is skipped on a developer machine, saying so', () => {
+    for (const NODE_ENV of ['development', 'test']) {
+      const run = preflight({ NODE_ENV, JWT_SECRET: 'JWT_SECRET' })
+      assert.equal(run.status, 0, run.stderr)
+      assert.match(run.stdout, /Preflight skipped/)
+    }
+  })
+
+  // The deployed API is a production build and enforces whatever NODE_ENV the service sets, so a
+  // preflight that followed NODE_ENV would pass, migrate, and leave a release that cannot start.
+  it('is never skipped on a hosting platform, whatever NODE_ENV says', () => {
+    const hosts = [
+      { RAILWAY_ENVIRONMENT: 'production' },
+      { RAILWAY_SERVICE_ID: 'an-id' },
+      { RAILWAY_ANYTHING_ELSE: '' },
+      { KUBERNETES_SERVICE_HOST: '10.0.0.1' },
+      { DYNO: 'web.1' },
+    ]
+    for (const host of hosts) {
+      for (const NODE_ENV of ['development', 'test']) {
+        const run = preflight({ NODE_ENV, JWT_SECRET: 'JWT_SECRET', ...host })
+        assert.equal(run.status, 1, `${Object.keys(host)} ${NODE_ENV}: ${run.stdout}`)
+        assert.match(run.stderr, /JWT_SECRET is still a placeholder/)
+        assert.doesNotMatch(run.stdout, /skipped/)
+      }
+    }
+  })
+
+  it('is not skipped by a NODE_ENV that only resembles a local one', () => {
+    for (const NODE_ENV of ['dev', 'Development', 'staging', '']) {
+      const run = preflight({ NODE_ENV, JWT_SECRET: 'JWT_SECRET' })
+      assert.equal(run.status, 1, `${NODE_ENV}: ${run.stdout}`)
+    }
   })
 })
