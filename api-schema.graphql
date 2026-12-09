@@ -244,7 +244,7 @@ type AdminUserDetails {
   deactivatedAt: DateTime
   displayName: String
   emailValidated: Boolean!
-  emailVerificationPending: Boolean!
+  emailVerificationPending: Boolean
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
@@ -635,7 +635,6 @@ input CreateInviteInput {
   organizationId: String!
   roleId: String
   status: InviteStatus
-  token: String!
   updatedAt: DateTime
 }
 
@@ -1082,7 +1081,6 @@ type Invite {
   role: Role
   roleId: String
   status: InviteStatus!
-  token: String!
   updatedAt: DateTime!
 }
 
@@ -1101,7 +1099,6 @@ input InviteFilterInput {
   role: RoleRelationFilterInput
   roleId: StringFilterInput
   status: InviteStatusFilterInput
-  token: StringFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -1120,7 +1117,6 @@ input InviteFilterInput2 {
   role: RoleRelationFilterInput2
   roleId: StringFilterInput
   status: InviteStatusFilterInput
-  token: StringFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -1133,7 +1129,6 @@ input InviteFilterInput3 {
   organizationId: StringFilterInput
   roleId: StringFilterInput
   status: InviteStatusFilterInput
-  token: StringFilterInput
   updatedAt: DateTimeFilterInput
 }
 
@@ -1347,7 +1342,6 @@ input ListInviteInput {
   skip: Float = 0
   status: InviteStatus
   take: Float = 20
-  token: String
   updatedAt: DateTime
 }
 
@@ -1798,6 +1792,10 @@ type Mutation {
   createLoginAttempt(input: CreateLoginAttemptInput!): LoginAttempt
   createOAuthAccount(input: CreateOAuthAccountInput!): OAuthAccount
   createOrganization(input: CreateOrganizationInput!): Organization
+
+  """
+  Creates the invitation and mails its link. Returns the invitation id, never the token.
+  """
   createOrganizationInvitation(input: CreateInvitationInput!): String!
   createOrganizationMember(input: CreateOrganizationMemberInput!): OrganizationMember
   createPermission(input: CreatePermissionInput!): Permission
@@ -3421,7 +3419,6 @@ input UpdateInviteInput {
   organizationId: String
   roleId: String
   status: InviteStatus
-  token: String
   updatedAt: DateTime
 }
 
@@ -3706,7 +3703,7 @@ type User {
   deactivatedAt: DateTime
   displayName: String
   emailValidated: Boolean!
-  emailVerificationPending: Boolean!
+  emailVerificationPending: Boolean
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String

@@ -281,6 +281,74 @@ describe('MembersSettings', () => {
     expect(roleLabels).not.toContain('Owner')
   })
 
+  it('offers only the roles within the permissions of the member who is inviting', () => {
+    mockUseReadQuery.mockImplementation((queryRef: any) => {
+      if (queryRef.query === 'orgs') {
+        return {
+          data: {
+            myOrganizations: [
+              {
+                ...organization,
+                members: [
+                  {
+                    id: 'member-current',
+                    userId: 'user-current',
+                    role: {
+                      name: 'Inviter',
+                      permissions: [
+                        { subject: 'member', action: 'invite' },
+                        { subject: 'member', action: 'read' },
+                      ],
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      }
+      return { data: { me: { id: 'user-current' } } }
+    })
+    mockUseQuery.mockImplementation(() => {
+      const currentQuery = queryIndex % 3
+      queryIndex += 1
+      if (currentQuery === 0) {
+        return { data: { userOrganizationMembers: members }, loading: false, error: null }
+      }
+      if (currentQuery === 1) {
+        return {
+          data: {
+            organizationRoles: [
+              roles[0],
+              {
+                id: 'role-billing',
+                name: 'Billing',
+                description: null,
+                permissions: [{ id: 'p-1', subject: 'billing', action: 'manage' }],
+              },
+              {
+                id: 'role-reader',
+                name: 'Reader',
+                description: null,
+                permissions: [{ id: 'p-2', subject: 'member', action: 'read' }],
+              },
+              roles[2],
+            ],
+          },
+        }
+      }
+      return { data: { organizationInvitations: [] }, loading: false }
+    })
+
+    renderRoute()
+
+    fireEvent.click(screen.getByRole('button', { name: /Invite Member/i }))
+
+    const roleField = mockLastFormFields.find(field => field.key === 'roleId')
+    const roleLabels = roleField.options.options.map((option: { label: string }) => option.label)
+    expect(roleLabels).toEqual(['Select a role...', 'Reader', 'Member'])
+  })
+
   it('resends invitations after confirmation', async () => {
     renderRoute()
 
