@@ -40,11 +40,15 @@ Set at least:
 
 ```bash
 DATABASE_URL=postgresql://prisma:prisma@localhost:5432/prisma
-JWT_SECRET=replace-with-a-real-secret
-API_COOKIE_SECRET=replace-with-a-real-cookie-secret
 SITE_URL=http://localhost:4200
 API_URL=http://localhost:3000
 ```
+
+`JWT_SECRET` and `API_COOKIE_SECRET` can stay empty, and `TWO_FACTOR_ENCRYPTION_KEY` commented
+out, for local development: under `NODE_ENV=development` or `test` the API uses a built-in development value. A
+deployment needs its own (`openssl rand -hex 32` for each): outside those two modes the API refuses
+to start without a `JWT_SECRET`, or with a placeholder value published with the template in any of
+the three, and warns at startup about one shorter than 32 characters.
 
 The default ports are the same in every nestled app, so only one can run at a time. To run
 several side by side, choose a unique port block with
