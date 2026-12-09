@@ -42,61 +42,74 @@ export function localUploadsStaticOptions() {
   }
 }
 
-interface UploadsRequest {
-  path: string
-}
-interface UploadsResponse {
-  status(code: number): { end(): unknown }
-}
+// The request and response belong to whichever express instance the server uses; this module only
+// reads `req.path` and hands both on unchanged, so it does not pin their types.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type UploadsHandler = (req: any, res: any, next: (error?: unknown) => void) => unknown
 
 /**
- * Middleware that answers 404 for a request whose file, once symbolic links are resolved, is
- * outside the uploads directory. serve-static follows links, so without this a link inside the
- * directory would serve whatever it points to.
+ * Whether the request names a file that may be served: one whose path is strictly inside the
+ * uploads directory as written, and still inside it once symbolic links are resolved.
+ *
+ * The lexical check comes first and decides alone for anything outside the directory, so a path
+ * with `..` in it (encoded or not) never reaches the filesystem. Only a path inside the directory
+ * is resolved, and any failure to resolve it (missing, a dangling link, a link loop) means no.
  */
-export function localUploadsLinkGuard(root: string) {
+export async function isServableUpload(
+  root: string,
+  requestPath: string,
+  realpath: (target: string) => Promise<string> = target => fs.realpath(target),
+): Promise<boolean> {
+  let decoded: string
+  try {
+    decoded = decodeURIComponent(requestPath)
+  } catch {
+    return false
+  }
+  if (decoded.includes('\0')) return false
+
   const resolvedRoot = path.resolve(root)
+  const requested = path.resolve(resolvedRoot, `.${path.sep}${decoded}`)
+  if (requested === resolvedRoot || !isInsideOrEqual(resolvedRoot, requested)) return false
 
-  return async (req: UploadsRequest, res: UploadsResponse, next: () => void): Promise<void> => {
-    let requested: string
-    try {
-      requested = path.join(resolvedRoot, decodeURIComponent(req.path))
-    } catch {
-      res.status(404).end()
-      return
-    }
-
-    try {
-      const [realRoot, realFile] = await Promise.all([
-        fs.realpath(resolvedRoot),
-        fs.realpath(requested),
-      ])
-      if (!isInsideOrEqual(realRoot, realFile)) {
-        res.status(404).end()
-        return
-      }
-    } catch {
-      // Nothing there (or not readable): serve-static answers that itself.
-    }
-    next()
+  try {
+    const [realRoot, realFile] = await Promise.all([realpath(resolvedRoot), realpath(requested)])
+    return isInsideOrEqual(realRoot, realFile)
+  } catch {
+    return false
   }
 }
 
-interface UploadsApp {
-  use(path: string, ...handlers: unknown[]): unknown
+/**
+ * The handler for the local uploads route. A request that isServableUpload refuses is passed
+ * straight on (`next()`), which is exactly what serve-static does for a file that is not there:
+ * the client gets the application's ordinary not-found response either way, so a refusal says
+ * nothing about what exists outside the directory or behind a link.
+ */
+export function localUploadsHandler(root: string, serve: UploadsHandler): UploadsHandler {
+  return async (req: { path: string }, res: unknown, next: (error?: unknown) => void) => {
+    if (await isServableUpload(root, req.path)) {
+      serve(req, res, next)
+    } else {
+      next()
+    }
+  }
 }
 
 /**
- * Mounts the route that serves local uploads: the link guard, then serve-static with
- * localUploadsStaticOptions. `serveStatic` is `express.static`, passed in so this library does not
+ * Mounts the route that serves local uploads: serve-static with localUploadsStaticOptions, behind
+ * localUploadsHandler. `serveStatic` is `express.static`, passed in so this library does not
  * choose the server's express instance.
  */
 export function mountLocalUploads(
-  app: UploadsApp,
-  serveStatic: (root: string, options: ReturnType<typeof localUploadsStaticOptions>) => unknown,
+  app: { use(path: string, handler: UploadsHandler): unknown },
+  serveStatic: (
+    root: string,
+    options: ReturnType<typeof localUploadsStaticOptions>,
+  ) => UploadsHandler,
   uploadsPath: string,
   route = '/uploads',
 ): void {
   const root = path.resolve(uploadsPath)
-  app.use(route, localUploadsLinkGuard(root), serveStatic(root, localUploadsStaticOptions()))
+  app.use(route, localUploadsHandler(root, serveStatic(root, localUploadsStaticOptions())))
 }

@@ -13,6 +13,7 @@ import {
   safeStorageFilenameStem,
   STORAGE_IMAGE_TYPE_IDS,
   StorageFolderLimits,
+  UnsafeStoragePathError,
 } from '@nestled-template/api/integrations'
 import { StoredFile, StorageProvider } from '@nestled-template/api/prisma'
 import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
@@ -146,16 +147,24 @@ export class StorageService {
 
     const storageProvider = this.storageFactory.getStorageProvider()
 
-    // Upload to storage provider
-    const uploadResult = await storageProvider.upload(buffer, {
-      filename: `${safeStorageFilenameStem(filename)}.${fileType.extension}`,
-      mimeType: fileType.mimeType,
-      folder,
-      isPublic: options?.isPublic ?? false,
-      userId,
-      organizationId: options?.organizationId,
-      metadata: options?.metadata,
-    })
+    // Upload to storage provider. A provider refuses a path it cannot use safely (a folder that
+    // leaves the storage root through a link, for one): that is the caller's 400, with no detail.
+    const uploadResult = await storageProvider
+      .upload(buffer, {
+        filename: `${safeStorageFilenameStem(filename)}.${fileType.extension}`,
+        mimeType: fileType.mimeType,
+        folder,
+        isPublic: options?.isPublic ?? false,
+        userId,
+        organizationId: options?.organizationId,
+        metadata: options?.metadata,
+      })
+      .catch((error: unknown) => {
+        if (error instanceof UnsafeStoragePathError) {
+          throw new BadRequestException('Invalid folder')
+        }
+        throw error
+      })
 
     // Persist to database
     const upload = await this.prisma.storedFile.create({

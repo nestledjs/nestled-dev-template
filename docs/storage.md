@@ -31,7 +31,8 @@ type. A file whose content is not on the allowlist is refused with a 400.
   refuses to start on a name that is not in that list.
 - `docx`, `xlsx` and `pptx` are told apart from a plain `zip` by the entry names in the archive's
   central directory. No entry is decompressed, so this identifies the container, not what is
-  inside it.
+  inside it. The scan is bounded: an Office file that is zip64, or whose marker entries come
+  after the first 2000 entries, is treated as `zip`.
 - `txt` means any valid UTF-8 text in a file named `.txt`, and `csv` and `json` likewise for
   their extensions (`json` must also parse). Text has no signature, so allowing `txt` allows
   markup saved as `.txt` too; it is stored and served as `text/plain`, never as HTML.
@@ -84,8 +85,11 @@ environment.
 Files under `/uploads` are served with `X-Content-Type-Options: nosniff` and their own
 `Content-Security-Policy` (`default-src 'none'; sandbox`). PNG, JPEG, GIF, WebP and AVIF files are
 served inline, so an `<img>` shows them; every other file is a download
-(`Content-Disposition: attachment`). A request for a file that a symbolic link places outside the
-directory is answered 404, and dotfiles and directory indexes are not served. The route has no
+(`Content-Disposition: attachment`). A request that names a path outside the directory (`..`, encoded or
+not) is refused without the filesystem being touched, and one that a symbolic link places outside
+it, or whose link cannot be resolved, is refused too. Both get the API's ordinary not-found
+response, the same as a missing file, so the route says nothing about what exists elsewhere.
+Dotfiles and directory indexes are not served. The route has no
 access check: anyone with a file's URL can fetch it, including a file that was not uploaded as
 public.
 

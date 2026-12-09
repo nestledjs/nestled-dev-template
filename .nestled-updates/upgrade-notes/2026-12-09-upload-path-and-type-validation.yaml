@@ -34,8 +34,10 @@ intent: >
   the folder rule and the name rebuild, gives the file a full random UUID suffix, and resolves the
   final path with `resolveInsideStorageRoot`. Before it creates any folder it resolves symbolic
   links in the deepest existing part of the path and refuses a result outside the root's real
-  path; it checks again after creating the folder and writes with the `wx` flag. `delete`,
-  `exists`, `getUrl` and `getSignedUrl` resolve the stored id the same way and refuse one outside
+  path; it checks again after creating the folder and writes with the `wx` flag.
+  A folder that cannot be resolved or created (a link loop, a dangling link, a file where a folder
+  should be) is refused with the provider's own error, which StorageService answers as a plain
+  400. `delete`, `exists`, `getUrl` and `getSignedUrl` resolve the stored id the same way and refuse one outside
   `LOCAL_STORAGE_PATH`, lexically or through a link (`delete` checks the parent folder and only
   ever unlinks the entry itself). These are containment checks only, not the upload allowlist, so
   files stored earlier under any folder inside the root stay readable and deletable.
@@ -43,8 +45,9 @@ intent: >
   3. The type comes from the file's content
   (libs/api/integrations/src/lib/storage/file-types.ts). `detectStorageFileType` reads the leading
   bytes and knows png, jpeg, gif, webp, avif, pdf, zip, mp3, wav and mp4; docx, xlsx and pptx,
-  told apart from a plain zip by the entry names in the archive's central directory (bounded
-  scan, nothing decompressed); and txt, csv and json, meaning any valid UTF-8 text in a file with
+  told apart from a plain zip by the entry names in the archive's central directory (nothing
+  decompressed; the scan is bounded, so an Office file that is zip64 or has its marker entries
+  after the first 2000 entries is treated as zip); and txt, csv and json, meaning any valid UTF-8 text in a file with
   that extension (json must also parse). SVG, HTML and XML are not types, so they can never be
   allowed; markup saved as `.txt` is accepted only where `txt` is allowed and is stored as
   text/plain. The stored extension and MIME type are the detected type's; the client's are
@@ -61,8 +64,11 @@ intent: >
   replacing the API-wide policy for that route. Files with a png, jpg, jpeg, gif, webp or avif
   extension are served inline, so avatars still display; every other file, including an HTML or
   SVG file already on disk, gets `Content-Disposition: attachment`. The route serves no directory
-  index, does not redirect directories, and answers 404 for a file that a symbolic link places
-  outside the uploads directory.
+  index and does not redirect directories. Its handler (`localUploadsHandler`) decides from the
+  decoded path alone for anything outside the uploads directory, so it never touches a path
+  outside it; inside the directory it resolves symbolic links and refuses a file a link places
+  outside, or a link it cannot resolve. A refused request is passed on exactly as serve-static
+  passes on a missing file, so it gets the API's ordinary not-found response.
 
   5. A stored file's location is not editable through generated CRUD
   (libs/api/prisma/src/lib/schemas/schema.prisma). `provider`, `providerFileId`, `url` and
