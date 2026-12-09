@@ -2,6 +2,12 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { PublicUrlService } from '@nestled-template/api/config'
 import { IStorageService, UploadOptions, UploadResult } from '../interfaces'
+import {
+  assertSafeStorageFolder,
+  resolveInsideStorageRoot,
+  safeStorageFileExtension,
+  safeStorageFilenameStem,
+} from '../storage-path'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { v4 as uuidv4 } from 'uuid'
@@ -51,20 +57,29 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
     }
   }
 
+  /**
+   * The absolute path of a stored file, refused unless it is inside the storage root. Containment
+   * only: a file stored under a folder that today's upload rules would not accept is still
+   * readable and deletable, as long as it never leaves the root.
+   */
+  private resolveStoredPath(providerFileId: string): string {
+    return resolveInsideStorageRoot(this.storagePath, providerFileId)
+  }
+
   async upload(buffer: Buffer, options: UploadOptions): Promise<UploadResult> {
-    let fullPath = this.storagePath
-    if (options.folder) {
-      fullPath = path.join(fullPath, options.folder)
-      await this.ensureDirectory(fullPath)
-    }
+    // The folder and file name become a filesystem path, so neither is taken as given, whoever
+    // the caller is: the folder must pass the allowlist and the name is rebuilt from safe parts.
+    const folder = assertSafeStorageFolder(options.folder)
+    const uniqueFilename = `${safeStorageFilenameStem(options.filename)}-${uuidv4().split('-')[0]}${safeStorageFileExtension(options.filename)}`
+    const relativeFilePath = folder ? `${folder}/${uniqueFilename}` : uniqueFilename
+    const filePath = this.resolveStoredPath(relativeFilePath)
 
-    const ext = path.extname(options.filename)
-    const name = path.basename(options.filename, ext)
-    const uniqueFilename = `${name}-${uuidv4().split('-')[0]}${ext}`
-    const filePath = path.join(fullPath, uniqueFilename)
-    const relativeFilePath = options.folder ? `${options.folder}/${uniqueFilename}` : uniqueFilename
+    const directory = path.dirname(filePath)
+    await fs.mkdir(directory, { recursive: true })
+    await this.assertRealPathInsideRoot(directory)
 
-    await fs.writeFile(filePath, buffer)
+    // `wx` never follows or replaces an existing entry at the destination.
+    await fs.writeFile(filePath, buffer, { flag: 'wx' })
     const stats = await fs.stat(filePath)
 
     return {
@@ -76,15 +91,24 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
       filename: uniqueFilename,
       mimeType: options.mimeType,
       size: stats.size,
-      folder: options.folder,
+      folder,
       width: options.width,
       height: options.height,
       metadata: options.metadata,
     }
   }
 
+  /** A symlinked folder inside the root must not carry a write out of it. */
+  private async assertRealPathInsideRoot(directory: string): Promise<void> {
+    const realRoot = await fs.realpath(this.storagePath)
+    const realDirectory = await fs.realpath(directory)
+    if (realDirectory !== realRoot) {
+      resolveInsideStorageRoot(realRoot, path.relative(realRoot, realDirectory))
+    }
+  }
+
   async delete(providerFileId: string): Promise<void> {
-    const filePath = path.join(this.storagePath, providerFileId)
+    const filePath = this.resolveStoredPath(providerFileId)
     try {
       await fs.unlink(filePath)
     } catch (error) {
@@ -96,6 +120,7 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
   }
 
   async getUrl(providerFileId: string): Promise<string> {
+    this.resolveStoredPath(providerFileId)
     return `${this.baseUrl}/uploads/${providerFileId}`
   }
 
@@ -105,7 +130,7 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
 
   async exists(providerFileId: string): Promise<boolean> {
     try {
-      await fs.access(path.join(this.storagePath, providerFileId))
+      await fs.access(this.resolveStoredPath(providerFileId))
       return true
     } catch {
       return false
