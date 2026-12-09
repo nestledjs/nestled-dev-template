@@ -579,10 +579,30 @@ generated CRUD root fields.
 
 **Required environment variables:** `DATABASE_URL`, `JWT_SECRET`. See `.env.example` for all options.
 
+**Secrets** (`libs/api/config/src/lib/secrets.ts`): `JWT_SECRET`, `API_COOKIE_SECRET` and
+`TWO_FACTOR_ENCRYPTION_KEY` have no built-in production value. Under `NODE_ENV=development` or
+`test` an empty `JWT_SECRET` gets a published development value, so a fresh clone runs. Anywhere
+else (a production build always counts) startup stops on a missing `JWT_SECRET` or on a placeholder
+value published with the template in any of the three; a value of the installation's own that is
+shorter than 32 characters is a startup warning, never a failure. Never add a fallback such as
+`?? 'secret'`; a new secret gets a rule in `secrets.ts`. `pnpm prisma:deploy` runs the same check
+first (`scripts/secrets-preflight.ts`), so a refused configuration stops a deploy before its
+migrations; that preflight always enforces, and is skipped only where `NODE_ENV` is `development`
+or `test` and no hosting-platform variable (`RAILWAY_*`, `HOSTING_SIGNALS` in the script) is set.
+In `.env.example`, `TWO_FACTOR_ENCRYPTION_KEY` stays a commented-out line: set but empty is not
+the same as unset. To change the 2FA key (or `JWT_SECRET` where no 2FA key is set), set
+`TWO_FACTOR_PREVIOUS_ENCRYPTION_KEY` to the old value alongside the new one, deploy, run
+`pnpm auth:rotate-two-factor-key`, then remove it: the previous key only ever decrypts.
+
+**`.dockerignore` is read by Railway's builds too** (Railpack), not only by `docker build`. Keep
+it to secrets and local-only paths; `git ls-files -ci --exclude-from=.dockerignore` must print
+nothing (`scripts/dockerignore.spec.mjs`).
+
 ## Production Migrations
 
 Committed migrations reach production on their own. The `api` service's Railway pre-deploy
-command is `pnpm prisma:deploy` (`prisma migrate deploy`), which runs between build and start —
+command is `pnpm prisma:deploy` (the secrets preflight, `pnpm secrets:preflight`, then
+`prisma migrate deploy`), which runs between build and start —
 in the built image, with the service's runtime variables, before the new container serves
 traffic. A failing migration aborts the deploy and the previous version keeps running. The `api`
 service also carries a Railway health check on `/api/uptime` (300s) so a container that fails to
@@ -612,7 +632,9 @@ Infrastructure-as-Code file to apply. Set them in the Railway dashboard and chec
    - health check path `/healthz` (beside the api's `/api/uptime`);
    - no pre-deploy command and no database URL.
 4. `api` variables: `DATABASE_URL` and `REDIS_URL` / `REDIS_PASSWORD` (referenced from the
-   `Postgres` and `Redis` services), `JWT_SECRET`, `NODE_ENV`, `HOST`, `ALLOWED_ORIGINS`,
+   `Postgres` and `Redis` services), `JWT_SECRET`, `API_COOKIE_SECRET` and
+   `TWO_FACTOR_ENCRYPTION_KEY` (each its own `openssl rand -hex 32`; set the last one before any
+   user enrolls in 2FA), `NODE_ENV`, `HOST`, `ALLOWED_ORIGINS`,
    `API_COOKIE_DOMAIN`, `APP_URL`, `SITE_URL`, `APP_NAME`, `APP_EMAIL`, `APP_SUPPORT_EMAIL`,
    `APP_ADMIN_EMAILS`, `EMAIL_PROVIDER`, `VITE_COOKIE_NAME`, `PGBOUNCER_ENABLED`, and the
    query-observability flags `COUNT_PRISMA_QUERIES`, `LOG_PRISMA_QUERIES`,
