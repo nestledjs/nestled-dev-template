@@ -12,6 +12,7 @@ import {
   parseStorageFileTypeList,
   safeStorageFilenameStem,
   STORAGE_IMAGE_TYPE_IDS,
+  StorageFolderLimits,
 } from '@nestled-template/api/integrations'
 import { StoredFile, StorageProvider } from '@nestled-template/api/prisma'
 import { ApiCoreDataAccessService } from '@nestled-template/api/core/data-access'
@@ -51,7 +52,7 @@ export const USER_FILES_FOLDER = 'user_files'
 
 // How much of a path the client may add below its own folder, and how long a stored original
 // name may be.
-const CLIENT_FOLDER_MAX_SEGMENTS = 4
+const CLIENT_FOLDER_LIMITS = { maxSegments: 4, maxLength: 128 }
 const ORIGINAL_NAME_MAX_LENGTH = 255
 
 /** The client's file name as a display label: no directory part, no control characters. */
@@ -94,15 +95,16 @@ export class StorageService {
    *
    * The client never chooses where the file lands. It is stored under `user_files/<userId>`, and
    * the optional client folder is only a sub-folder below that: a relative path of up to four
-   * segments of letters, digits, underscores and hyphens.
+   * segments of letters, digits, underscores and hyphens, 128 characters in all. The user id is a
+   * path segment too, so it must itself be 1 to 64 of those characters (a UUID is).
    */
   async uploadUserFile(
     fileUpload: FileUpload,
     userId: string,
     clientFolder?: string | null,
   ): Promise<StoredFile> {
-    const subFolder = this.checkedFolder(clientFolder, CLIENT_FOLDER_MAX_SEGMENTS)
-    const base = `${USER_FILES_FOLDER}/${userId}`
+    const subFolder = this.checkedFolder(clientFolder, CLIENT_FOLDER_LIMITS)
+    const base = `${USER_FILES_FOLDER}/${this.idSegment(userId)}`
 
     return this.uploadFile(fileUpload, userId, {
       folder: subFolder ? `${base}/${subFolder}` : base,
@@ -194,7 +196,7 @@ export class StorageService {
 
     // Upload new avatar first to prevent data loss if upload fails
     const newAvatar = await this.uploadFile(fileUpload, userId, {
-      folder: `user_avatars/${userId}`,
+      folder: `user_avatars/${this.idSegment(userId)}`,
       isPublic: true,
       allowedTypes: STORAGE_IMAGE_TYPE_IDS,
     })
@@ -242,7 +244,7 @@ export class StorageService {
 
     // Upload new logo first to prevent data loss if upload fails
     const newLogo = await this.uploadFile(fileUpload, userId, {
-      folder: `org_avatars/${organizationId}`,
+      folder: `org_avatars/${this.idSegment(organizationId)}`,
       organizationId,
       isPublic: true,
       allowedTypes: STORAGE_IMAGE_TYPE_IDS,
@@ -481,13 +483,23 @@ export class StorageService {
     return storageProvider.getSignedUrl(upload.providerFileId, clampSignedUrlExpiry(expiresIn))
   }
 
+  /**
+   * A user or organization id as one folder segment. Ids are UUIDs, which qualify; an id that is
+   * empty or is not a single allowlisted segment is refused rather than allowed to shape a path.
+   */
+  private idSegment(id: string): string {
+    const segment = this.checkedFolder(id, { maxSegments: 1 })
+    if (!segment) throw new BadRequestException('Invalid id for a storage folder')
+    return segment
+  }
+
   /** The folder when it passes the storage folder allowlist; a 400 otherwise. */
   private checkedFolder(
     folder: string | null | undefined,
-    maxSegments?: number,
+    limits?: StorageFolderLimits,
   ): string | undefined {
     try {
-      return assertSafeStorageFolder(folder, maxSegments)
+      return assertSafeStorageFolder(folder, limits)
     } catch (error) {
       throw new BadRequestException(error instanceof Error ? error.message : 'Invalid folder')
     }

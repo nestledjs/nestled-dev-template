@@ -3,14 +3,23 @@ import { ConfigService } from '@nestjs/config'
 import { PublicUrlService } from '@nestled-template/api/config'
 import { IStorageService, UploadOptions, UploadResult } from '../interfaces'
 import {
-  assertSafeStorageFolder,
+  isInsideOrEqual,
   resolveInsideStorageRoot,
-  safeStorageFileExtension,
-  safeStorageFilenameStem,
+  safeStorageObjectParts,
+  UnsafeStoragePathError,
 } from '../storage-path'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { v4 as uuidv4 } from 'uuid'
+
+function isMissing(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+  )
+}
 
 /**
  * ⚠️ WARNING: FOR DEVELOPMENT ONLY
@@ -66,17 +75,55 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
     return resolveInsideStorageRoot(this.storagePath, providerFileId)
   }
 
+  /**
+   * Refuses a path that leaves the storage root through a symbolic link. `target` is already
+   * inside the root as written; this resolves links in the deepest part of it that exists and
+   * checks the result is still inside the root's real path. The part that does not exist yet has
+   * no links to follow.
+   */
+  private async assertNoLinkOutOfRoot(target: string): Promise<void> {
+    const root = path.resolve(this.storagePath)
+    let realRoot: string
+    try {
+      realRoot = await fs.realpath(root)
+    } catch (error) {
+      if (isMissing(error)) return // no root yet, so nothing under it either
+      throw error
+    }
+
+    let current = target
+    while (current !== root && isInsideOrEqual(root, current)) {
+      let real: string
+      try {
+        real = await fs.realpath(current)
+      } catch (error) {
+        if (!isMissing(error)) throw error
+        current = path.dirname(current)
+        continue
+      }
+      if (!isInsideOrEqual(realRoot, real)) {
+        throw new UnsafeStoragePathError('Storage path leaves the storage root through a link')
+      }
+      return
+    }
+  }
+
   async upload(buffer: Buffer, options: UploadOptions): Promise<UploadResult> {
     // The folder and file name become a filesystem path, so neither is taken as given, whoever
     // the caller is: the folder must pass the allowlist and the name is rebuilt from safe parts.
-    const folder = assertSafeStorageFolder(options.folder)
-    const uniqueFilename = `${safeStorageFilenameStem(options.filename)}-${uuidv4().split('-')[0]}${safeStorageFileExtension(options.filename)}`
+    // The files are served without an access check, so the name carries a full random UUID.
+    const { folder, stem, extension } = safeStorageObjectParts(options)
+    const uniqueFilename = `${stem}-${uuidv4()}${extension}`
     const relativeFilePath = folder ? `${folder}/${uniqueFilename}` : uniqueFilename
     const filePath = this.resolveStoredPath(relativeFilePath)
 
+    // Checked before anything is created (a link among the existing folders must not get a
+    // directory made outside the root) and again once the directory exists.
     const directory = path.dirname(filePath)
+    await fs.mkdir(this.storagePath, { recursive: true })
+    await this.assertNoLinkOutOfRoot(directory)
     await fs.mkdir(directory, { recursive: true })
-    await this.assertRealPathInsideRoot(directory)
+    await this.assertNoLinkOutOfRoot(directory)
 
     // `wx` never follows or replaces an existing entry at the destination.
     await fs.writeFile(filePath, buffer, { flag: 'wx' })
@@ -98,29 +145,20 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
     }
   }
 
-  /** A symlinked folder inside the root must not carry a write out of it. */
-  private async assertRealPathInsideRoot(directory: string): Promise<void> {
-    const realRoot = await fs.realpath(this.storagePath)
-    const realDirectory = await fs.realpath(directory)
-    if (realDirectory !== realRoot) {
-      resolveInsideStorageRoot(realRoot, path.relative(realRoot, realDirectory))
-    }
-  }
-
   async delete(providerFileId: string): Promise<void> {
     const filePath = this.resolveStoredPath(providerFileId)
+    // The parent only: unlink removes a link itself, never what it points to.
+    await this.assertNoLinkOutOfRoot(path.dirname(filePath))
     try {
       await fs.unlink(filePath)
     } catch (error) {
       // Ignore ENOENT (file not found) errors, throw others
-      if (error && typeof error === 'object' && 'code' in error && error.code !== 'ENOENT') {
-        throw error
-      }
+      if (!isMissing(error)) throw error
     }
   }
 
   async getUrl(providerFileId: string): Promise<string> {
-    this.resolveStoredPath(providerFileId)
+    await this.assertNoLinkOutOfRoot(this.resolveStoredPath(providerFileId))
     return `${this.baseUrl}/uploads/${providerFileId}`
   }
 
@@ -130,7 +168,9 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
 
   async exists(providerFileId: string): Promise<boolean> {
     try {
-      await fs.access(this.resolveStoredPath(providerFileId))
+      const filePath = this.resolveStoredPath(providerFileId)
+      await this.assertNoLinkOutOfRoot(filePath)
+      await fs.access(filePath)
       return true
     } catch {
       return false

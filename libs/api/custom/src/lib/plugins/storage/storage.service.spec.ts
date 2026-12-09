@@ -284,13 +284,56 @@ describe('StorageService', () => {
       '%2e%2e',
       'a/b/c/d/e',
       'x'.repeat(65),
-      `${'a/'.repeat(120)}a`,
+      `${'a'.repeat(64)}/${'b'.repeat(64)}`,
     ])('refuses the client folder %j and stores nothing', async folder => {
       await expect(
         service.uploadUserFile(upload('photo.png', PNG_BYTES), 'user-123', folder),
       ).rejects.toThrow(BadRequestException)
       expect(mockStorageProvider.upload).not.toHaveBeenCalled()
       expect(mockPrisma.storedFile.create).not.toHaveBeenCalled()
+    })
+
+    it('accepts a client folder at the limits: four segments, 128 characters', async () => {
+      const folder = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32), 'd'.repeat(29)].join('/')
+      expect(folder).toHaveLength(128)
+      await service.uploadUserFile(
+        upload('photo.png', PNG_BYTES),
+        '3f2b1c9e-8a7d-4e6f-9b1a-2c3d4e5f6a7b',
+        folder,
+      )
+      expect(mockStorageProvider.upload).toHaveBeenCalledWith(
+        expect.any(Buffer),
+        expect.objectContaining({
+          folder: `user_files/3f2b1c9e-8a7d-4e6f-9b1a-2c3d4e5f6a7b/${folder}`,
+        }),
+      )
+    })
+
+    it.each(['../other-user', 'a/b', 'has space', '', ''.padEnd(65, 'x')])(
+      'refuses an upload for the user id %j, which is not a safe path segment',
+      async userId => {
+        await expect(
+          service.uploadUserFile(upload('photo.png', PNG_BYTES), userId),
+        ).rejects.toThrow(BadRequestException)
+        expect(mockStorageProvider.upload).not.toHaveBeenCalled()
+      },
+    )
+
+    it('refuses a logo for an organization id that is not a safe path segment', async () => {
+      mockPrisma.organizationMember.findFirst.mockResolvedValue({ role: { name: 'Owner' } })
+      mockPrisma.organization.findUnique.mockResolvedValue({ logoId: null })
+      await expect(
+        service.uploadOrganizationLogo(upload('logo.png', PNG_BYTES), 'user-123', 'org/other'),
+      ).rejects.toThrow(BadRequestException)
+      expect(mockStorageProvider.upload).not.toHaveBeenCalled()
+    })
+
+    it('refuses an avatar for a user id that is not a single safe path segment', async () => {
+      mockPrisma.user.findUnique.mockResolvedValue({ avatarId: null })
+      await expect(
+        service.uploadUserAvatar(upload('a.png', PNG_BYTES), 'user/other'),
+      ).rejects.toThrow(BadRequestException)
+      expect(mockStorageProvider.upload).not.toHaveBeenCalled()
     })
 
     it('holds a server-side folder to the same allowlist', async () => {
@@ -407,6 +450,23 @@ describe('StorageService', () => {
       await expect(
         service.uploadUserAvatar(upload('a.pdf', PDF_BYTES), 'user-123'),
       ).rejects.toThrow(BadRequestException)
+    })
+
+    it('stores markup named .txt as plain text when txt is allowed, and never as HTML', async () => {
+      configValues['STORAGE_ALLOWED_UPLOAD_TYPES'] = 'txt'
+      service = await compile()
+
+      await service.uploadFile(upload('page.txt', html, 'text/html'), 'user-123')
+      expect(mockStorageProvider.upload).toHaveBeenCalledWith(
+        expect.any(Buffer),
+        expect.objectContaining({ filename: 'page.txt', mimeType: 'text/plain; charset=utf-8' }),
+      )
+
+      mockStorageProvider.upload.mockClear()
+      await expect(
+        service.uploadFile(upload('page.html', html, 'text/plain'), 'user-123'),
+      ).rejects.toThrow(BadRequestException)
+      expect(mockStorageProvider.upload).not.toHaveBeenCalled()
     })
 
     it('a blank STORAGE_ALLOWED_UPLOAD_TYPES means the default', async () => {

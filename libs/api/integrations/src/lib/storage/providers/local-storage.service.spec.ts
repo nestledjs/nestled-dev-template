@@ -6,6 +6,9 @@ import * as path from 'node:path'
 import { UnsafeStoragePathError } from '../storage-path'
 import { LocalStorageService } from './local-storage.service'
 
+// New files carry a full random UUID: the route that serves them has no access check.
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
+
 describe('LocalStorageService', () => {
   let sandbox: string
   let root: string
@@ -38,7 +41,7 @@ describe('LocalStorageService', () => {
         folder: 'user_avatars/u1',
       })
 
-      expect(result.providerFileId).toMatch(/^user_avatars\/u1\/photo-[0-9a-f]{8}\.png$/)
+      expect(result.providerFileId).toMatch(new RegExp(`^user_avatars/u1/photo-${UUID}\\.png$`))
       expect(result.url).toBe(`https://api.example.test/uploads/${result.providerFileId}`)
       expect(result.folder).toBe('user_avatars/u1')
       expect(result.size).toBe(5)
@@ -50,7 +53,7 @@ describe('LocalStorageService', () => {
         filename: 'a.png',
         mimeType: 'image/png',
       })
-      expect(result.providerFileId).toMatch(/^a-[0-9a-f]{8}\.png$/)
+      expect(result.providerFileId).toMatch(new RegExp(`^a-${UUID}\\.png$`))
       expect(result.folder).toBeUndefined()
     })
 
@@ -71,23 +74,102 @@ describe('LocalStorageService', () => {
         mimeType: 'image/png',
         folder: 'f',
       })
-      expect(result.providerFileId).toMatch(/^f\/h-[0-9a-f]{8}\.png$/)
+      expect(result.providerFileId).toMatch(new RegExp(`^f/h-${UUID}\\.png$`))
       expect(await filesUnder(sandbox)).toEqual([result.filename])
     })
 
-    it('refuses a folder that is a symlink out of the root', async () => {
-      const outside = path.join(sandbox, 'outside')
-      await fs.mkdir(outside)
-      await fs.symlink(outside, path.join(root, 'link'))
+    describe('with a link inside the root that points out of it', () => {
+      let outside: string
+      beforeEach(async () => {
+        outside = path.join(sandbox, 'outside')
+        await fs.mkdir(outside)
+        await fs.symlink(outside, path.join(root, 'link'))
+      })
 
-      await expect(
-        service.upload(Buffer.from('x'), {
+      it.each(['link', 'link/newdir', 'link/newdir/deeper'])(
+        'refuses the folder %j and creates nothing outside the root',
+        async folder => {
+          await expect(
+            service.upload(Buffer.from('x'), { filename: 'a.png', mimeType: 'image/png', folder }),
+          ).rejects.toThrow(UnsafeStoragePathError)
+          expect(await fs.readdir(outside)).toEqual([])
+        },
+      )
+
+      it('still accepts a link that stays inside the root', async () => {
+        await fs.mkdir(path.join(root, 'real'))
+        await fs.symlink(path.join(root, 'real'), path.join(root, 'alias'))
+        const result = await service.upload(Buffer.from('x'), {
           filename: 'a.png',
           mimeType: 'image/png',
-          folder: 'link',
+          folder: 'alias/sub',
+        })
+        expect(await fs.readdir(path.join(root, 'real', 'sub'))).toEqual([result.filename])
+      })
+
+      it('refuses to delete, link or probe a file through the link', async () => {
+        await fs.writeFile(path.join(outside, 'victim.txt'), 'keep me')
+
+        await expect(service.delete('link/victim.txt')).rejects.toThrow(UnsafeStoragePathError)
+        await expect(service.getUrl('link/victim.txt')).rejects.toThrow(UnsafeStoragePathError)
+        await expect(service.getSignedUrl('link/victim.txt', 60)).rejects.toThrow(
+          UnsafeStoragePathError,
+        )
+        expect(await service.exists('link/victim.txt')).toBe(false)
+        expect(await fs.readFile(path.join(outside, 'victim.txt'), 'utf8')).toBe('keep me')
+      })
+
+      it('refuses to link or probe a file that is itself a link out, and deletes only the link', async () => {
+        const victim = path.join(outside, 'victim.txt')
+        await fs.writeFile(victim, 'keep me')
+        await fs.mkdir(path.join(root, 'f'))
+        await fs.symlink(victim, path.join(root, 'f', 'a.png'))
+
+        await expect(service.getUrl('f/a.png')).rejects.toThrow(UnsafeStoragePathError)
+        expect(await service.exists('f/a.png')).toBe(false)
+
+        await service.delete('f/a.png')
+        expect(await fs.readdir(path.join(root, 'f'))).toEqual([])
+        expect(await fs.readFile(victim, 'utf8')).toBe('keep me')
+      })
+    })
+
+    it('works when the storage directory itself is reached through a link', async () => {
+      const realRoot = path.join(sandbox, 'volume')
+      await fs.mkdir(realRoot)
+      const linkedRoot = path.join(sandbox, 'linked-uploads')
+      await fs.symlink(realRoot, linkedRoot)
+      const linked = new LocalStorageService(
+        new ConfigService({ LOCAL_STORAGE_PATH: linkedRoot, STORAGE_PROVIDER: 'local' }),
+        { origin: () => 'https://api.example.test' } as unknown as PublicUrlService,
+      )
+
+      const result = await linked.upload(Buffer.from('x'), {
+        filename: 'a.png',
+        mimeType: 'image/png',
+        folder: 'f',
+      })
+      expect(await linked.exists(result.providerFileId)).toBe(true)
+      await linked.delete(result.providerFileId)
+      expect(await linked.exists(result.providerFileId)).toBe(false)
+    })
+
+    it('creates the storage directory on first upload when it does not exist yet', async () => {
+      const fresh = new LocalStorageService(
+        new ConfigService({
+          LOCAL_STORAGE_PATH: path.join(sandbox, 'not', 'yet'),
+          STORAGE_PROVIDER: 's3',
         }),
-      ).rejects.toThrow(UnsafeStoragePathError)
-      expect(await fs.readdir(outside)).toEqual([])
+        { origin: () => 'https://api.example.test' } as unknown as PublicUrlService,
+      )
+      expect(await fresh.exists('f/a.png')).toBe(false)
+      await expect(fresh.delete('f/a.png')).resolves.toBeUndefined()
+      const result = await fresh.upload(Buffer.from('x'), {
+        filename: 'a.png',
+        mimeType: 'image/png',
+        folder: 'f',
+      })
+      expect(await fresh.exists(result.providerFileId)).toBe(true)
     })
   })
 
