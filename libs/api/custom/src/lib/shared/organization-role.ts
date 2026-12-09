@@ -1,4 +1,4 @@
-import type { Prisma } from '@nestled-template/api/prisma'
+import { Prisma } from '@nestled-template/api/prisma'
 
 /** The name of the role every organization's owners hold. */
 export const OWNER_ROLE_NAME = 'Owner'
@@ -77,3 +77,26 @@ export const ORGANIZATION_MEMBER_USER_SELECT = {
     select: { id: true, email: true, primary: true },
   },
 } satisfies Prisma.UserSelect
+
+/**
+ * Serializes every change to who belongs to an organization and with which role. Call it first
+ * in the transaction that adds, removes or re-roles a member or moves ownership, then read the
+ * memberships again inside that transaction: what was checked before the lock may be stale.
+ *
+ * Accounts first, in id order, then the organization: the order account maintenance and the
+ * membership triggers use, so two of these transactions never wait on each other in a cycle.
+ * NO KEY UPDATE, so inserts that only reference the rows are not held up.
+ */
+export async function lockOrganizationMemberships(
+  tx: Pick<Prisma.TransactionClient, '$queryRaw'>,
+  organizationId: string,
+  userIds: readonly string[],
+): Promise<void> {
+  const ids = [...new Set(userIds)]
+  if (ids.length > 0) {
+    await tx.$queryRaw`
+      SELECT id FROM "User" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR NO KEY UPDATE
+    `
+  }
+  await tx.$queryRaw`SELECT id FROM "Organization" WHERE id = ${organizationId} FOR NO KEY UPDATE`
+}

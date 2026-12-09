@@ -234,7 +234,7 @@ type AdminUserDetails {
   deactivatedAt: DateTime
   displayName: String
   emailValidated: Boolean!
-  emailVerificationPending: Boolean!
+  emailVerificationPending: Boolean
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String
@@ -3686,7 +3686,7 @@ type User {
   deactivatedAt: DateTime
   displayName: String
   emailValidated: Boolean!
-  emailVerificationPending: Boolean!
+  emailVerificationPending: Boolean
   emails: [Email!]
   failedLoginCount: Int!
   firstName: String

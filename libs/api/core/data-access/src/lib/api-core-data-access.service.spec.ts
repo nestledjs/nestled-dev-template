@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { BadRequestException } from '@nestjs/common'
+import { DATABASE_MODELS } from '@nestled-template/shared/sdk'
 import { ApiCoreDataAccessService } from './api-core-data-access.service'
 
 function createServiceWithoutConstructor(): ApiCoreDataAccessService {
@@ -117,5 +121,94 @@ describe('ApiCoreDataAccessService.filter paging and ordering limits', () => {
     const service = createServiceWithoutConstructor()
 
     expect(service.filter({ orderBy: 'definitelyNotAColumn' }).orderBy).toEqual({ id: 'asc' })
+  })
+
+  describe('searchFields', () => {
+    // Columns removed from the GraphQL layer with @graphqlOmit: searching one would let a caller
+    // recover it by counting matches.
+    it.each([
+      'token',
+      'password',
+      'passwordResetToken',
+      'validateEmailToken',
+      'verifyToken',
+      'emailVerificationCodeHash',
+      'twoFactorSecret',
+      'twoFactorRecoveryCodes',
+      'keepAccountTokenId',
+    ])('refuses the omitted column %s, with or without a search term', field => {
+      const service = createServiceWithoutConstructor()
+
+      expect(() => service.filter({ search: 'a', searchFields: [field] })).toThrow(
+        BadRequestException,
+      )
+      expect(() => service.filter({ search: 'a', searchFields: ['email', field] })).toThrow(
+        BadRequestException,
+      )
+      expect(() => service.filter({ search: '', searchFields: [field] })).toThrow(
+        BadRequestException,
+      )
+    })
+
+    it('refuses a name no model has, a relation, and a column that is not text', () => {
+      const service = createServiceWithoutConstructor()
+
+      for (const field of [
+        'noSuchColumn',
+        'organization',
+        'createdAt',
+        'isSuperAdmin',
+        '__proto__',
+      ]) {
+        expect(() => service.filter({ search: 'a', searchFields: [field] })).toThrow(
+          'searchFields names a field that cannot be searched',
+        )
+      }
+      expect(() =>
+        service.filter({ search: 'a', searchFields: [{ token: 'x' }] as unknown as string[] }),
+      ).toThrow(BadRequestException)
+    })
+
+    it('still searches readable text columns', () => {
+      const service = createServiceWithoutConstructor()
+
+      expect(service.filter({ search: 'ada', searchFields: ['email', 'firstName'] }).where).toEqual(
+        {
+          AND: [
+            {
+              OR: [
+                { email: { contains: 'ada', mode: 'insensitive' } },
+                { firstName: { contains: 'ada', mode: 'insensitive' } },
+              ],
+            },
+          ],
+        },
+      )
+    })
+
+    // The allow-list is the union of every model's readable text columns, because the generated
+    // callers do not say which model they list. That is exact only while no omitted column shares
+    // its name with a readable one. This fails the day the schema breaks that.
+    it('no @graphqlOmit column shares its name with a readable column', () => {
+      const schema = readFileSync(
+        join(__dirname, '../../../../prisma/src/lib/schemas/schema.prisma'),
+        'utf8',
+      )
+      const lines = schema.split('\n')
+      const omitted = new Set<string>()
+      lines.forEach((line, index) => {
+        if (!line.includes('@graphqlOmit')) return
+        let next = index + 1
+        while (lines[next].trim().startsWith('//')) next++
+        omitted.add(lines[next].trim().split(/\s+/)[0])
+      })
+      expect(omitted).toContain('token')
+      expect(omitted).toContain('password')
+
+      const readable = new Set(
+        DATABASE_MODELS.flatMap(model => model.fields.map(field => field.name)),
+      )
+      expect([...omitted].filter(name => readable.has(name))).toEqual([])
+    })
   })
 })

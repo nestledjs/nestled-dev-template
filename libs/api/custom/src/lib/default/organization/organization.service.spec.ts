@@ -40,6 +40,7 @@ describe('OrganizationService', () => {
         findFirst: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         delete: jest.fn(),
         deleteMany: jest.fn(),
       },
@@ -49,6 +50,7 @@ describe('OrganizationService', () => {
         findUnique: jest.fn(),
         findMany: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         deleteMany: jest.fn(),
       },
       email: {
@@ -374,16 +376,23 @@ describe('OrganizationService', () => {
     })
   })
   describe('removeOrganizationMember', () => {
-    it("clears the removed member's active organization in the same transaction", async () => {
+    const canRemove = { role: { permissions: [{ subject: 'member', action: 'remove' }] } }
+    const input = { organizationId: 'org-123', userId: 'target-user-456' }
+    const memberRow = (id: string, role: Record<string, unknown> = {}) => ({
+      id,
+      roleId: 'role-member',
+      role: { name: 'Member', organizationId: 'org-123', ...role },
+    })
+
+    it("locks, then removes the membership and clears the member's active organization in one transaction", async () => {
       const order: string[] = []
-      data.$queryRaw.mockImplementation(async () => order.push('lock-owner'))
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'remove' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Member' } } as any)
-        .mockResolvedValueOnce({ id: 'member-to-delete' } as any)
-      data.organizationMember.delete.mockImplementation(async () => order.push('delete'))
+      data.$queryRaw.mockImplementation(async () => order.push('lock'))
+      data.organizationMember.findFirst.mockResolvedValueOnce(canRemove)
+      data.organizationMember.findMany.mockImplementation(async () => {
+        order.push('read')
+        return [memberRow('member-to-delete')]
+      })
+      data.organizationMember.deleteMany.mockImplementation(async () => order.push('delete'))
       data.user.updateMany.mockImplementation(async () => {
         order.push('clear')
         return { count: 1 }
@@ -395,130 +404,130 @@ describe('OrganizationService', () => {
         return result
       })
 
-      await service.removeOrganizationMember('user-123', {
-        organizationId: 'org-123',
-        userId: 'target-user-456',
-      })
+      await service.removeOrganizationMember('user-123', input)
 
       expect(data.user.updateMany).toHaveBeenCalledWith({
         where: { id: 'target-user-456', activeOrganizationId: 'org-123' },
         data: { activeOrganizationId: null },
       })
-      expect(order).toEqual(['begin', 'lock-owner', 'delete', 'clear', 'commit'])
+      // Two lock statements (the account, then the organization) before anything is read.
+      expect(order).toEqual(['begin', 'lock', 'lock', 'read', 'delete', 'clear', 'commit'])
     })
-    it('should remove member when user has permission', async () => {
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'target-user-456',
-      }
-      // Has remove permission
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'remove' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Member' } } as any) // Target is not owner
-        .mockResolvedValueOnce({ id: 'member-to-delete' } as any) // Find member to delete
-      data.organizationMember.delete.mockResolvedValue({} as any)
-      const result = await service.removeOrganizationMember(userId, input)
+    it('removes every membership row the user has in the organization', async () => {
+      data.organizationMember.findFirst.mockResolvedValueOnce(canRemove)
+      data.organizationMember.findMany.mockResolvedValue([
+        memberRow('member-to-delete'),
+        memberRow('duplicate-row'),
+      ])
+      const result = await service.removeOrganizationMember('user-123', input)
       expect(result).toBe(true)
-      expect(data.organizationMember.delete).toHaveBeenCalledWith({
+      expect(data.organizationMember.findMany).toHaveBeenCalledWith({
+        where: { userId: input.userId, organizationId: input.organizationId },
+        include: { role: true },
+      })
+      expect(data.organizationMember.deleteMany).toHaveBeenCalledWith({
         where: {
-          id: 'member-to-delete',
           userId: input.userId,
           organizationId: input.organizationId,
           NOT: { role: { name: 'Owner', organizationId: input.organizationId } },
         },
       })
+      expect(data.organizationMember.delete).not.toHaveBeenCalled()
       expect(data.auditLog.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
-          userId,
+          userId: 'user-123',
           organizationId: input.organizationId,
           entityId: input.userId,
           entityType: 'OrganizationMember',
           action: 'ORGANIZATION_MEMBER_REMOVED',
+          changes: { removedUserId: input.userId, membershipId: 'member-to-delete' },
         }),
       })
     })
-    it('should throw BadRequestException when trying to remove self', async () => {
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'user-123', // Same as caller
-      }
-      data.organizationMember.findFirst.mockResolvedValueOnce({
-        role: { permissions: [{ subject: 'member', action: 'remove' }] },
-      } as any)
-      await expect(service.removeOrganizationMember(userId, input)).rejects.toThrow(
-        BadRequestException,
-      )
+    it('removes a member whose role is merely called Owner in another organization', async () => {
+      data.organizationMember.findFirst.mockResolvedValueOnce(canRemove)
+      data.organizationMember.findMany.mockResolvedValue([
+        memberRow('member-to-delete', { name: 'Owner', organizationId: 'another-organization' }),
+      ])
+      await expect(service.removeOrganizationMember('user-123', input)).resolves.toBe(true)
+      expect(data.organizationMember.deleteMany).toHaveBeenCalled()
     })
-    it('should throw BadRequestException when trying to remove owner', async () => {
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'owner-user',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'remove' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Owner', organizationId: 'org-123' } } as any) // Target IS owner
-      await expect(service.removeOrganizationMember(userId, input)).rejects.toThrow(
-        BadRequestException,
+    it('should throw BadRequestException when trying to remove self', async () => {
+      data.organizationMember.findFirst.mockResolvedValueOnce(canRemove)
+      await expect(
+        service.removeOrganizationMember('user-123', {
+          organizationId: 'org-123',
+          userId: 'user-123', // Same as caller
+        }),
+      ).rejects.toThrow(BadRequestException)
+    })
+    it('refuses to remove the owner, read under the lock, even from a duplicated membership', async () => {
+      data.organizationMember.findFirst.mockResolvedValueOnce(canRemove)
+      data.organizationMember.findMany.mockResolvedValue([
+        memberRow('member-row'),
+        memberRow('owner-row', { name: 'Owner' }),
+      ])
+      await expect(service.removeOrganizationMember('user-123', input)).rejects.toThrow(
+        new BadRequestException('Cannot remove the organization owner'),
       )
+      expect(data.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(data.organizationMember.deleteMany).not.toHaveBeenCalled()
     })
   })
   describe('updateOrganizationMemberRole', () => {
-    it('should update member role when user has permission', async () => {
+    const canUpdate = { role: { permissions: [{ subject: 'member', action: 'update' }] } }
+    const input = { organizationId: 'org-123', userId: 'target-user', roleId: 'new-role-id' }
+
+    it('changes the role on every membership row the user has, under the lock', async () => {
       data.role.findFirst.mockResolvedValue(organizationRole({ id: 'new-role-id' }))
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'target-user',
-        roleId: 'new-role-id',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'update' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Member' } } as any) // Not owner
-        .mockResolvedValueOnce({ id: 'member-to-update', roleId: 'old-role-id' } as any)
-      data.organizationMember.update.mockResolvedValue({} as any)
-      const result = await service.updateOrganizationMemberRole(userId, input)
+      data.organizationMember.findFirst.mockResolvedValueOnce(canUpdate)
+      data.organizationMember.findMany.mockResolvedValue([
+        {
+          id: 'member-to-update',
+          roleId: 'old-role-id',
+          role: { name: 'Member', organizationId: 'org-123' },
+        },
+        {
+          id: 'duplicate-row',
+          roleId: 'old-role-id',
+          role: { name: 'Member', organizationId: 'org-123' },
+        },
+      ])
+      const result = await service.updateOrganizationMemberRole('user-123', input)
       expect(result).toBe(true)
-      expect(data.organizationMember.update).toHaveBeenCalledWith({
-        where: { id: 'member-to-update' },
+      expect(data.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(data.organizationMember.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'target-user', organizationId: 'org-123' },
         data: { roleId: 'new-role-id' },
       })
       expect(data.auditLog.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
-          userId,
+          userId: 'user-123',
           organizationId: input.organizationId,
           entityId: input.userId,
           entityType: 'OrganizationMember',
           action: 'ORGANIZATION_MEMBER_ROLE_UPDATED',
           changes: expect.objectContaining({
+            membershipId: 'member-to-update',
             roleId: { before: 'old-role-id', after: 'new-role-id' },
           }),
         }),
       })
     })
-    it('should throw BadRequestException when trying to change owner role', async () => {
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'owner-user',
-        roleId: 'new-role-id',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'update' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Owner', organizationId: 'org-123' } } as any) // Target IS owner
-      await expect(service.updateOrganizationMemberRole(userId, input)).rejects.toThrow(
-        BadRequestException,
+    it('refuses to change the role of the owner, read under the lock', async () => {
+      data.role.findFirst.mockResolvedValue(organizationRole({ id: 'new-role-id' }))
+      data.organizationMember.findFirst.mockResolvedValueOnce(canUpdate)
+      data.organizationMember.findMany.mockResolvedValue([
+        {
+          id: 'owner-row',
+          roleId: 'role-owner',
+          role: { name: 'Owner', organizationId: 'org-123' },
+        },
+      ])
+      await expect(service.updateOrganizationMemberRole('user-123', input)).rejects.toThrow(
+        new BadRequestException('Cannot change the role of the organization owner'),
       )
+      expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
     })
   })
   describe('createOrganizationInvitation', () => {
@@ -653,8 +662,10 @@ describe('OrganizationService', () => {
       const result = await service.acceptOrganizationInvitation(userId, input)
       expect(result.name).toBe('Test Org')
       expect(data.organizationMember.create).toHaveBeenCalled()
-      expect(data.invite.update).toHaveBeenCalledWith({
-        where: { id: 'invite-123' },
+      // Used exactly once: only a still-pending invitation is claimed, under the lock.
+      expect(data.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(data.invite.updateMany).toHaveBeenCalledWith({
+        where: { id: 'invite-123', status: 'PENDING' },
         data: { status: 'ACCEPTED' },
       })
       expect(data.auditLog.create).toHaveBeenCalledWith({
@@ -803,118 +814,136 @@ describe('OrganizationService', () => {
     })
   })
   describe('transferOrganizationOwnership', () => {
-    it('should transfer ownership when current user is owner', async () => {
-      const userId = 'current-owner'
-      const input = {
-        organizationId: 'org-123',
-        newOwnerUserId: 'new-owner',
-      }
-      // Current user is owner
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          id: 'member-current',
-          role: { name: 'Owner', organizationId: 'org-123' },
-        } as any)
-        .mockResolvedValueOnce({
-          id: 'member-new',
-          roleId: 'role-admin',
-          role: { name: 'Admin' },
-        } as any)
-        .mockResolvedValueOnce({
-          id: 'member-current',
-        } as any)
-      data.role.findFirst.mockResolvedValue({
-        id: 'role-owner',
-        name: 'Owner',
-      } as any)
-      data.$transaction.mockImplementation((arg: any) => {
-        // Handle both callback and array forms
-        if (typeof arg === 'function') {
-          return arg(data)
-        }
-        return Promise.all(arg)
-      })
-      data.organizationMember.update.mockResolvedValue({} as any)
-      const result = await service.transferOrganizationOwnership(userId, input)
-      expect(result).toBe(true)
-      expect(data.$transaction).toHaveBeenCalled()
+    const input = { organizationId: 'org-123', newOwnerUserId: 'new-owner-456' }
+    const ownerRow = {
+      id: 'current-owner-member',
+      roleId: 'owner-role-id',
+      role: { name: 'Owner', organizationId: 'org-123' },
+    }
+    const targetRow = (role: Record<string, unknown> = {}) => ({
+      id: 'target-member',
+      roleId: 'member-role-id',
+      role: { name: 'Member', organizationId: 'org-123', ...role },
     })
-    it('should throw ForbiddenException when current user is not owner', async () => {
-      const userId = 'not-owner'
-      const input = {
-        organizationId: 'org-123',
-        newOwnerUserId: 'new-owner',
-      }
-      // Current user is NOT owner
-      data.organizationMember.findFirst.mockResolvedValue({
-        id: 'member-123',
-        role: { name: 'Admin' },
-      } as any)
-      await expect(service.transferOrganizationOwnership(userId, input)).rejects.toThrow(
+    /** Membership rows by user, as the transfer reads them under the lock. */
+    const memberships = (rows: Record<string, unknown[]>) =>
+      data.organizationMember.findMany.mockImplementation(
+        async ({ where }: any) => rows[where.userId] ?? [],
+      )
+
+    it("moves ownership under the lock and gives the previous owner the new owner's role", async () => {
+      const order: string[] = []
+      data.$queryRaw.mockImplementation(async () => order.push('lock'))
+      memberships({ 'user-123': [ownerRow], 'new-owner-456': [targetRow()] })
+      data.role.findFirst.mockResolvedValue({ id: 'owner-role-id', name: 'Owner' })
+      data.organizationMember.updateMany.mockImplementation(async () => {
+        order.push('write')
+        return { count: 1 }
+      })
+
+      const result = await service.transferOrganizationOwnership('user-123', input)
+
+      expect(result).toBe(true)
+      expect(data.$transaction).toHaveBeenCalledTimes(1)
+      expect(order).toEqual(['lock', 'lock', 'write', 'write'])
+      expect(data.organizationMember.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { userId: 'new-owner-456', organizationId: 'org-123' },
+        data: { roleId: 'owner-role-id' },
+      })
+      expect(data.organizationMember.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { userId: 'user-123', organizationId: 'org-123' },
+        data: { roleId: 'member-role-id' },
+      })
+      expect(data.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          action: 'ORGANIZATION_OWNERSHIP_TRANSFERRED',
+          changes: {
+            previousOwnerUserId: 'user-123',
+            newOwnerUserId: 'new-owner-456',
+            previousOwnerNewRoleId: 'member-role-id',
+          },
+        }),
+      })
+    })
+
+    it('refuses when the caller is no longer the owner once the lock is held', async () => {
+      memberships({
+        'user-123': [{ ...ownerRow, role: { name: 'Admin', organizationId: 'org-123' } }],
+        'new-owner-456': [targetRow()],
+      })
+      await expect(service.transferOrganizationOwnership('user-123', input)).rejects.toThrow(
+        new ForbiddenException('Only the organization owner can transfer ownership'),
+      )
+      expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
+    })
+
+    it('refuses a caller whose role is merely called Owner in another organization', async () => {
+      memberships({
+        'user-123': [{ ...ownerRow, role: { name: 'Owner', organizationId: 'another' } }],
+        'new-owner-456': [targetRow()],
+      })
+      await expect(service.transferOrganizationOwnership('user-123', input)).rejects.toThrow(
         ForbiddenException,
       )
     })
+
     it('should throw BadRequestException when target user is not a member', async () => {
-      const userId = 'current-owner'
-      const input = {
-        organizationId: 'org-123',
-        newOwnerUserId: 'non-member',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          id: 'member-current',
-          role: { name: 'Owner', organizationId: 'org-123' },
-        } as any)
-        .mockResolvedValueOnce(null) // Target is not a member
-      await expect(service.transferOrganizationOwnership(userId, input)).rejects.toThrow(
-        BadRequestException,
+      memberships({ 'user-123': [ownerRow] })
+      await expect(service.transferOrganizationOwnership('user-123', input)).rejects.toThrow(
+        new BadRequestException('Target user is not a member of this organization'),
       )
+      expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
     })
+
     it('should throw Error when owner role not found', async () => {
-      const userId = 'current-owner'
-      const input = {
-        organizationId: 'org-123',
-        newOwnerUserId: 'new-owner',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          id: 'member-current',
-          role: { name: 'Owner', organizationId: 'org-123' },
-        } as any)
-        .mockResolvedValueOnce({
-          id: 'member-new',
-          roleId: 'role-admin',
-          role: { name: 'Admin' },
-        } as any)
-      data.role.findFirst.mockResolvedValue(null) // Owner role not found
-      await expect(service.transferOrganizationOwnership(userId, input)).rejects.toThrow(
+      memberships({ 'user-123': [ownerRow], 'new-owner-456': [targetRow()] })
+      data.role.findFirst.mockResolvedValue(null)
+      await expect(service.transferOrganizationOwnership('user-123', input)).rejects.toThrow(
         'Owner role not found for this organization',
       )
     })
-    it('should throw Error when current owner member record not found', async () => {
-      const userId = 'current-owner'
-      const input = {
-        organizationId: 'org-123',
-        newOwnerUserId: 'new-owner',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          id: 'member-current',
-          role: { name: 'Owner', organizationId: 'org-123' },
-        } as any)
-        .mockResolvedValueOnce({
-          id: 'member-new',
-          roleId: 'role-admin',
-          role: { name: 'Admin' },
-        } as any)
-        .mockResolvedValueOnce(null) // Current owner member not found
-      data.role.findFirst.mockResolvedValue({
-        id: 'role-owner',
-        name: 'Owner',
-      } as any)
-      await expect(service.transferOrganizationOwnership(userId, input)).rejects.toThrow(
-        'Current owner member record not found',
+
+    it('gives the previous owner the Admin role when the new owner held a role of another organization', async () => {
+      memberships({
+        'user-123': [ownerRow],
+        'new-owner-456': [targetRow({ name: 'Owner', organizationId: 'another-organization' })],
+      })
+      data.role.findFirst.mockResolvedValue({ id: 'owner-role-id', name: 'Owner' })
+      data.role.findMany.mockResolvedValue([
+        { id: 'member-role', name: 'Member' },
+        { id: 'admin-role', name: 'Admin' },
+      ])
+
+      await expect(service.transferOrganizationOwnership('user-123', input)).resolves.toBe(true)
+      expect(data.role.findMany).toHaveBeenCalledWith({
+        where: { organizationId: 'org-123', name: { in: ['Admin', 'Member'] } },
+        select: { id: true, name: true },
+      })
+      expect(data.organizationMember.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { userId: 'user-123', organizationId: 'org-123' },
+        data: { roleId: 'admin-role' },
+      })
+    })
+
+    it('falls back to Member, and refuses clearly when the organization has neither role', async () => {
+      memberships({
+        'user-123': [ownerRow],
+        'new-owner-456': [targetRow({ organizationId: 'another-organization' })],
+      })
+      data.role.findFirst.mockResolvedValue({ id: 'owner-role-id', name: 'Owner' })
+      data.role.findMany.mockResolvedValueOnce([{ id: 'member-role', name: 'Member' }])
+      await expect(service.transferOrganizationOwnership('user-123', input)).resolves.toBe(true)
+      expect(data.organizationMember.updateMany).toHaveBeenLastCalledWith({
+        where: { userId: 'user-123', organizationId: 'org-123' },
+        data: { roleId: 'member-role' },
+      })
+
+      data.organizationMember.updateMany.mockClear()
+      data.role.findMany.mockResolvedValueOnce([])
+      await expect(service.transferOrganizationOwnership('user-123', input)).rejects.toThrow(
+        /holds a role that is not one of this organization/,
       )
+      expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
     })
   })
   describe('getOrganizationMembers', () => {
@@ -1188,6 +1217,7 @@ describe('OrganizationService', () => {
         id: userId,
         firstName: 'John',
         displayName: 'John Doe',
+        organizations: [],
       } as any)
       const result = await service.resendOrganizationInvitation(userId, input)
       expect(result).toBe(true)
@@ -1474,20 +1504,17 @@ describe('OrganizationService', () => {
   })
   describe('removeOrganizationMember - not found case', () => {
     it('should throw NotFoundException when member not found', async () => {
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'target-user-456',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'remove' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Member' } } as any) // Target is not owner
-        .mockResolvedValueOnce(null) // Member to delete not found
-      await expect(service.removeOrganizationMember(userId, input)).rejects.toThrow(
-        NotFoundException,
-      )
+      data.organizationMember.findFirst.mockResolvedValueOnce({
+        role: { permissions: [{ subject: 'member', action: 'remove' }] },
+      } as any)
+      data.organizationMember.findMany.mockResolvedValue([])
+      await expect(
+        service.removeOrganizationMember('user-123', {
+          organizationId: 'org-123',
+          userId: 'target-user-456',
+        }),
+      ).rejects.toThrow(NotFoundException)
+      expect(data.organizationMember.deleteMany).not.toHaveBeenCalled()
     })
     it('should throw ForbiddenException when user lacks remove permission', async () => {
       const userId = 'user-123'
@@ -1506,21 +1533,18 @@ describe('OrganizationService', () => {
   describe('updateOrganizationMemberRole - not found case', () => {
     it('should throw NotFoundException when member not found', async () => {
       data.role.findFirst.mockResolvedValue(organizationRole({ id: 'new-role-id' }))
-      const userId = 'user-123'
-      const input = {
-        organizationId: 'org-123',
-        userId: 'target-user',
-        roleId: 'new-role-id',
-      }
-      data.organizationMember.findFirst
-        .mockResolvedValueOnce({
-          role: { permissions: [{ subject: 'member', action: 'update' }] },
-        } as any)
-        .mockResolvedValueOnce({ role: { name: 'Member' } } as any) // Not owner
-        .mockResolvedValueOnce(null) // Member not found
-      await expect(service.updateOrganizationMemberRole(userId, input)).rejects.toThrow(
-        NotFoundException,
-      )
+      data.organizationMember.findFirst.mockResolvedValueOnce({
+        role: { permissions: [{ subject: 'member', action: 'update' }] },
+      } as any)
+      data.organizationMember.findMany.mockResolvedValue([])
+      await expect(
+        service.updateOrganizationMemberRole('user-123', {
+          organizationId: 'org-123',
+          userId: 'target-user',
+          roleId: 'new-role-id',
+        }),
+      ).rejects.toThrow(NotFoundException)
+      expect(data.organizationMember.updateMany).not.toHaveBeenCalled()
     })
     it('should throw ForbiddenException when user lacks update permission', async () => {
       const userId = 'user-123'
@@ -1604,6 +1628,7 @@ describe('OrganizationService', () => {
         status: 'PENDING',
         expiresAt: new Date(Date.now() + 10000),
         organizationId: 'org-123',
+        roleId: 'role-member',
         organization: { id: 'org-123', name: 'Test Org' },
         role: { name: 'Member' },
       } as any)
@@ -1611,12 +1636,17 @@ describe('OrganizationService', () => {
         email: 'user@example.com',
         primary: true,
       } as any)
+      data.role.findFirst.mockResolvedValue(organizationRole())
       data.organizationMember.findFirst.mockResolvedValue({
         id: 'existing-member', // Already a member
       } as any)
       await expect(service.acceptOrganizationInvitation(userId, input)).rejects.toThrow(
         'You are already a member of this organization',
       )
+      // Found under the lock, and the invitation is left unused.
+      expect(data.$queryRaw).toHaveBeenCalledTimes(2)
+      expect(data.invite.updateMany).not.toHaveBeenCalled()
+      expect(data.organizationMember.create).not.toHaveBeenCalled()
     })
   })
 
@@ -1783,6 +1813,43 @@ describe('OrganizationService', () => {
       )
       expect(data.role.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'role-x', organizationId: 'org-123' } }),
+      )
+      expect(data.organizationMember.create).not.toHaveBeenCalled()
+    })
+
+    it('checks for an existing membership and inserts under one lock', async () => {
+      const order: string[] = []
+      data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x' }))
+      data.organizationMember.findFirst
+        .mockResolvedValueOnce(canInvite)
+        .mockImplementationOnce(async () => {
+          order.push('check')
+          return null
+        })
+      data.$queryRaw.mockImplementation(async () => order.push('lock'))
+      data.organizationMember.create.mockImplementation(async () => {
+        order.push('insert')
+        return { id: 'membership-1' }
+      })
+      data.$transaction.mockImplementation(async (fn: any) => {
+        order.push('begin')
+        const result = await fn(data)
+        order.push('commit')
+        return result
+      })
+
+      await expect(service.addOrganizationMember('admin-user', addInput)).resolves.toBe(true)
+      expect(order).toEqual(['begin', 'lock', 'lock', 'check', 'insert', 'commit'])
+    })
+
+    it('adds nobody when the user became a member before the lock was held', async () => {
+      data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x' }))
+      data.organizationMember.findFirst
+        .mockResolvedValueOnce(canInvite)
+        .mockResolvedValueOnce({ id: 'membership-of-the-other-request' })
+
+      await expect(service.addOrganizationMember('admin-user', addInput)).rejects.toThrow(
+        new BadRequestException('User is already a member of this organization'),
       )
       expect(data.organizationMember.create).not.toHaveBeenCalled()
     })
@@ -1962,6 +2029,45 @@ describe('OrganizationService', () => {
         expect(emailService.sendTemplate).not.toHaveBeenCalled()
       })
 
+      it('refuses to resend one whose role holds a permission the caller lacks', async () => {
+        data.invite.findUnique.mockResolvedValue(
+          pendingInvite({ role: { id: 'role-x', name: 'Billing' } }),
+        )
+        data.organizationMember.findFirst.mockResolvedValueOnce(canInvite)
+        data.role.findFirst.mockResolvedValue(
+          organizationRole({
+            id: 'role-x',
+            name: 'Billing',
+            permissions: [{ subject: 'billing', action: 'manage' }],
+          }),
+        )
+        data.user.findUnique.mockResolvedValue(actorWith('member:invite', 'member:read'))
+
+        await expect(
+          service.resendOrganizationInvitation('admin-user', { invitationId: 'invite-123' }),
+        ).rejects.toThrow(
+          new ForbiddenException('You cannot grant permissions above your own organization role'),
+        )
+        expect(data.invite.update).not.toHaveBeenCalled()
+        expect(emailService.sendTemplate).not.toHaveBeenCalled()
+      })
+
+      it('adds nobody when the invitation was used or cancelled before the lock was held', async () => {
+        data.invite.findUnique.mockResolvedValue(pendingInvite())
+        data.email.findFirst.mockResolvedValue({ email: 'user@example.com', primary: true })
+        data.organizationMember.findFirst.mockResolvedValue(null)
+        data.role.findFirst.mockResolvedValue(organizationRole({ id: 'role-x' }))
+        data.invite.updateMany.mockResolvedValue({ count: 0 })
+
+        await expect(
+          service.acceptOrganizationInvitation('user-123', { token: 'valid-token' }),
+        ).rejects.toThrow(
+          new BadRequestException('This invitation has already been used or expired'),
+        )
+        expect(data.organizationMember.create).not.toHaveBeenCalled()
+        expect(data.auditLog.create).not.toHaveBeenCalled()
+      })
+
       it('lets only an owner resend an Owner invitation', async () => {
         data.invite.findUnique.mockResolvedValue(pendingInvite())
         data.organizationMember.findFirst
@@ -1972,7 +2078,7 @@ describe('OrganizationService', () => {
         await expect(
           service.resendOrganizationInvitation('admin-user', { invitationId: 'invite-123' }),
         ).rejects.toThrow(
-          new ForbiddenException('Only organization owners can resend Owner invitations'),
+          new ForbiddenException('Only organization owners can assign the Owner role'),
         )
         expect(data.invite.update).not.toHaveBeenCalled()
         expect(emailService.sendTemplate).not.toHaveBeenCalled()
