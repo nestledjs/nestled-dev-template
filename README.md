@@ -60,6 +60,7 @@ pnpm prisma migrate deploy
 - [Shared Components Package](libs/shared-components/README.md)
 - [Access Control Package](libs/access-control/README.md)
 - [Scoped RBAC Security Model](docs/security/scoped-rbac.md)
+- [Security and SOC 2 Readiness Master Plan](docs/security/security-master-plan.md)
 
 ## Release Notes
 
