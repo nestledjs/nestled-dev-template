@@ -84,7 +84,7 @@ generic note or disclosure under the [repository policy](../PUBLIC-REPOSITORY-PO
   review PRs are appropriate only if intermediate versions remain safe and buildable.
 - **Breaking.** Specify the minimum compatible baseline, migration path, operator preflight,
   communication, fallback and explicit removal condition. Prefer adding support, migrating,
-  observing and then retiring the old contract. Follow the [API lifecycle](../dev/api-contract-lifecycle.md).
+  observing and then retiring the old contract. Follow the [API lifecycle](https://github.com/nestledjs/nestled-dev-template/blob/d120772d2d5edc03a4ec7102a07f74f7a3caedce/docs/dev/api-contract-lifecycle.md).
 - **Urgent.** Use a private, expedited response. Limit collateral changes, preserve review and
   recovery evidence, record deferred checks with deadlines and review them afterward.
 
@@ -201,7 +201,7 @@ intermittent failures. Escalate suspect dependency findings for private review a
 1. **Verify source.** Match approved revision, note set and published dependency versions. Test
    the complete set. Check that public diffs, sample data and logs contain no private identifiers.
 2. **Verify promotion.** Follow the established promotion process. Use the
-   [bootstrap document](../dev/public-template-bootstrap.md) for repository roles only.
+   [bootstrap document](https://github.com/nestledjs/nestled-dev-template/blob/d120772d2d5edc03a4ec7102a07f74f7a3caedce/docs/dev/public-template-bootstrap.md) for repository roles only.
    Routine releases do not repeat the one-time reset. Check the clone-facing documentation,
    dependencies, generated artifacts and upgrade order. Verify an independent fresh clone and
    a representative upgrade before treating a release as ready.
@@ -238,7 +238,7 @@ silently resume after a failed control or roll back into a known unsafe state.
 
 ## Doctor and CI promotion
 
-Use [Doctor](../dev/doctor.md) and [security evaluations](../dev/security-evals.md) as the starting
+Use [Doctor](https://github.com/nestledjs/nestled-dev-template/blob/d120772d2d5edc03a4ec7102a07f74f7a3caedce/docs/dev/doctor.md) and [security evaluations](https://github.com/nestledjs/nestled-dev-template/blob/d120772d2d5edc03a4ec7102a07f74f7a3caedce/docs/dev/security-evals.md) as the starting
 point. Check the installed version and existing rule behavior first. Preserve changed-line and
 guard regression checks that already block work.
 
