@@ -55,19 +55,10 @@ export class S3StorageService implements IStorageService, OnModuleInit {
     const privateFlag = this.configService.get<string>('AWS_S3_PRIVATE')?.trim().toLowerCase()
     this.isPrivateBucket = privateFlag ? privateFlag === 'true' : !this.cdnUrl
 
-    // Only validate credentials if S3 is the active storage provider
-    if (storageProvider === 's3' && (!accessKeyId || !secretAccessKey || !bucket)) {
-      throw new Error(
-        'AWS S3 credentials not configured. Required: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_S3_BUCKET',
-      )
-    }
-
-    // Skip initialization if not the active provider
-    if (storageProvider !== 's3') {
-      return
-    }
-
+    // Configured but not the provider for new uploads: still set up, because files stored with it
+    // earlier are read and deleted through it. Only the provider in use must be configured.
     if (!accessKeyId || !secretAccessKey || !bucket) {
+      if (!this.isActiveProvider) return
       throw new Error(
         'AWS S3 credentials not configured. Required: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_S3_BUCKET',
       )

@@ -95,6 +95,29 @@ private S3 bucket it is the API's own route, `GET /api/files/<StoredFile id>`:
 The stored address starts with the API's public origin, so `API_URL` must be set to it before the
 first upload.
 
+**Files from before the column.** The migration marks the files in use as an avatar or a logo, and the
+ones a cloud provider gave a public URL. An avatar uploaded while the previous release was still
+serving during that deploy is missed. Run this once the old instances have stopped; running it again
+is harmless:
+
+```sql
+UPDATE "StoredFile" AS file SET "isPublic" = true
+WHERE EXISTS (SELECT 1 FROM "User" WHERE "User"."avatarId" = file."id")
+   OR EXISTS (SELECT 1 FROM "Organization" WHERE "Organization"."logoId" = file."id");
+```
+
+An installation that already kept files in a private S3 bucket has object URLs stored, which answer 403.
+Point its public files at the route, with your API's public origin in place of the example:
+
+```sql
+UPDATE "StoredFile"
+SET "url" = 'https://api.example.com/api/files/' || "id",
+    "publicUrl" = 'https://api.example.com/api/files/' || "id"
+WHERE "provider" = 'S3' AND "isPublic";
+```
+
+Do not run the second one on a bucket whose files are read through a CDN.
+
 **Private files** are read through the `getSignedUrl(uploadId, expiresIn)` query, for the file's owner
 or a member of its organization. `expiresIn` is in seconds, from 60 seconds to 24 hours, 1 hour by
 default. Their `url` is not a way to open them.

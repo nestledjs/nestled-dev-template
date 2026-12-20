@@ -23,6 +23,22 @@ describe('S3StorageService.getSignedUrl', () => {
   })
 })
 
+describe('S3StorageService when another provider takes the new uploads', () => {
+  it('still signs files stored in the bucket earlier', async () => {
+    const service = new S3StorageService(new ConfigService({ ...env, STORAGE_PROVIDER: 'gcs' }))
+    expect(await service.getSignedUrl('avatars/me.png', 300)).toContain('X-Amz-Signature=')
+  })
+
+  it('needs no credentials', () => {
+    expect(
+      () => new S3StorageService(new ConfigService({ STORAGE_PROVIDER: 'local' })),
+    ).not.toThrow()
+    expect(() => new S3StorageService(new ConfigService({ STORAGE_PROVIDER: 's3' }))).toThrow(
+      /AWS S3 credentials not configured/,
+    )
+  })
+})
+
 describe('S3StorageService bucket access', () => {
   const ENDPOINT = 'https://storage.example.com'
   const image = { filename: 'me.png', mimeType: 'image/png', folder: 'user_avatars/u1' }

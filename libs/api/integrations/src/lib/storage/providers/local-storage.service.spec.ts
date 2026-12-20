@@ -3,6 +3,7 @@ import type { PublicUrlService } from '@nestled-template/api/config'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { isSignedLocalUpload } from '../local-upload-signature'
 import { UnsafeStoragePathError } from '../storage-path'
 import { LocalStorageService } from './local-storage.service'
 
@@ -229,6 +230,17 @@ describe('LocalStorageService', () => {
 
       await service.delete(legacyId)
       expect(await service.exists(legacyId)).toBe(false)
+    })
+
+    it('signs an unusually spelled key the way the route reads it back', async () => {
+      await fs.mkdir(path.join(root, 'reports'))
+      await fs.writeFile(path.join(root, 'reports/q1.png'), 'legacy')
+
+      const link = new URL(await service.getSignedUrl('reports//q1.png', 60))
+
+      expect(link.pathname).toBe('/uploads/reports/q1.png')
+      const query = Object.fromEntries(link.searchParams)
+      expect(isSignedLocalUpload('spec-key', 'reports/q1.png', query)).toBe(true)
     })
 
     it('delete ignores a file that is already gone', async () => {

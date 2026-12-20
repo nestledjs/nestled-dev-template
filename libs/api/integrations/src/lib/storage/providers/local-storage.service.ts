@@ -176,8 +176,13 @@ export class LocalStorageService implements IStorageService, OnModuleInit {
   async getSignedUrl(providerFileId: string, expiresIn: number): Promise<string> {
     const secret = this.configService.get<string>('JWT_SECRET')
     if (!secret) throw new Error('JWT_SECRET is not set, so a local file link cannot be signed')
-    const url = await this.getUrl(providerFileId)
-    return `${url}?${signLocalUpload(secret, providerFileId, expiresIn)}`
+    // Signed as the route reads it back: an older key may hold `a//b`, which is requested as `a/b`.
+    const filePath = path
+      .relative(path.resolve(this.storagePath), this.resolveStoredPath(providerFileId))
+      .split(path.sep)
+      .join('/')
+    const url = await this.getUrl(filePath)
+    return `${url}?${signLocalUpload(secret, filePath, expiresIn)}`
   }
 
   async exists(providerFileId: string): Promise<boolean> {
