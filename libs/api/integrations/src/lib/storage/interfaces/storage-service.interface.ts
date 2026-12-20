@@ -4,6 +4,8 @@ import { UploadResult } from './upload-result.interface'
 export interface SignedUrlOptions {
   /** The file was uploaded as public. A provider that stores public files differently signs it so. */
   isPublic?: boolean
+  /** The stored file's type. Cloudinary's URL names the resource type (image, video or raw). */
+  mimeType?: string
 }
 
 /**

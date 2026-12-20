@@ -162,7 +162,8 @@ export class CloudinaryStorageService implements IStorageService, OnModuleInit {
 
     return cloudinary.url(providerFileId, {
       secure: true,
-      resource_type: 'auto',
+      // Delivery URLs need the resource type the file was uploaded as (`auto` is for uploads only).
+      resource_type: options.mimeType ? this.getResourceType(options.mimeType) : 'image',
       // The delivery type the file was uploaded with (see upload): a public file is `upload`.
       type: options.isPublic ? 'upload' : 'authenticated',
       sign_url: true,

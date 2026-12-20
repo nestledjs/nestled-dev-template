@@ -14,13 +14,22 @@ describe('CloudinaryStorageService.getSignedUrl', () => {
   // upload() stores a public file with delivery type `upload` and any other with `authenticated`;
   // a link signed for the other type names an asset that does not exist.
   it('signs a public file as the `upload` type it was stored with', async () => {
-    const url = new URL(await service.getSignedUrl('avatars/me', 300, { isPublic: true }))
-    expect(url.pathname).toMatch(/\/upload\/s--[^/]+--\//)
+    const options = { isPublic: true, mimeType: 'image/png' }
+    const url = new URL(await service.getSignedUrl('avatars/me', 300, options))
+    expect(url.pathname).toMatch(/^\/cloud\/image\/upload\/s--[^/]+--\//)
     expect(url.pathname).not.toContain('/authenticated/')
   })
 
   it('signs any other file as `authenticated`', async () => {
-    const url = new URL(await service.getSignedUrl('files/report', 300))
-    expect(url.pathname).toMatch(/\/authenticated\/s--[^/]+--\//)
+    const url = new URL(
+      await service.getSignedUrl('files/report', 300, { mimeType: 'application/pdf' }),
+    )
+    expect(url.pathname).toMatch(/^\/cloud\/raw\/authenticated\/s--[^/]+--\//)
+  })
+
+  it('names the resource type the file was uploaded as, never `auto`', async () => {
+    const video = new URL(await service.getSignedUrl('clips/a', 300, { mimeType: 'video/mp4' }))
+    expect(video.pathname).toMatch(/^\/cloud\/video\/authenticated\//)
+    expect(await service.getSignedUrl('legacy/a', 300)).not.toContain('/auto/')
   })
 })
