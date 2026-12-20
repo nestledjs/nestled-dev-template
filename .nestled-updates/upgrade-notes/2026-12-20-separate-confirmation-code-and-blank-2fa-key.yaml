@@ -2,9 +2,9 @@ id: 2026-12-20-separate-confirmation-code-and-blank-2fa-key
 title: >-
   Auth: a verification email no longer cancels a pending confirmation code, and a blank previous 2FA
   key works
-priority: medium
-area: auth
-type: bugfix
+priority: normal
+area: api
+type: correctness
 delivery: code-patch
 applyAfter:
   - 2026-12-20-private-bucket-storage
