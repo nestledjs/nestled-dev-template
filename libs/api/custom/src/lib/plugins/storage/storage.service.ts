@@ -526,7 +526,7 @@ export class StorageService {
 
     return this.storageFactory
       .getProviderByName(file.provider.toLowerCase())
-      .getSignedUrl(file.providerFileId, PUBLIC_FILE_URL_EXPIRY_SECONDS)
+      .getSignedUrl(file.providerFileId, PUBLIC_FILE_URL_EXPIRY_SECONDS, { isPublic: true })
   }
 
   /** Whether the local `/uploads` route may serve this file: a signed link, or a public file. */

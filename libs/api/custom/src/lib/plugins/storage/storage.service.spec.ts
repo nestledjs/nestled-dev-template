@@ -920,6 +920,7 @@ describe('StorageService', () => {
       expect(mockStorageProvider.getSignedUrl).toHaveBeenCalledWith(
         file.providerFileId,
         PUBLIC_FILE_URL_EXPIRY_SECONDS,
+        { isPublic: true },
       )
     })
 
