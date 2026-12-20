@@ -182,7 +182,7 @@ check that the token is genuine and live (signed by or found at the issuer, not 
 expired), that it was issued for this resource (its audience, `resource` binding or client is this
 MCP endpoint, `requestMcpResource(req, resolveBaseUrl)` with the module's `resolveBaseUrl`, not
 another API or client of the same issuer: the MCP authorization spec requires the audience check), and that the account and grant behind it are still active. Return null for
-anything else, and do not throw for a bad token (a throw is a `500`). A result without a string
+anything else, and do not throw for a bad token (a throw is a `500`, or a `503` for an outage such as a lost database connection). A result without a string
 `userId` is treated as nobody (`401`), as it is from `resolveCaller` in either mode. It receives every bearer
 token, so an app that also accepts its own API tokens at the endpoint tells them apart there.
 
@@ -617,13 +617,23 @@ the resource helpers (`MCP_RESOURCE_PATH`, `canonicalResource`, `requestOrigin`,
 `requestMcpResource`, `mcpPublicOrigin`, `trustedMcpOrigin`, `mcpResourceForOrigin`,
 `isSameResource`, `firstForwardedValue`) for the app's token middleware, the registration helpers
 (`validateMcpClientRegistration`, `assertRegistrationFloor`, `McpRegistrationError` and the limits),
-the superadmin data tools (`createMcpAdminDataTools`, `mcpAdminDataAccess`,
+`isMcpOutage`, `MCP_OUTAGE_RETRY_AFTER_SECONDS`, the superadmin data tools (`createMcpAdminDataTools`, `mcpAdminDataAccess`,
 `MCP_ADMIN_DATA_READ_TOOLS`, `MCP_ADMIN_DATA_WRITE_TOOLS`, `buildAdminDataCatalog`,
 `isMcpAdminDataRedactedFieldName`, `adminDataFieldWords`, the scope
 constants and helpers, the confirm-token helpers and the types), the redirect and client-metadata helpers (`isAcceptableRedirectUri`, `isRegisteredRedirectUri`,
 `isLoopbackHttp`, `isPrivateUseScheme`, `RedirectUriPolicy`, ...), the OAuth limits and errors, and every option type.
 
 ## Changes
+
+### 0.6.0
+
+Behaviour change on the MCP endpoint:
+
+- **An outage answers `503` with `Retry-After`**, not `500`. It covers a `503` HttpException and
+  Prisma, PostgreSQL or network connection errors thrown by `resolveCaller`, `verifyAccessToken` or
+  the tool registrars. To have another failure answered the same way, throw Nest's
+  `ServiceUnavailableException`. An error inside a tool call is still a tool error in a `200`.
+- **`isMcpOutage`** and **`MCP_OUTAGE_RETRY_AFTER_SECONDS`** are exported.
 
 ### 0.5.0
 

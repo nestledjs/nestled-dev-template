@@ -25,6 +25,7 @@ import {
 } from './mcp-transport'
 import { mcpPublicOrigin } from './mcp-resource'
 import { mcpResourceMetadataUrl } from './mcp-protected-resource'
+import { isMcpOutage, MCP_OUTAGE_RETRY_AFTER_SECONDS } from './mcp-outage'
 import { McpRateLimiter } from './mcp-rate-limit'
 import { MCP_MODULE_OPTIONS, type McpAnyModuleOptions } from './mcp-options'
 
@@ -51,6 +52,9 @@ function positiveInteger(value: unknown): number | undefined {
 
 /** Key under `AuthInfo.extra` that carries the caller into the per-request server factory. */
 const MCP_AUTH_EXTRA_KEY = 'nestledMcpAuth'
+
+/** Key under `AuthInfo.extra` for the object the server factory reports its failure in. */
+const MCP_FAILURE_EXTRA_KEY = 'nestledMcpFailure'
 
 /** The bearer credential on the request (`Authorization: Bearer <token>`), or ''. */
 function bearerToken(req: Request): string {
@@ -130,7 +134,15 @@ export class McpController implements OnModuleDestroy {
     // challenge or the URL the SDK sees); otherwise the origin the request arrived at, which may be
     // unparseable and is checked where the URL is built below.
     const origin = this.publicOrigin(req)
-    const resolved = await this.resolveCaller(req)
+    let resolved: McpCallerResolution<McpAuthContext>
+    try {
+      resolved = await this.resolveCaller(req)
+    } catch (err) {
+      // Only an outage is answered here; any other failure stays with the app's exception filters.
+      if (!isMcpOutage(err)) throw err
+      this.handleRequestError(err, res)
+      return
+    }
     const resourceMetadataUrl = mcpResourceMetadataUrl(
       origin,
       this.options.protectedResourceMetadata?.location,
@@ -187,16 +199,22 @@ export class McpController implements OnModuleDestroy {
         return
       }
 
+      const failure: { error?: unknown } = {}
       const authInfo: AuthInfo = {
         token: bearerToken(req),
         clientId: auth.userId,
         scopes: [],
-        extra: { [MCP_AUTH_EXTRA_KEY]: auth },
+        extra: { [MCP_AUTH_EXTRA_KEY]: auth, [MCP_FAILURE_EXTRA_KEY]: failure },
       }
       const webResponse = await this.modernHandler.fetch(webRequest, {
         authInfo,
         parsedBody: req.body,
       })
+      // The SDK answers 500 whatever the server factory threw, so an outage is picked up here.
+      if (isMcpOutage(failure.error)) {
+        this.handleRequestError(failure.error, res)
+        return
+      }
       await sendWebResponse(webResponse, res)
     } catch (err) {
       this.handleRequestError(err, res)
@@ -271,7 +289,14 @@ export class McpController implements OnModuleDestroy {
     const auth = ctx.authInfo?.extra?.[MCP_AUTH_EXTRA_KEY] as McpAuthContext | undefined
     if (!auth)
       throw new Error('MCP request reached the server factory without an authenticated caller')
-    return this.factory.create(auth)
+    try {
+      return this.factory.create(auth)
+    } catch (err) {
+      const failure = ctx.authInfo?.extra?.[MCP_FAILURE_EXTRA_KEY] as
+        { error?: unknown } | undefined
+      if (failure) failure.error = err
+      throw err
+    }
   }
 
   private async handleLegacy(req: Request, res: Response, auth: McpAuthContext) {
@@ -296,7 +321,8 @@ export class McpController implements OnModuleDestroy {
 
   /**
    * A malformed body is a 400, a server that did not answer in time a 504 carrying a JSON-RPC error
-   * for each request (so the client sees which calls failed), anything else a 500.
+   * for each request (so the client sees which calls failed), an outage (see isMcpOutage) a 503 with
+   * `Retry-After`, so the client tries again, and anything else a 500.
    */
   private handleRequestError(err: unknown, res: Response): void {
     if (res.headersSent) return
@@ -307,6 +333,14 @@ export class McpController implements OnModuleDestroy {
     if (err instanceof McpResponseTimeoutError) {
       this.logger.warn(err.message)
       res.status(504).header('Content-Type', 'application/json').json(err.responseBody)
+      return
+    }
+    if (isMcpOutage(err)) {
+      this.logger.error('MCP request failed: a dependency is unavailable', err)
+      res
+        .status(503)
+        .header('Retry-After', String(MCP_OUTAGE_RETRY_AFTER_SECONDS))
+        .json({ error: 'Service Unavailable', message: 'Temporarily unavailable. Try again.' })
       return
     }
     this.logger.error('MCP request handling error', err)

@@ -27,6 +27,7 @@ export {
   type RedirectUriPolicy,
 } from './lib/mcp-client-metadata'
 export * from './lib/mcp-strict-tool'
+export * from './lib/mcp-outage'
 export * from './lib/admin-data/admin-data.types'
 export * from './lib/admin-data/admin-data.scopes'
 export {
