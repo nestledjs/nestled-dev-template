@@ -311,7 +311,7 @@ Set `SITE_URL`, `API_URL`, `ALLOWED_ORIGINS`, and cookie domain values to match
 the deployed domains.
 
 Uploads default to `STORAGE_PROVIDER=local`, which writes to the API container's disk and loses
-every file on redeploy. Choose a real provider before production: see
+every file on redeploy. A deployed API refuses to start on it, so choose a real provider first: see
 [`docs/storage.md`](../storage.md).
 
 ## Verification
