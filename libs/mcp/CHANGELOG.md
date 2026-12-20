@@ -3,6 +3,19 @@
 All notable changes to `@nestledjs/mcp`. The README's "Changes" section has the details and the
 behaviour changes for each version.
 
+## 0.6.0
+
+### Changed
+
+- The MCP endpoint answers an outage with `503` and `Retry-After` instead of `500`, so clients try
+  again. An outage is a `503` HttpException, or a Prisma, PostgreSQL or network connection error,
+  thrown while the caller is looked up (`resolveCaller`, `verifyAccessToken`) or the server is built.
+  Every other failure answers as before.
+
+### Added
+
+- `isMcpOutage` and `MCP_OUTAGE_RETRY_AFTER_SECONDS`.
+
 ## 0.5.0
 
 ### Changed

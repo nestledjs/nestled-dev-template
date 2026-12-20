@@ -834,6 +834,67 @@ describe('McpController', () => {
   })
 })
 
+describe('McpController during an outage', () => {
+  const outage = () => Object.assign(new Error('db.internal:5432 refused'), { code: 'P1001' })
+  const legacy = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+  const modern = { ...legacy, params: { _meta: ENVELOPE } }
+  const modernHeaders = {
+    'content-type': 'application/json',
+    accept: 'application/json, text/event-stream',
+    'mcp-protocol-version': MODERN,
+    'mcp-method': 'tools/list',
+  }
+
+  async function answer(
+    body: unknown,
+    headers: Record<string, string>,
+    break_: { resolveCaller?: () => Promise<never>; create?: () => never },
+  ) {
+    const options = { ...createSpecOptions({ data: createData() as any }), tools: [] } as any
+    if (break_.resolveCaller) options.resolveCaller = break_.resolveCaller
+    const factory = new McpServerFactory(options)
+    if (break_.create) jest.spyOn(factory, 'create').mockImplementation(break_.create)
+    const controller = new McpController(factory, options)
+    jest.spyOn((controller as any).logger, 'error').mockImplementation(() => undefined)
+    const { res, captured } = createResponse()
+    await controller.handle(createRequest({ body, headers, user: { id: 'user-123' } }), res)
+    return captured
+  }
+
+  it.each([
+    ['a 2025-era request', legacy, {}],
+    ['a 2026-07-28 request', modern, modernHeaders],
+  ])('answers %s with 503 and Retry-After, and no detail', async (_name, body, headers) => {
+    const captured = await answer(body, headers, {
+      create: () => {
+        throw outage()
+      },
+    })
+    expect(captured.status).toBe(503)
+    expect(Number(captured.headers['retry-after'])).toBeGreaterThan(0)
+    expect(captured.body).not.toContain('db.internal')
+  })
+
+  it('answers 503 when the caller cannot be looked up, not 401 or 500', async () => {
+    const captured = await answer(legacy, {}, { resolveCaller: () => Promise.reject(outage()) })
+    expect(captured.status).toBe(503)
+  })
+
+  it('leaves any other lookup failure to the app', async () => {
+    const bug = new Error('bug')
+    await expect(answer(legacy, {}, { resolveCaller: () => Promise.reject(bug) })).rejects.toBe(bug)
+  })
+
+  it('still answers 500 to a 2026-07-28 request when the failure is not an outage', async () => {
+    const captured = await answer(modern, modernHeaders, {
+      create: () => {
+        throw new Error('bug')
+      },
+    })
+    expect(captured.status).toBe(500)
+  })
+})
+
 describe('JsonRequestTransport', () => {
   it('rejects with a JSON-RPC error for every request, and forgets them, when none is answered', async () => {
     jest.useFakeTimers()
