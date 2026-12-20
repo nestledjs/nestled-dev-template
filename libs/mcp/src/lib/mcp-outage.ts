@@ -3,11 +3,17 @@ export const MCP_OUTAGE_RETRY_AFTER_SECONDS = 5
 
 // Prisma: cannot reach the server, timed out reaching it, the operation timed out, the server closed
 // the connection, no free connection in the pool, too many connections. Then Node's connection
-// errors, and PostgreSQL's connection failures and shutdown or start-up states.
+// errors, those of its `fetch`, and PostgreSQL's connection failures and shutdown or start-up states.
 const OUTAGE_CODES = new Set([
   ...['P1001', 'P1002', 'P1008', 'P1017', 'P2024', 'P2037'],
   ...['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN'],
-  ...['EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'],
+  ...['EHOSTUNREACH', 'ENETUNREACH'],
+  ...[
+    'UND_ERR_CONNECT_TIMEOUT',
+    'UND_ERR_HEADERS_TIMEOUT',
+    'UND_ERR_BODY_TIMEOUT',
+    'UND_ERR_SOCKET',
+  ],
   ...['08000', '08001', '08003', '08004', '08006', '53300', '57P01', '57P02', '57P03'],
 ])
 

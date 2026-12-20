@@ -11,6 +11,10 @@ describe('isMcpOutage', () => {
     ['a refused connection', withCode('ECONNREFUSED')],
     ['a PostgreSQL shutdown', withCode('57P01')],
     ['a wrapped one', new Error('lookup failed', { cause: withCode('ECONNRESET') })],
+    [
+      'a connection fetch lost',
+      new TypeError('fetch failed', { cause: withCode('UND_ERR_SOCKET') }),
+    ],
     ['one of several', new AggregateError([new Error('x'), withCode('ECONNREFUSED')])],
   ])('is true for %s', (_name, error) => {
     expect(isMcpOutage(error)).toBe(true)
