@@ -124,7 +124,7 @@ agentHints:
 
 verification:
   - pnpm typecheck
-  - pnpm exec nx test api-config --skip-nx-cache
+  - pnpm exec nx test config --skip-nx-cache
   - pnpm exec nx test integrations --skip-nx-cache
   - pnpm exec nx test api-custom --skip-nx-cache
   - node --test scripts/secrets-preflight.spec.mjs
