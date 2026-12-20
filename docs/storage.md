@@ -92,8 +92,8 @@ private S3 bucket it is the API's own route, `GET /api/files/<StoredFile id>`:
 - It needs no session. The id is a random UUID, and anyone who has it can see the file.
 - An unknown id and a file that is not public get the same 404.
 
-The stored address starts with the API's public origin, so `API_URL` must be set to it before the
-first upload.
+The stored address starts with the API's public origin, so `API_URL` must be set to it. Outside
+local development the API refuses to start on a private bucket without one.
 
 **Files from before the column.** The migration marks the files in use as an avatar or a logo, and the
 ones a cloud provider gave a public URL. An avatar uploaded while the previous release was still

@@ -27,7 +27,7 @@ function preflight(env) {
       env: {
         PATH: process.env.PATH,
         DOTENV_CONFIG_PATH: join(root, 'scripts', 'no-such-file.env'),
-        STORAGE_PROVIDER: 's3',
+        STORAGE_PROVIDER: 'gcs',
         JWT_SECRET: '',
         API_COOKIE_SECRET: '',
         TWO_FACTOR_ENCRYPTION_KEY: '',

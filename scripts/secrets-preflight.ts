@@ -3,8 +3,8 @@
  * configuration it would refuse: a missing JWT_SECRET, or a placeholder value published with the
  * template in JWT_SECRET, API_COOKIE_SECRET or TWO_FACTOR_ENCRYPTION_KEY
  * (libs/api/config/src/lib/secrets.ts). It also refuses a storage configuration the API would not
- * start with: an unknown STORAGE_PROVIDER, or `local` without STORAGE_ALLOW_LOCAL=true
- * (libs/api/config/src/lib/storage-config.ts).
+ * start with: an unknown STORAGE_PROVIDER, `local` without STORAGE_ALLOW_LOCAL=true, or a private S3 bucket
+ * without a public API_URL (libs/api/config/src/lib/storage-config.ts).
  *
  * `pnpm prisma:deploy`, the documented pre-deploy command, runs it first, so such a deploy stops
  * BEFORE its migrations are applied rather than after them, when the new release fails to start

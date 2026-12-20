@@ -371,7 +371,7 @@ describe('validationSchema: secrets', () => {
   const validate = (env: Record<string, string>) =>
     // With a storage provider a deployment accepts (storage-config.spec.ts covers that rule).
     validationSchema.validate(
-      { STORAGE_PROVIDER: 's3', ...env },
+      { STORAGE_PROVIDER: 'gcs', ...env },
       { allowUnknown: true, abortEarly: false },
     )
 

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
+import { isPrivateS3Bucket } from '@nestled-template/api/config'
 import {
   S3Client,
   PutObjectCommand,
@@ -52,8 +53,10 @@ export class S3StorageService implements IStorageService, OnModuleInit {
     const endpoint = this.configService.get<string>('AWS_S3_ENDPOINT')
     const forcePathStyle = this.configService.get<string>('AWS_S3_FORCE_PATH_STYLE') === 'true'
     this.cdnUrl = this.configService.get<string>('AWS_S3_CDN_URL')?.trim() || undefined
-    const privateFlag = this.configService.get<string>('AWS_S3_PRIVATE')?.trim().toLowerCase()
-    this.isPrivateBucket = privateFlag ? privateFlag === 'true' : !this.cdnUrl
+    this.isPrivateBucket = isPrivateS3Bucket(
+      this.configService.get<string>('AWS_S3_PRIVATE'),
+      this.cdnUrl,
+    )
 
     // Configured but not the provider for new uploads: still set up, because files stored with it
     // earlier are read and deleted through it. Only the provider in use must be configured.

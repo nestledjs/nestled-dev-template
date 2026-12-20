@@ -14,6 +14,9 @@ intent: >
   STORAGE_ALLOW_LOCAL=true where losing uploads is acceptable (a preview environment) or where
   LOCAL_STORAGE_PATH is a persistent volume. See "What operators set" below.
 
+  Check API_URL too: with STORAGE_PROVIDER=s3 and no AWS_S3_CDN_URL, the release also needs API_URL set
+  to the API's public origin (https://api.example.com), and does not start without it.
+
   Four defects. (a) With STORAGE_PROVIDER=s3 and a private bucket (some S3-compatible services offer
   nothing else), an avatar or logo was stored with the object's own URL, which answers 403, so every
   image was broken. (b) The local provider's `/uploads` route served any stored file, private ones
@@ -55,7 +58,8 @@ intent: >
 
   5. Startup (libs/api/config/src/lib/storage-config.ts, called from validation.ts and from
   scripts/secrets-preflight.ts). Outside local development, by the same rule the secrets follow,
-  `local` or no provider is refused unless STORAGE_ALLOW_LOCAL=true. An unknown provider is refused
+  `local` or no provider is refused unless STORAGE_ALLOW_LOCAL=true, and so is a private S3 bucket
+  without a public API_URL. An unknown provider is refused
   everywhere.
 
   6. scripts/secrets-preflight.spec.mjs no longer reads the developer's .env, which changed its
@@ -66,7 +70,7 @@ intent: >
   AWS_S3_BUCKET=${{<bucket>.BUCKET}}, AWS_ACCESS_KEY_ID=${{<bucket>.ACCESS_KEY_ID}},
   AWS_SECRET_ACCESS_KEY=${{<bucket>.SECRET_ACCESS_KEY}}, AWS_S3_REGION=${{<bucket>.REGION}}. No flag
   is needed. API_URL must be the API's public origin, because it is part of the stored address. An
-  installation already on S3 without AWS_S3_CDN_URL needs no new setting: new avatars go through the
+  installation already on S3 without AWS_S3_CDN_URL needs no new setting besides API_URL: new avatars go through the
   route and earlier ones keep their stored URL. If its bucket is private those earlier URLs answer
   403; docs/storage.md ("Files from before the column") has the SQL that points them at the route,
   and a second, repeatable statement for avatars uploaded while the old release was still serving
