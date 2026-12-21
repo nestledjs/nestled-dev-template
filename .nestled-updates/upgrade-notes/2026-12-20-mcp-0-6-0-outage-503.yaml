@@ -28,6 +28,8 @@ affectedPaths: []
 packageReleases:
   - name: '@nestledjs/mcp'
     sourcePath: libs/mcp
+    targetVersion: 0.6.0
+    versionRange: 0.6.0
 
 skipIf:
   - The app does not depend on @nestledjs/mcp.
