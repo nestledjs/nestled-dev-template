@@ -510,7 +510,8 @@ model StoredFile {
 
   @@index([userId])
   @@index([organizationId])
-  @@index([provider])
+  // The local /uploads route looks a public file up by provider and key on every unsigned request.
+  @@index([provider, providerFileId])
 }
 
 model User {
