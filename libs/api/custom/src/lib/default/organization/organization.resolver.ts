@@ -22,7 +22,6 @@ import {
 import { OrganizationService } from './organization.service'
 import {
   ACCOUNT_CONFIRMATION_ARG,
-  AccountConfirmationGuard,
   confirmAccountOwner,
 } from '../../plugins/auth/account-confirmation.guard'
 import { AccountConfirmationInput } from '../../plugins/auth/dto/account-confirmation.input'
