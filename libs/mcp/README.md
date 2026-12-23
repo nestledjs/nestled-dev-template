@@ -625,6 +625,10 @@ constants and helpers, the confirm-token helpers and the types), the redirect an
 
 ## Changes
 
+### 0.7.0
+
+Works with NestJS 12 as well as 11. No behaviour change.
+
 ### 0.6.0
 
 Behaviour change on the MCP endpoint:
