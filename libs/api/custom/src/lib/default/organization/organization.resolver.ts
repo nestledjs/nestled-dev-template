@@ -36,7 +36,6 @@ import {
   AcceptInvitationInput,
   RejectInvitationInput,
   SwitchOrganizationInput,
-  TransferOrganizationOwnershipInput,
   InvitationDetails,
   UserCreateOrganizationInput,
   UserUpdateOrganizationInput,
@@ -223,23 +222,6 @@ export class OrganizationResolver {
     @Args('input') input: SwitchOrganizationInput,
   ): Promise<User> {
     return this.customService.switchActiveOrganization(user.id, input)
-  }
-
-  // Organization Ownership Transfer
-
-  // AccountConfirmationGuard is listed above the permission decorator so it runs after its
-  // guards: the owner's password (or mailed code) is asked for once the request is authenticated.
-  @Mutation(() => Boolean)
-  @UseGuards(AccountConfirmationGuard)
-  @RequireOrganizationPermission(['organization:update'], {
-    organizationIdPath: 'input.organizationId',
-  })
-  async transferOrganizationOwnership(
-    @CtxUser() user: User,
-    @Args('input') input: TransferOrganizationOwnershipInput,
-    @Args(ACCOUNT_CONFIRMATION_ARG, { nullable: true }) _confirmation?: AccountConfirmationInput,
-  ): Promise<boolean> {
-    return this.customService.transferOrganizationOwnership(user.id, input)
   }
 
   // Queries
