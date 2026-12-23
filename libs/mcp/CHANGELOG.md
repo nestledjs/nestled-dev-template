@@ -3,6 +3,13 @@
 All notable changes to `@nestledjs/mcp`. The README's "Changes" section has the details and the
 behaviour changes for each version.
 
+## 0.7.0
+
+### Changed
+
+- Accepts NestJS 12 as well as 11: the `@nestjs/common` and `@nestjs/core` peer ranges are
+  `^11.0.0 || ^12.0.0`. No behaviour change.
+
 ## 0.6.0
 
 ### Changed
