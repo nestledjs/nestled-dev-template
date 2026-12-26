@@ -12,7 +12,8 @@ During template preparation:
 2. Development-only package source can be removed from the clone-facing output.
 3. Published Nestled packages are consumed as dependencies where appropriate.
 4. The adopter-facing docs from `docs/template` replace or seed the public README/docs.
-5. Upgrade notes are ignored until the first public release exists.
+5. Upgrade notes in `.nestled-updates/upgrade-notes/` travel with the promotion and are
+   published to the update feed, which downstream projects apply with `@nestledjs/upgrades`.
 
 For the one-time public template bootstrap, use
 [`public-template-bootstrap.md`](./public-template-bootstrap.md).
