@@ -82,7 +82,6 @@
     "auth:rotate-two-factor-key": "tsx --tsconfig scripts/tsconfig.json scripts/rotate-two-factor-key.ts",
     "prisma:studio": "pnpm nx prisma:studio api",
     "prisma:reset": "pnpm prisma migrate reset && pnpm prisma:seed",
-    "migrate:add-orgs": "tsx scripts/migrate-users-to-orgs.ts",
     "sdk": "graphql-codegen --config libs/shared/sdk/src/codegen.yml",
     "sdk:watch": "pnpm sdk --watch",
     "dev:web": "nx serve web",
