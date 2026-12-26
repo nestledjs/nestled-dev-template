@@ -270,6 +270,7 @@ startup.
 | `REQUIRE_EMAIL_VERIFICATION`                                                           | `false`       | `true`: no session or organization before the email is verified.                       |
 | `LOGIN_THROTTLE_ENABLED` / `LOGIN_THROTTLE_TTL` / `LOGIN_THROTTLE_LIMIT`               | on / 900 / 10 | Per IP and account limit on `login`, `forgotPassword` and code entry.                  |
 | `LOGIN_THROTTLE_IP_LIMIT`                                                              | 100           | Per-IP limit on the same operations, across accounts (same window).                    |
+| `SESSION_MAX_CONCURRENT`                                                               | 5             | Sessions one user may hold; signing in past it ends the least recently active one.     |
 | `SIGNUP_FORM_TRAP_ENABLED` / `SIGNUP_FORM_MIN_SECONDS` / `SIGNUP_FORM_MAX_AGE_SECONDS` | on / 3 / 3600 | Honeypot and signed form timestamp on register.                                        |
 | `REDIS_URL`                                                                            | unset         | Where rate-limit counts are kept; memory when unset or unreachable.                    |
 | `VERIFY_BEFORE_SENSITIVE_ACTIONS`                                                      | `false`       | `true`: unverified accounts may not invite or create tokens (`@RequireVerifiedEmail`). |
