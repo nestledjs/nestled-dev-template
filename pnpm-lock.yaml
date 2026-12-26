@@ -158,11 +158,11 @@ importers:
         specifier: ^6.6.0
         version: 6.8.0(@nestjs/common@12.7.6(class-transformer@0.5.1)(class-validator@0.14.4)(reflect-metadata@0.2.2)(rxjs@7.8.2))(@nestjs/core@12.7.6)(reflect-metadata@0.2.2)
       '@nestledjs/forms':
-        specifier: 0.10.1
-        version: 0.10.1(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
+        specifier: 0.11.0
+        version: 0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
       '@nestledjs/forms-core':
-        specifier: 0.10.0
-        version: 0.10.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
+        specifier: 0.11.0
+        version: 0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
       '@nestledjs/generators':
         specifier: 4.1.0
         version: 4.1.0(7de0029ba15fb2dfca936368731a28ff)
@@ -815,11 +815,11 @@ importers:
         version: 7.18.5(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
     devDependencies:
       '@nestledjs/forms':
-        specifier: 0.10.1
-        version: 0.10.1(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
+        specifier: 0.11.0
+        version: 0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
       '@nestledjs/forms-core':
-        specifier: 0.10.0
-        version: 0.10.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
+        specifier: 0.11.0
+        version: 0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
       graphql:
         specifier: 16.14.2
         version: 16.14.2
@@ -3572,8 +3572,8 @@ packages:
       '@prisma/internals':
         optional: true
 
-  '@nestledjs/forms-core@0.10.0':
-    resolution: {integrity: sha512-pImbCYgLeyEI6tTjHrF733cNfQZ+iFk1QYwEsVVTqjLCGUdTEr+dfPBkyTkkpWGkyPkc2e+HuiMB2JR+ELh4Sw==}
+  '@nestledjs/forms-core@0.11.0':
+    resolution: {integrity: sha512-1C2xw68Ury0GJ2yQ/bpytdBe2HjZHTXVKAY9stumNS7oYgNB45uv/2sedaAs2824aGMrOnpUaaI/8PPxLMWDAQ==}
     peerDependencies:
       '@apollo/client': 4.1.8
       dayjs: ^1.11.0
@@ -3584,8 +3584,8 @@ packages:
       '@apollo/client':
         optional: true
 
-  '@nestledjs/forms@0.10.1':
-    resolution: {integrity: sha512-+i5YXLKw4tUSpdZ88TqXawRY9VnAAc53yA8ugV1X/j5kq4122K4pEXaNfgodD+4y1+3pJJZZTgx6i4/V8MUg7Q==}
+  '@nestledjs/forms@0.11.0':
+    resolution: {integrity: sha512-ZrtVfcQ4cmmIp9M89hD98j1ZEy0Ea3M2Dgc4U6WfotcXj7vm5gfpl2Gsb4BPARxYs4YCn2brCQu2VUDMMCXkZw==}
     peerDependencies:
       '@apollo/client': 4.1.8
       '@mdxeditor/editor': ^3.39.1
@@ -17679,7 +17679,7 @@ snapshots:
     optionalDependencies:
       '@prisma/internals': 7.10.1(magicast@0.5.4)(typescript@6.0.3)
 
-  '@nestledjs/forms-core@0.10.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)':
+  '@nestledjs/forms-core@0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)':
     dependencies:
       '@graphql-typed-document-node/core': 3.2.0(graphql@16.14.2)
       dayjs: 1.11.21
@@ -17690,9 +17690,9 @@ snapshots:
     optionalDependencies:
       '@apollo/client': 4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2))
 
-  '@nestledjs/forms@0.10.1(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)':
+  '@nestledjs/forms@0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(@mdxeditor/editor@3.39.1(@codemirror/language@6.13.1)(@lezer/highlight@1.2.5)(@types/react-dom@19.1.0(@types/react@19.1.0))(@types/react@19.1.0)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(yjs@13.6.27))(dayjs@1.11.21)(react-dom@19.1.0(react@19.1.0))(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)':
     dependencies:
-      '@nestledjs/forms-core': 0.10.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
+      '@nestledjs/forms-core': 0.11.0(@apollo/client@4.1.8(graphql-ws@6.4.3(graphql@16.14.2)(ws@8.23.1))(graphql@16.14.2)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)(rxjs@7.8.2)(subscriptions-transport-ws@0.11.0(graphql@16.14.2)))(dayjs@1.11.21)(react-hook-form@7.94.0(@types/react@19.1.0)(react@19.1.0))(react@19.1.0)(zod@4.6.7)
       dayjs: 1.11.21
       react: 19.1.0
       react-dom: 19.1.0(react@19.1.0)
