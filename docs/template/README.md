@@ -16,6 +16,10 @@ foundation up front so teams can focus on their product-specific features.
 - Shared: generated GraphQL SDK and TypeScript utilities
 - Admin: scoped platform RBAC, generated root CRUD, and data browser
 
+Every app built from the template runs the same library versions: the Nestled stack,
+[`.nestled-updates/stack.yaml`](../../.nestled-updates/stack.yaml). `npx @nestledjs/upgrades apply`
+keeps a project in line with it. See [`docs/template/stack.md`](stack.md).
+
 ## Getting Started
 
 Prerequisites:
