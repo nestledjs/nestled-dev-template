@@ -78,7 +78,7 @@ private team inventory, and set it in that repo's local `.env` — no code chang
 
 Install gitleaks to get the local scan (`brew install gitleaks`, or a release binary from
 <https://github.com/gitleaks/gitleaks#installing>). Without it the hook prints a one-line warning
-and lets the commit through; CI's gitleaks job is the scan that is enforced. Never bypass the hook
+and lets the commit through; CI's secret scan is the scan that is enforced. Never bypass the hook
 with `--no-verify`. `node --test scripts/pre-commit-hook.spec.mjs` tests the hook.
 
 ## Verification
