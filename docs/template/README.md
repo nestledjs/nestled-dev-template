@@ -315,6 +315,16 @@ Uploads default to `STORAGE_PROVIDER=local`, which writes to the API container's
 every file on redeploy. A deployed API refuses to start on it, so choose a real provider first: see
 [`docs/storage.md`](../storage.md).
 
+## Claude PR Review
+
+`.github/workflows/claude-code-review.yml` has Claude review each pull request that changes code,
+with one summary comment updated on every push and inline comments on specific lines. It is
+advisory, not a required check, and it uses the Claude subscription of whoever owns the token.
+
+To turn it on, run `claude setup-token`, add the token as the repository secret
+`CLAUDE_CODE_OAUTH_TOKEN`, and install the Claude GitHub App on the repository. Without the secret
+the job passes and does nothing. See [`docs/claude-code-review.md`](../claude-code-review.md).
+
 ## Verification
 
 Useful checks:
