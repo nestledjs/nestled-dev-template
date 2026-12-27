@@ -20,7 +20,7 @@ const stackYaml = packages =>
   [
     'schemaVersion: 1',
     'packages:',
-    ...Object.entries(packages).map(([n, v]) => `  '${n}': ${v}`),
+    ...Object.entries(packages).map(([n, v]) => `  "${n}": ${v}`),
   ].join('\n')
 
 /**
