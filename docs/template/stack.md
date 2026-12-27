@@ -1,0 +1,92 @@
+# The Nestled stack
+
+Every app built from this template runs the same versions of the same libraries. Nx keeps its own
+plugins in line through `nx migrate`; the Nestled stack does the same for everything else, and the
+upgrade feed carries it, so one `npx @nestledjs/upgrades apply` brings a project's whole dependency
+stack into line, not only the packages an upgrade note names.
+
+## The stack file
+
+[`.nestled-updates/stack.yaml`](../../.nestled-updates/stack.yaml) lists one exact version per
+package:
+
+```yaml
+schemaVersion: 1
+packages:
+  react: 19.3.0
+  react-dom: 19.3.0
+  nx: 24.1.1
+```
+
+- **Exact versions.** Aligning means the same installed version, so the file has no `^` or `~`
+  ranges. Later template releases raise the versions, the same way Nx raises its own pins.
+- **Every direct dependency of the template** is listed, and the template's own package.json files
+  pin each one to exactly the listed version.
+- **Packages the template does not install** but several Nestled apps do are listed too (the last
+  group in the file). They exist so apps that use them stay on one version.
+- **The Nestled libraries published from the template** (`@nestledjs/data-browser`,
+  `@nestledjs/shared-components`, `@nestledjs/access-control`, `@nestledjs/mcp`) are listed at their
+  published versions.
+- **Left out:** Expo-managed packages (`expo`, `expo-*`, `react-native`, `react-native-*`,
+  `@expo/*`, `babel-preset-expo`), which `npx expo install` keeps matched to the Expo SDK, and
+  `workspace:` dependencies.
+
+## Align-if-present
+
+A stack package is aligned in every package.json that already declares it, and ignored where it is
+absent. Nothing is ever added to a project that does not use it. A project with no maps, for
+example, never gets `maplibre-gl`; a project that has it gets the stack's version.
+
+`npx @nestledjs/upgrades apply` (0.5.0 or later) runs the stack sync after it applies pending notes,
+using the stack of the newest release it applied (or, when the project is already up to date, the
+newest release on its channel). For the root package.json and each one in `apps/*`, `libs/*` and
+`packages/*`, it sets every `dependencies`, `devDependencies` and `peerDependencies` entry the stack
+lists to the stack version. It leaves `workspace:`, `link:` and `file:` specifiers and
+`pnpm.overrides` alone. When anything changed it runs `pnpm install` and the project's verification,
+and records what it changed under `stack:` in `.nestled/upgrade-log.yaml`. It stays on the current
+branch and never overwrites an outcome you recorded.
+
+`npx @nestledjs/upgrades status` shows the drift: each stack package whose declared specifier or
+installed version differs from the stack, and the exceptions in force.
+
+## Exceptions
+
+A project that has to keep another version records an exception in its
+`.nestled/upgrade-log.yaml`:
+
+```yaml
+stackExceptions:
+  react:
+    version: 19.1.0 # what this project keeps
+    paths: [apps/mobile] # optional; omit it to cover the whole project
+    reason: Expo SDK 54 pins React 19.1 until the Expo 58 upgrade.
+```
+
+- `reason` is required. Say what holds the package back and what would end the exception.
+- `paths` is optional. With it, the exception covers only the package.json files under those
+  folders, and the rest of the project still aligns. Without it, it covers the whole project.
+- `version` is the version the project keeps. The stack sync leaves covered entries alone, and
+  `pnpm template:check-stack` holds them to this version instead of the stack's.
+
+Remove the exception once the reason no longer holds; the next `apply` aligns the package.
+
+## The check
+
+`pnpm template:check-stack` (scripts/check-stack.ts) runs in CI next to the upgrade-note validator.
+
+In the template it fails when a stack version is not exact, when any package.json declares a stack
+package with another specifier, when a direct dependency is missing from the stack, when a bare-name
+`pnpm.overrides` entry holds another version than the stack, or when a library this repository
+publishes has another version than its stack entry. A published library's `dependencies` and
+`peerDependencies` keep ranges, since they state what the library supports for its consumers.
+
+In a project cloned from the template (one with `.nestled/upgrade-log.yaml`) it checks only that the
+packages the project declares match the stack file or the project's exceptions; packages of the
+project's own are allowed. Without a `.nestled-updates/stack.yaml` it has nothing to check and
+passes: `apply` syncs the stack from the feed.
+
+## Changing the stack (template maintainers)
+
+To add a dependency to the template, or raise one, put the exact version in both the package.json
+and `.nestled-updates/stack.yaml`, run `pnpm install`, and run `pnpm template:check-stack`. When a
+published library's version changes, raise its stack entry with it.

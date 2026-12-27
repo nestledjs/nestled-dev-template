@@ -143,6 +143,9 @@ jobs:
 
       - run: pnpm template:validate-upgrade-notes
 
+      # Every package.json pins the versions in .nestled-updates/stack.yaml (docs/template/stack.md).
+      - run: pnpm template:check-stack
+
       - run: pnpm run nestled-doctor
 
       # Formatting is checked in CI or it is not checked at all: `nx format:check --base=<ref>`

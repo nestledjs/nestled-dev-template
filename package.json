@@ -33,6 +33,7 @@
     "test:e2e:auth": "./scripts/run-e2e-tests.sh auth",
     "template:create-upgrade-note": "tsx scripts/create-upgrade-note.ts",
     "template:validate-upgrade-notes": "tsx scripts/validate-upgrade-notes.ts",
+    "template:check-stack": "tsx scripts/check-stack.ts",
     "nestled-doctor": "nestled-doctor",
     "security:update-guard-baseline": "nestled-doctor --update-guard-baseline",
     "sdk:update-contract-baseline": "nestled-doctor --update-sdk-contract-baseline",
