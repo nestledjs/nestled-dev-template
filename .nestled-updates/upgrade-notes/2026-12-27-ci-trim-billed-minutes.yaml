@@ -58,8 +58,9 @@ why: >
   minutes across 13 jobs. The Windows job was about 9% of that for a small piece of
   cross-platform code that rarely changes; the jobs that finish in under a minute were about 8%,
   because GitHub rounds every job up to a whole minute; the develop run's repeat of the formatting
-  and generated-artifacts checks was about 3%. Together this saves roughly a fifth of each run's
-  billed minutes, without dropping any check a pull request needs. The wall clock does not grow:
+  and generated-artifacts checks was about 3%. Together this saves about 5 billed minutes on a
+  pull request run that leaves the Windows inputs alone and about 7 on a develop push (roughly 11%
+  to 15%), without dropping any check a pull request needs. The wall clock does not grow:
   folding the affected decision into API e2e removes a job from the slowest path, and the larger
   static job still finishes well before API e2e.
 
