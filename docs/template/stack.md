@@ -41,8 +41,12 @@ example, never gets `maplibre-gl`; a project that has it gets the stack's versio
 using the stack of the newest release it applied (or, when the project is already up to date, the
 newest release on its channel). For the root package.json and each one in `apps/*`, `libs/*` and
 `packages/*`, it sets every `dependencies`, `devDependencies` and `peerDependencies` entry the stack
-lists to the stack version. It leaves `workspace:`, `link:` and `file:` specifiers and
-`pnpm.overrides` alone. When anything changed it runs `pnpm install` and the project's verification,
+lists to the stack version. It leaves `workspace:`, `link:` and `file:` specifiers alone. From 0.6.0
+it also sets a root override (`pnpm.overrides`, `overrides`, `resolutions`, or `overrides:` in
+`pnpm-workspace.yaml`) of a stack package to the stack version when the override holds an exact
+version; it never adds one, and leaves selector keys, ranges, aliases and packages with a
+`stackExceptions` entry alone. It then writes the release's stack to `.nestled/stack.yaml`. When
+anything changed it runs `pnpm install` and the project's verification,
 and records what it changed under `stack:` in `.nestled/upgrade-log.yaml`. It stays on the current
 branch and never overwrites an outcome you recorded.
 
