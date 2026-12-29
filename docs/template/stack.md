@@ -70,6 +70,40 @@ stackExceptions:
 
 Remove the exception once the reason no longer holds; the next `apply` aligns the package.
 
+## Stripe: the SDK and the API version move together
+
+Most stack packages can be raised on their own. `stripe` cannot: each Stripe Node SDK release pins a
+default Stripe API version, and its TypeScript types describe that version only. An app that
+installs one SDK and pins another `apiVersion` gets objects whose shape the types do not match. An
+app that pins none sends the SDK's default, which changes silently, breaking changes included,
+whenever the SDK is raised.
+
+So the template pins both, and they always agree:
+
+- `stripe` is listed in the stack at an exact version, like any other package.
+- `libs/api/integrations/src/lib/stripe/stripe.service.ts` exports `STRIPE_API_VERSION`, passed as
+  `apiVersion` to the client. It is the default API version of the installed SDK
+  (`Stripe.API_VERSION`). The SDK types `apiVersion` as that exact string, so a mismatch fails the
+  typecheck, and `stripe.service.spec.ts` checks it at runtime too.
+
+Webhooks are separate. A webhook payload has the shape of the **webhook endpoint's** API version,
+set on the endpoint in the Stripe dashboard, not of the SDK's `apiVersion`. Webhook handlers read
+fields that moved between API versions from both the old and the new location (see
+`libs/api/custom/src/lib/plugins/billing/webhook.service.ts`), so the endpoint version can be raised
+after the code, at any time, without dropping events.
+
+To raise them later (template maintainers):
+
+1. Pick the SDK version and read its default: `npm view stripe@<version>` and the
+   `apiVersion.js` in the package, or the "pinned API version" line in the SDK's CHANGELOG.
+2. Read Stripe's API changelog (docs.stripe.com/changelog) for every version between the current
+   pin and the new one, and the SDK's CHANGELOG for its own breaking changes. Stripe ships breaking
+   API changes only in the first version of each named release (basil, clover, dahlia, ...).
+3. Set `stripe` in package.json and `.nestled-updates/stack.yaml`, set `STRIPE_API_VERSION`, run
+   `pnpm install`, then the typecheck, the billing tests and `pnpm template:check-stack`.
+4. Write an upgrade note listing the breaking changes and what apps must check in their own billing
+   code, and tell app agents to report, not change, their dashboard webhook endpoint version.
+
 ## The check
 
 `pnpm template:check-stack` (scripts/check-stack.ts) runs in CI next to the upgrade-note validator.
