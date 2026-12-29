@@ -80,10 +80,15 @@ package with another specifier, when a direct dependency is missing from the sta
 publishes has another version than its stack entry. A published library's `dependencies` and
 `peerDependencies` keep ranges, since they state what the library supports for its consumers.
 
-In a project cloned from the template (one with `.nestled/upgrade-log.yaml`) it checks only that the
-packages the project declares match the stack file or the project's exceptions; packages of the
-project's own are allowed. Without a `.nestled-updates/stack.yaml` it has nothing to check and
-passes: `apply` syncs the stack from the feed.
+It reads the stack from `.nestled-updates/stack.yaml` when that file exists, and otherwise from
+`.nestled/stack.yaml`, the copy of the release's stack (same format) that `npx @nestledjs/upgrades
+apply` writes into a project cloned from the template.
+
+In a project cloned from the template (one with `.nestled/upgrade-log.yaml`, or one whose stack
+comes from `.nestled/stack.yaml`) it checks only that the packages the project declares match the
+stack file or the project's exceptions; packages of the project's own are allowed. Without either
+stack file it has nothing to check and passes with a one-line notice until `apply` writes
+`.nestled/stack.yaml`. In the template a missing stack file fails the check.
 
 ## Changing the stack (template maintainers)
 
