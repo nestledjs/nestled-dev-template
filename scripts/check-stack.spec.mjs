@@ -205,6 +205,21 @@ describe('check-stack in a project cloned from the template', () => {
     assert.equal(result.status, 0, result.output)
   })
 
+  it('treats an exception with an empty paths: key as applying everywhere', () => {
+    const result = check({
+      [log]: [
+        'stackExceptions:',
+        '  react:',
+        '    version: 19.1.0',
+        '    paths:',
+        '    reason: Held back everywhere.',
+      ].join('\n'),
+      [projectStackFile]: stackYaml(stack),
+      'package.json': { private: true, dependencies: { react: '19.1.0' } },
+    })
+    assert.equal(result.status, 0, result.output)
+  })
+
   it('rejects an exception with a non-string version or bad paths', () => {
     const result = check({
       [log]: [

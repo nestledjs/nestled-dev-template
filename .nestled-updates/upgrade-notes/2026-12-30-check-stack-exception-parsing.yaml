@@ -1,0 +1,41 @@
+id: 2026-12-30-check-stack-exception-parsing
+title: >-
+  check-stack accepts a stack exception whose `paths:` key is empty, and narrows the exception
+  version without a TypeScript error under every setting
+priority: low
+area: infra
+type: correctness
+delivery: code-patch
+applyAfter:
+  - 2026-12-29-stack-check-and-ci-fixes
+
+intent: >
+  Two fixes to `parseException` in scripts/check-stack.ts. Take the template's copies of
+  scripts/check-stack.ts and scripts/check-stack.spec.mjs. A project that already made either fix in
+  its own copy takes the template's file; keep any other deliberate local change by adapting it.
+
+  1. A `stackExceptions` entry whose `paths:` key is present with no value (YAML null) means the
+  exception applies everywhere, as a missing key does. It used to fail the check with "paths must be
+  a list of folders", because the destructuring default only covers a missing key. The check now
+  reads `fields.paths ?? []`. The spec gains a case for it.
+
+  2. The exception `version` is read into a local with a positive `typeof` check, so it narrows to
+  `string | undefined` under every TypeScript setting. Some projects' root `scripts` typecheck failed
+  with TS2322 on the old negative check. What the check accepts and rejects is unchanged: a
+  non-string version is still an error.
+
+why: >
+  Both came up in the 2026.12.27 rollout: the review bot flagged the empty-`paths:` regression in
+  most projects, and one project's scripts typecheck failed on the version narrowing. Most projects
+  fixed one or both locally; this brings the template's copy in line so the next apply does not
+  undo those fixes.
+
+affectedPaths:
+  - scripts/check-stack.ts
+  - scripts/check-stack.spec.mjs
+
+verification:
+  - node --test scripts/check-stack.spec.mjs
+  - pnpm template:check-stack
+  - pnpm typecheck
+  - pnpm exec prettier --check scripts/check-stack.ts scripts/check-stack.spec.mjs

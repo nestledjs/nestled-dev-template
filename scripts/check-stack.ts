@@ -119,11 +119,13 @@ function readStack(stackFile: string, errors: string[]): Map<string, string> {
 /** One `stackExceptions` entry, or the error that makes it invalid. */
 function parseException(where: string, entry: unknown): StackException | string {
   const fields: ExceptionDoc = isRecord(entry) ? entry : {}
-  const { reason, version, paths = [] } = fields
+  const { reason } = fields
+  // A `paths:` key with no value parses as null: it means everywhere, like a missing key.
+  const paths = fields.paths ?? []
   if (typeof reason !== 'string' || !reason.trim()) return `${where} needs a \`reason\``
-  if (version !== undefined && typeof version !== 'string') {
-    return `${where}.version must be a string`
-  }
+  let version: string | undefined
+  if (typeof fields.version === 'string') version = fields.version
+  else if (fields.version !== undefined) return `${where}.version must be a string`
   if (!Array.isArray(paths)) return `${where}.paths must be a list of folders`
   const folders: string[] = []
   for (const path of paths as unknown[]) {
